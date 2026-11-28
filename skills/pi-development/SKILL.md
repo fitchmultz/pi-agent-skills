@@ -3,7 +3,7 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.36"
+  version: "5.0.37"
   last-verified-pi: "1.7.0"
   fork-source: "c91600107b61bc8b9b4b34ba8e3111e8325fe532"
 ---
@@ -112,6 +112,8 @@ Paths in the middle column are relative to the resolved Pi package. Read the mat
 | New extension idea | The existing project and native mechanisms | `references/idea-evaluation-checklist.md` |
 
 `@earendil-works/pi-agent-core` exports `Agent`, `agentLoop` and `agentLoopContinue`, `streamProxy`, the host hook `setDefaultStreamFn`, and agent types such as `AgentTool` and `AgentToolParams`. It has no experimental harness, session, storage, node, or pico3 surface. Ordinary extensions use coding-agent's SDK, `SessionManager`, and runtime. An explicit durable requirement uses the latest `@earendil-works/pi-durable` and its separate storage contract.
+
+For scrollable or selectable terminal UI, apply the [fullscreen wheel and row-tap rules](references/tui-authoring-guide.md#actionable-hints-and-mouse-input) on both hosts and keep the regular-mode keyboard path.
 
 ## Implementation and validation
 
