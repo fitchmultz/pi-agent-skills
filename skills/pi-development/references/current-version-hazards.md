@@ -9,13 +9,13 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 | Distribution | Floor | Target |
 | --- | --- | --- |
 | Official Pi (`earendil-works/pi`) | Release [`1.7.0`](https://github.com/earendil-works/pi/releases/tag/v1.7.0) | The latest published release: `gh release view --repo earendil-works/pi --json tagName,url`, or npm `@earendil-works/pi-coding-agent@latest`. Use its public SDK (`dist/index.js`), declarations, and schemas. |
-| `fitchmultz/pi` fork | Commit [`c91600107b61bc8b9b4b34ba8e3111e8325fe532`](https://github.com/fitchmultz/pi/tree/c91600107b61bc8b9b4b34ba8e3111e8325fe532). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
+| `fitchmultz/pi` fork | Commit [`f3b87b71e22fc80863d2cfd6dc6730ad1e9c3970`](https://github.com/fitchmultz/pi/tree/f3b87b71e22fc80863d2cfd6dc6730ad1e9c3970). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
 
 - A floor is a minimum, not a pin. Build and validate against the latest official release, the latest fork `main`, and the latest release of every dependency and companion tool. When a target is newer than its floor, the host wins over this skill: read the `[Unreleased]` and newer version sections of its `CHANGELOG.md`, and its own docs, before you copy an API from here.
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
 - Every extension supports both distributions. A matching version string does not make them the same artifact.
 - Do not write code, shims, or fallbacks for anything older than a floor.
-- The fork's synchronized baseline is official Pi `1.7.0` (Upstream `fb0fe823539f6d04850f6e34748c01f01f212e1f`). Read the fork's [integration record](https://github.com/fitchmultz/pi/blob/c91600107b61bc8b9b4b34ba8e3111e8325fe532/docs/upstream-sync-2026-11-27.md) for retained differences.
+- The fork's synchronized baseline is official Pi `1.7.0` (Upstream `fb0fe823539f6d04850f6e34748c01f01f212e1f`). Read the fork's [integration record](https://github.com/fitchmultz/pi/blob/f3b87b71e22fc80863d2cfd6dc6730ad1e9c3970/docs/upstream-sync-2026-11-27.md) for retained differences.
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
@@ -26,7 +26,7 @@ Versions at the last verification. Treat them as floors too, and resolve the cur
 | Node and npm | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 || ^24.22.3 || >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 || >=26.13.1`; the current Node 24 release is `24.22.3`, and npm is `12.2.3`. This refresh ran with Node `24.22.3` and npm `12.2.3`. |
 | `@fitchmultz/pi-subagents` | `0.52.80`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-authoring-guide.md#optional-subagents-overseer). |
 | `pi-change-working-dir` (Git package) | `0.6.0` |
-| `oxlint`, `tsrs`, `oxfmt` | `1.95.0`, `7.1.0-beta.tsrs5`, `0.80.0`. The owner's selected tsrs prerelease is now npm's `latest`; no `next` tag was present. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
+| `oxlint`, `tsrs`, `oxfmt` | `1.95.0`, `7.1.0-beta.tsrs6`, `0.80.0`. The owner's selected tsrs prerelease is now npm's `latest`; no `next` tag was present. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
 | TypeScript (`tsc`) | `7.0.2` |
 
 Pi's own dependencies can be nested under `pi-coding-agent/node_modules`. Resolve them from the selected SDK, not from the consumer's root. Keep live resources, settings, and the running runtime untouched while you qualify a target in isolation.
