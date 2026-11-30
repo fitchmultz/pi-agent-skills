@@ -94,7 +94,7 @@ Keep every ad-lib in parentheses, inline or on its own line, where the original 
 
 ## Output format
 
-Plain text in the reply, no code fence, no backticks, shaped like this:
+Plain text in the reply, no code fence, no backticks, shaped like this. The greeting is an ordinary line and stays standard; each repeated hook line gets one respelled content word (`frunt`, `lie-kit`):
 
 [Intro]
 [Male | DJ]
@@ -108,7 +108,7 @@ This Dom-in-eek from Shay-D Oaks Tray-ler Park
 [Hook]
 [Male | Female]
 (How you lie-kit, dad-E)
-Would you do it from the front?
+Would you do it from the frunt?
 
 Rules:
 
