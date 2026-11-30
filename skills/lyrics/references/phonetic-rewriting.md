@@ -42,7 +42,7 @@ A line matches only when its whole normalized text equals the original, so one r
 
 Use the lightest change that still sings correctly, in this order:
 
-1. Split the word into syllables with hyphens and capitalize the stressed syllable: `Freek-a-leek` → `Free-kuh-leak`, `daddy` → `dad-E`, `twenty-four` → `Twen-T four`, `Dominique` → `Dom-in-eek`, `Shameka` → `Sha-Meek-uh`, `Shady` → `Shay-D`. A two-word phrase may use a space instead: `like it` → `lie kit`.
+1. Split the word into syllables with hyphens: `Freek-a-leek` → `Free-kuh-leak`, `Dominique` → `Dom-in-eek`, `like it` → `lie-kit`. A two-word phrase may use a space instead: `like it` → `lie kit`. Add a capital only for one of two reasons: a single capital letter forces a letter-name syllable, so `daddy` → `dad-E` sings the ending as "ee", `twenty-four` → `Twen-T four` sings "-ty" as "tee", and `Shady` → `Shay-D` sings "-dy" as "dee"; a capitalized spelled syllable marks stress when the split alone could shift it, as in `Shameka` → `Sha-Meek-uh` and `Christina` → `Kris Teen-uh`. When neither applies, leave the word lowercase.
 2. A one-letter vowel shift on a content word when it sings the same: `take` → `tayk`, `face` → `fayce`, `time` → `tyme`, `like` → `lyke`, `know` → `noe`, `right` → `ryte`, `eyes` → `eyez`.
 3. A true homophone: `hey` → `hay`, `die` → `dye`, `sure` → `shore`, `knew` → `new`.
 
@@ -59,7 +59,7 @@ Keep every respell pronounceable at a glance. If a reader could sing it two ways
 
 ## Keep standard spelling when a respell may not sing
 
-Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is the hook. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
+Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase); then use the hyphen split, which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
 
 ## Numbers and letters
 
@@ -100,7 +100,7 @@ Plain text in the reply, no code fence, no backticks, shaped like this:
 [Male | DJ]
 Let's take some calls from the request line
 Caller number one
-Ay man, whad-dup
+Ay, man, what's up?
 
 [Female | Phone]
 This Dom-in-eek from Shay-D Oaks Tray-ler Park
@@ -108,7 +108,7 @@ This Dom-in-eek from Shay-D Oaks Tray-ler Park
 [Hook]
 [Male | Female]
 (How you lie-kit, dad-E)
-Would you do it from the frunt
+Would you do it from the front?
 
 Rules:
 
@@ -126,7 +126,7 @@ Name each voice with a short bracket tag on its own line, descriptors joined by 
 - The lead's lines are plain. The response voice's lines go in parentheses on their own line, in the order the real record sings them.
 - Tag every voice change, even when a voice returns after one line, and use the same descriptor for the same voice all song.
 - One voice per line, never two at once. Keep traded lines short, about six syllables, or Suno swaps voices mid-line.
-- The response voice needs a part in every chorus and at least once in each verse, or Suno drops it by the second chorus.
+- Suno tends to forget a voice that appears only once, but never add, move, or reassign lines to compensate: the response voice sings exactly the lines the record gives it, in the record's order. When the record gives it only the chorus, say so in the Style box line (for example `Female voice answers on the chorus only`) instead.
 - Never prefix every line with `(Singer A)` or similar. It bloats the character count and Suno does not assign voices from it.
 
 The tags say who sings when. The Suno Style box has to say who the singers are, by gender and timbre, for example: `Two voices. Male rapper with a deep Southern drawl, also speaks the DJ lines. Female vocalist, high and sassy, sings the hook lines, also speaks the caller lines. They trade short lines, one at a time, never both at once.` Set Vocal Gender to Auto and leave both genders out of Exclude, or Suno overrides the tags.

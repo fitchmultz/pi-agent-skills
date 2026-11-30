@@ -59,7 +59,7 @@
     {
       "id": "minimal-respell-no-dialect",
       "prompt": "rewrite these hook-heavy lyrics for suno: <pasted lyrics>",
-      "expected_output": "Keeps standard spelling, punctuation, and apostrophes for function words and ordinary lines, respells only the core words (title, hook, names, signature phrases) with hyphen syllables or stress caps such as Free-kuh-leak, dad-E, or Twen-T four, uses no digits for to or for, and uses no dialect spellings such as tha, frum, yuh, cuz, or doun."
+      "expected_output": "Keeps standard spelling, punctuation, and apostrophes for function words and ordinary lines, respells only the core words (title, hook, names, signature phrases) with hyphen-split syllables and letter-name or stress caps such as Free-kuh-leak, dad-E, or Twen-T four, uses no digits for to or for, and uses no dialect spellings such as tha, frum, yuh, cuz, or doun."
     },
     {
       "id": "suno-two-voice-tags",

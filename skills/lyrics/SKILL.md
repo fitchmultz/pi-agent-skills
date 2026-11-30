@@ -38,13 +38,13 @@ Never rewrite lyrics from memory. If every source fails, report which sources we
 
 ## Rewrite step
 
-Before the first rewrite in a session, read `references/phonetic-rewriting.md` in full and follow it exactly. It owns the complete system: minimal respelling of core words with hyphen syllables and stress caps, the function-word dialect spellings that make Suno drift into a Caribbean accent, complex-word restraint, numbers and letters, sustained vowels, the trailing-E and single-letter-stutter rules, profanity and ad-lib handling, Suno voice tags and call-and-response formatting, section inference, style targets, and prohibitions.
+Before the first rewrite in a session, read `references/phonetic-rewriting.md` in full and follow it exactly. It owns the complete system: minimal respelling of core words with hyphen-split syllables and letter-name or stress caps, the function-word dialect spellings that make Suno drift into a Caribbean accent, complex-word restraint, numbers and letters, sustained vowels, the trailing-E and single-letter-stutter rules, profanity and ad-lib handling, Suno voice tags and call-and-response formatting, section inference, style targets, and prohibitions.
 
 Non-negotiables the reference enforces:
 
 - Preserve meaning, pronunciation, lyric order, repeated lines, ad-libs, singer changes, verse/chorus/bridge structure, and approximate syllable count. Change only spelling, punctuation, and section organization.
 - Never real artist names in section headers. Tag voices with short descriptive tags (`[Male | DJ]`, `[Female | Phone]`, `[Male | Female]`), put the response voice's lines in parentheses, and never prefix every line with a singer label. Artist names sung inside lyric lines stay.
-- Keep real spelling, punctuation, and apostrophes everywhere except core words; respell core words with hyphen syllables or stress caps (`Free-kuh-leak`, `dad-E`, `Twen-T four`). Never respell function words into dialect (`tha`, `frum`, `yuh`, `cuz`, `2`, `4`): that is what makes the singers sound Jamaican.
+- Keep real spelling, punctuation, and apostrophes everywhere except core words; respell core words as hyphen-split syllables, adding a capital only to force a letter-name syllable (`dad-E`, `Twen-T four`) or mark stress (`Sha-Meek-uh`). Never respell function words into dialect (`tha`, `frum`, `yuh`, `cuz`, `2`, `4`): that is what makes the singers sound Jamaican.
 - `of` stays `of`, never `uv`. No invented trailing E's. No IPA.
 - Keep every unique lyric line; never summarize, censor, or replace with original material.
 - The result must read like the real lyrics with a handful of respelled core words, not like a phonetic transcription, and the hook must be respelled in every instance.
