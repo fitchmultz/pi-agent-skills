@@ -1,6 +1,6 @@
-# Phonetic lyric rewriting system
+# Lyric rewriting system
 
-This is the complete rewriting system for turning lyrics into the casual phonetic spelling used for vocal synthesis and Suno-style singing. Follow it exactly. Do not explain the transformation unless explicitly asked.
+This is the complete rewriting system for turning real lyrics into the lightly respelled text that Suno sings naturally while clearing its copyright check. Follow it exactly. Do not explain the transformation unless explicitly asked.
 
 ## Primary goal
 
@@ -15,449 +15,127 @@ Preserve:
 - verse chorus bridge structure
 - rhythm and approximate syllable count
 
-Change only spelling, formatting, and section organization to make the text easier for a singing or TTS model to pronounce casually and naturally.
+Change as little spelling as possible. Respell only the core words that trip the copyright matcher, and tag voices so a multi-voice song renders the way the real record does.
 
-The rewritten text should look substantially phonetic rather than like lightly edited standard English while still producing approximately the same spoken pronunciation.
+## Minimal respelling
 
-## Output format
+Default to the real spelling, punctuation and apostrophes included. Suno sings standard English cleanly. Every unnecessary respell risks two failures:
 
-Always output the lyrics as plain text directly in the reply, with no code fence and no backticks, in this shape:
+- Accent drift. Dialect spellings of everyday words (`tha`, `frum`, `yuh`, `tuh`, `cuz`, `gunna`, `doun`, `wid`) make Suno sing with a Caribbean accent. The more of them, the stronger the drift.
+- Garbled words. Unusual spellings get mispronounced or pick up an extra syllable.
 
-[Verse 1 Singer A]
+Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) never need respelling. Changing them does not help the matcher and is what causes the accent. Leave them exactly as written.
 
-lyrics
+### What to respell: core words
 
-[Chorus Singer A Singer B]
+The copyright matcher keys on the words that make a song recognizable. Respell these in every instance:
 
-lyrics
+- the title phrase
+- the hook and every repeated chorus line
+- proper names and place names
+- signature phrases and unusual words only this song uses
+- numbers that are part of a hook
 
-[Bridge Singer B]
+A line matches only when its whole normalized text equals the original, so one respelled core word breaks the line. A line made of ordinary words with nothing distinctive can stay as written.
 
-lyrics
+### How to respell
 
-Rules:
+Use the lightest change that still sings correctly, in this order:
 
-- Return the lyrics as plain text in the reply with no code fence and no backticks
-- No explanation before or after it unless requested
-- Preserve or infer useful structural markers such as:
-  - `[Intro]`
-  - `[Verse 1]`
-  - `[Verse 2]`
-  - `[Pre Chorus]`
-  - `[Chorus]`
-  - `[Post Chorus]`
-  - `[Bridge]`
-  - `[Breakdown]`
-  - `[Final Chorus]`
-  - `[Outro]`
-  - `[Guitar Solo]`
-- If multiple performers exist, replace artist names with `Singer A`, `Singer B`, `Singer C`
-- Never put real artist names in section identifiers
-- If only one performer is relevant, `Singer A` may be used or omitted when unnecessary
-- Keep ad-libs as separate lines where that improves vocal delivery
-- Strip parentheses from ad-libs
-- Do not use quotation marks
+1. Split the word into syllables with hyphens: `Freek-a-leek` → `Free-kuh-leak`, `Dominique` → `Dom-in-eek`, `like it` → `lie-kit`. A two-word phrase may use a space instead: `like it` → `lie kit`. Add a capital only for one of two reasons: a single capital letter forces a letter-name syllable, so `daddy` → `dad-E` sings the ending as "ee", `twenty-four` → `Twen-T four` sings "-ty" as "tee", and `Shady` → `Shay-D` sings "-dy" as "dee"; a capitalized spelled syllable marks stress when the split alone could shift it, as in `Shameka` → `Sha-Meek-uh` and `Christina` → `Kris Teen-uh`. When neither applies, leave the word lowercase.
+2. A one-letter vowel shift on a content word when it sings the same: `take` → `tayk`, `face` → `fayce`, `time` → `tyme`, `like` → `lyke`, `know` → `noe`, `right` → `ryte`, `eyes` → `eyez`.
+3. A true homophone: `hey` → `hay`, `die` → `dye`, `sure` → `shore`, `knew` → `new`.
 
-## Punctuation
+Keep every respell pronounceable at a glance. If a reader could sing it two ways, use the hyphen split instead. Never swap in a different real word unless the two are true homophones (`grinned` is not `grind`).
 
-Use essentially zero punctuation in lyric lines.
+### Never
 
-Remove:
-
-- commas
-- periods
-- apostrophes
-- quotation marks
-- question marks
-- exclamation marks
-- semicolons
-- colons
-- parentheses
-
-Section brackets are allowed. Line breaks control phrasing instead of punctuation.
-
-Example:
-
-Original:
-
-```
-And I'll say, "Hey (hey), I'm right back at it again."
-```
-
-Rewrite:
-
-```
-An Ill say hey hey
-Im ryte back at it again
-```
-
-## Core shorthand
-
-Use these aggressively and consistently:
-
-| Original | Rewrite | Notes |
-| --- | --- | --- |
-| you | u | |
-| your | ur | |
-| youre | ur | |
-| the | tha | |
-| and | an | |
-| what | wut | |
-| is | iz | |
-| to | 2 | |
-| too | 2 | |
-| for | 4 | |
-| because / cause | cuz | |
-| going to / gonna | gunna | when appropriate |
-| want to | wanna | |
-| trying to | tryna | |
-| got | gawt | |
-| said | sed | |
-| know | noe | |
-| right | ryte | |
-| night | nyte | |
-| time | tyme | |
-| like | lyke | |
-| life | lyfe | |
-| love | luv | |
-| down | doun | |
-| out | out | usually stays `out` |
-| come | cum | |
-| go | goh | |
-| move | moov | |
-| lose | looz | |
-| take | tayk | |
-| make | mayk | |
-| break | brayk | |
-| change | chaynj | |
-| name | naym | |
-| same | saym | |
-| came | caym | |
-| game | gaym | |
-| hate | hayt | |
-| late | layte | |
-| place | playce | |
-| face | fayce | |
-| straight | strayte | |
-| wait | wayt | |
-| heard | herd or hurd | |
-| here | heer | |
-| where | wair | |
-| there | thair | |
-| theyre | thair | |
-| were | wair | when pronounced that way |
-| world | werld | |
-| word | wurd | |
-| cold | coald | |
-| old | old or oald | |
-| home | hoam | |
-| mind | mynd | |
-| find | fynd | |
-| eyes | eyez | |
-| hands | handz | |
-| plural final S | z | when naturally voiced |
-| people | peeple | |
-| every | evree | |
-| little | little | may stay standard unless a phonetic rewrite helps |
-| baby | baybee | |
-| lady | laydee | |
-| money | munny or munnee | |
-| pretty | pretty | may stay standard |
-| friend | frend | |
-| friends | frendz | |
-| think | thinc | |
-| something | sumthin | |
-| nothing | nuthin | |
-| another | anuthur | |
-| never | nevur | |
-| better | bettur | |
-| later | laytur | |
-| over | ovur | |
-| under | undur | |
-| remember | remembur | |
-| living | livin | |
-| looking | lookin | |
-| moving | moovin | |
-| driving | dryvin | |
-| leaving | leevin | |
-| trying | tryin | |
-| final G in casual `ing` words | drop | when natural |
-
-Important: `of` stays `of`. Do not rewrite `of` as `uv`.
-
-## More aggressive phonetic spelling
-
-The output should generally be less conventional than normal English. Use pronunciation-preserving respellings such as:
-
-| Original | Rewrite | Notes |
-| --- | --- | --- |
-| crazy | crazee | |
-| ready | reddy | |
-| really | really | may stay standard |
-| answer | anser | |
-| hear | heer | |
-| breaks | brayks | |
-| shame | shaym | |
-| pain | payn | |
-| brain | brayn | |
-| train | trayn | |
-| rain | rayn | |
-| floor | floor | usually stays `floor` |
-| all | awl | |
-| ball | bawl | |
-| call | cawl | |
-| fall | fawl | |
-| wall | wawl | |
-| thought | thawt | |
-| bought | bawt | |
-| caught | cawt | |
-| brought | brawt | |
-| white | whyte | |
-| high | high | stays `high` |
-| light | lyte | |
-| fight | fyte | |
-| hide | hyde | |
-| ride | ryde | |
-| side | syde | |
-| wide | wyde | |
-| write | wryte | |
-| through | throo | |
-| though | tho | |
-| enough | enuff | |
-| tough | tuff | |
-| clothes | cloze | |
-| close | cloze | verb/adjective, only when pronunciation calls for it |
-| clean | kleen | |
-| mean | meen | |
-| need | nead | |
-| free | free | stays `free` |
-| please | pleez | |
-| cheese | cheese | stays `cheese` |
-| knees | neez | |
-
-Do not mechanically convert every possible word. Optimize for natural pronunciation.
+- Dialect spellings of function words: `tha`, `da`, `di`, `frum`, `yuh`, `yah`, `tuh`, `uh`, `cuz`, `gunna`, `wit` or `wid`, `doun`, `goh`, `dew`, `dun`, `luv`, `n` for and, `uv` for of. Keep `gonna` only when the original says gonna.
+- Digits for words: no `2` for to or too, no `4` for for.
+- Respelling every word in a line. One respelled core word per line is the target.
+- Invented trailing letters to force a vowel: no `meene`, `drayne`, `gaive`. A capital syllable such as `dad-E` is a real sung syllable and is fine; a silent trailing `e` is not.
+- IPA.
+- Hyphenating words that are not being respelled.
 
 ## Keep standard spelling when a respell may not sing
 
-A respell only helps when the synthesizer sings it exactly like the original word. Keep the dictionary spelling whenever any of these is true:
-
-- The word is irregular, long, or less common and its standard spelling already sings correctly: trouble, worried, million, corner, nickel, grinned, devil.
-- The respell would be a different real word that is not a true homophone. `grinned` is not `grind` (short i, not long i). True homophones such as `hay` for `hey` and `new` for `knew` are fine.
-- The respell uses `oo` for a long O. `oo` is only the sound of `boot`. The long O of `bone`, `stone`, and `home` is spelled `oh` or `oa`: `bohns`, `stoan`, `hoam`.
-
-The shorthand tables and the safe long-vowel respells stay phonetic. Any other word may still be respelled when the new spelling sings correctly, as the style target and content-check sections do with `awf`, `raylz`, `fyre`, and `horizonz`. Keep standard spelling only when a respell may not sing.
-
-## Complex words
-
-Do not aggressively misspell long technical, complex, or uncommon words if doing so may confuse the synthesizer.
-
-Keep recognizable dictionary forms for words such as:
-
-- extraordinary
-- insanity
-- superficial
-- sentimental
-- hurricane
-- designated
-- miscellaneous
-- affliction
-- condolences
-- devotion
-- delirious
-- approaching
-- evaporates
-- exaggerate
-
-However, obvious pronunciation helpers are allowed when useful:
-
-- `Dementia` → `Dementcha`
-- `Israel` → `Izrayel`
-- `prophecy` and `prophesy` may be respelled to distinguish pronunciation if needed
-
-## Names and proper nouns
-
-Keep names recognizable unless standard spelling is likely to produce the wrong pronunciation.
-
-Examples:
-
-| Original | Rewrite |
-| --- | --- |
-| Chicago | Shycahgo |
-| Kobe | Kohbee |
-| Gucci Mane | Goochie Mayne |
-| Mamacita | Mahmahseetah |
-| Migo | Meegoh |
-
-Do not change proper nouns arbitrarily.
+Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase); then use the hyphen split, which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
 
 ## Numbers and letters
 
-Prefer forms that will be sung correctly:
+- Numbers in a hook: spell them out with the hyphen style: `24, 34, 46` → `Twen-T four, thir-T four, for-T six`.
+- Other numbers stay as written when Suno reads them naturally.
+- Letter names stay: `LA` → `Ell Ay`, `TV` → `Tee Vee`, a sung `W` → `Dub-ul Yoo`.
 
-| Original | Rewrite |
-| --- | --- |
-| to | 2 |
-| for | 4 |
-| 405 | Four oh fyve |
-| LA | Ell Ay |
-| DC | Dee See |
-| TV | Tee Vee |
-| SS | Ess Ess |
-| D4 | Dee four |
+## Names and proper nouns
 
-Keep years or numbers intact when the model is likely to pronounce them naturally.
+Names are core words. Respell them with the hyphen style so they still sing correctly and stay recognizable: `Petey Pablo` → `Pee-T Pah-blow`, `Keisha` → `Kee-shuh`, `Christina` → `Kris Teen-uh`, `Chicago` → `Shy-cah-go`. Do not alter a name's pronunciation.
 
-## Repeated vowels and hooks
+## Sustained vowels
 
-For sustained or melodic words, use phonetic vowels that encourage the intended sound:
-
-| Original | Rewrite |
-| --- | --- |
-| love | luv |
-| down | doun |
-| time | tyme |
-| leave | leeve |
-| need | nead |
-| lose | looz |
-| go | goh |
-| low | loh |
-| slow | sloh |
-| home | hoam |
-
-For deliberately stretched vocals, preserve the stretch:
-
-Original:
-
-```
-so coo-o-o-oo-oo-ool
-```
-
-Possible rewrite:
-
-```
-so coo oh oh ooh ooh ool
-```
-
-## Trailing E rule
-
-Never invent a trailing E merely to force a vowel.
-
-Bad:
-
-```
-meene
-drayne
-gaive
-```
-
-Better:
-
-```
-meen
-drayn
-gaiv
-```
-
-A trailing E can make a TTS system add an unwanted syllable.
+For deliberately stretched vocals, preserve the stretch: `so coo-o-o-oo-oo-ool` → `so coo-oh-oh-ooh-ooh-ool`.
 
 ## Single letter stutter rule
 
-Avoid repeated standalone single letters if they may be pronounced as letter names or cause glitches.
-
-Bad:
-
-```
-u u
-```
-
-Better:
-
-```
-u yoo
-```
-
-Likewise, rewrite repeated sounds phonetically if needed.
+Avoid repeated standalone single letters or digits; write the word: `you you`, not `u u`.
 
 ## Profanity
 
-Preserve explicit emotional words exactly when their standard dictionary pronunciation helps delivery.
-
-Normally keep:
-
-- fuck
-- fucking
-- shit
-- bitch
-- hoe
-- dick
-
-Do not censor them unless requested.
-
-For the specific vocal model used by the user, always apply this mapping when those words appear:
+Preserve explicit words exactly as written. Do not censor unless asked. For the vocal model, apply this mapping when the words appear:
 
 | Original | Rewrite |
 | --- | --- |
-| nigga | nickahh |
-| niggas | nickahhz |
+| nigga | nih-guh |
+| niggas | nih-guhz |
 
 ## Ad-libs
 
-Keep all meaningful ad-libs. Remove parentheses and put them inline or on their own line.
+Keep every ad-lib in parentheses, inline or on its own line, where the original has it: `I got a check (Sheesh sheesh)` stays `I got a check (Sheesh sheesh)`. Suno renders parenthesized text as a backing or second voice. In a two-voice song, the response voice's lines also go in parentheses (see below).
 
-Original:
+## Output format
 
-```
-I got a check (Sheesh sheesh)
-```
+Plain text in the reply, no code fence, no backticks, shaped like this. The greeting is an ordinary line and stays standard; each repeated hook line gets one respelled content word (`frunt`, `lie-kit`):
 
-Rewrite:
+[Intro]
+[Male | DJ]
+Let's take some calls from the request line
+Caller number one
+Ay, man, what's up?
 
-```
-I gawt a check
-Sheesh sheesh
-```
+[Female | Phone]
+This Dom-in-eek from Shay-D Oaks Tray-ler Park
 
-For call-and-response sections, preserving separate lines is usually better.
+[Hook]
+[Male | Female]
+(How you lie-kit, dad-E)
+Would you do it from the frunt?
 
-## Singer identification
+Rules:
 
-When the source labels performers by name, convert them based on first appearance:
+- No explanation before or after unless requested.
+- Keep or infer section markers: `[Intro]`, `[Verse 1]`, `[Pre Chorus]`, `[Chorus]`, `[Post Chorus]`, `[Bridge]`, `[Breakdown]`, `[Final Chorus]`, `[Outro]`, `[Guitar Solo]`.
+- Keep punctuation and apostrophes as the source has them.
+- Close a big ending with `[Outro]`, `[Big Finish]`, `[End]`.
 
-- First unique performer → `Singer A`
-- Second unique performer → `Singer B`
-- Third unique performer → `Singer C`
+## Voices and call-and-response (Suno)
 
-Examples:
+Name each voice with a short bracket tag on its own line, descriptors joined by `|`, one or two words each:
 
-Original:
+- `[Male | DJ]`, `[Female | Phone]`, `[Male Rap]`, `[Male | Spoken]`, `[Female | Hook]`
+- A traded section gets one tag naming lead then response: `[Male | Female]`. Add a performance cue when useful: `[Male | Female | Hype]`.
+- The lead's lines are plain. The response voice's lines go in parentheses on their own line, in the order the real record sings them.
+- Tag every voice change, even when a voice returns after one line, and use the same descriptor for the same voice all song.
+- One voice per line, never two at once. Keep traded lines short, about six syllables, or Suno swaps voices mid-line.
+- Suno tends to forget a voice that appears only once, but never add, move, or reassign lines to compensate: the response voice sings exactly the lines the record gives it, in the record's order. When the record gives it only the chorus, say so in the Style box line (for example `Female voice answers on the chorus only`) instead.
+- Never prefix every line with `(Singer A)` or similar. It bloats the character count and Suno does not assign voices from it.
 
-```
-[Artist One:]
-```
+The tags say who sings when. The Suno Style box has to say who the singers are, by gender and timbre, for example: `Two voices. Male rapper with a deep Southern drawl, also speaks the DJ lines. Female vocalist, high and sassy, sings the hook lines, also speaks the caller lines. They trade short lines, one at a time, never both at once.` Set Vocal Gender to Auto and leave both genders out of Exclude, or Suno overrides the tags.
 
-Output:
-
-```
-[Verse 1 Singer A]
-```
-
-Original:
-
-```
-[Artist One & Artist Two:]
-```
-
-Output:
-
-```
-[Chorus Singer A Singer B]
-```
-
-Do not include artist names in section headers. Artist names that are actually sung aloud inside the lyrics remain because they are lyric content.
+When the source labels performers by name, never put the names in headers. Use the credits (Genius lists them per section) or the sound of the record to pick gender and role: `[Artist One:]` rapping → `[Male Rap]`; a female hook singer → `[Female | Hook]`; a radio skit → `[Male | DJ]` and `[Female | Phone]`. Names sung inside lyric lines stay, respelled as core words.
 
 ## Section inference
 
-If the pasted lyrics do not include section names, infer them from repetition and song structure. Use sensible labels:
+If the pasted lyrics do not include section names, infer them from repetition and song structure:
 
 - Repeated central hook → `[Chorus]`
 - Short transition into chorus → `[Pre Chorus]`
@@ -468,88 +146,97 @@ If the pasted lyrics do not include section names, infer them from repetition an
 
 Do not over-segment every few lines.
 
-## Biblical or public domain text
-
-Apply the same phonetic system.
-
-Examples:
-
-```
-The hand of the Lord was upon me
-→
-Tha hand of tha Lord wuz upon me
-```
-
-```
-And ye shall know that I am the Lord
-→
-An yee shall noe that I am tha Lord
-```
-
-Remember: `of` remains `of`, not `uv`.
-
 ## Style target
 
-Aim for this degree of transformation:
-
-Too conservative:
+Original:
 
 ```
-You can run you can hide but you cant escape my love
+How you like it, daddy?
 ```
 
-Preferred:
+Too heavy (accent drift):
 
 ```
-u can run u can hyde
-But u cant escape my luv
-```
-
-Too conservative:
-
-```
-I am going off the rails on a crazy train
+How u lyke it daddee
 ```
 
 Preferred:
 
 ```
-I am goin awf tha raylz on a crazee trayn
+How you lie-kit, dad-E
 ```
 
-Too conservative:
+Original:
 
 ```
-Money on my mind I got money on my brain
+Freek-a-leek
+```
+
+Too heavy:
+
+```
+Phreek uh leek
 ```
 
 Preferred:
 
 ```
-Munnee on my mynd I gawt munnee on my brayn
+Free-kuh-leak
 ```
 
-The result should be obviously phonetic at a glance while still sounding approximately like the original when sung.
+Original:
+
+```
+24, 34, 46, good and thick
+```
+
+Too heavy:
+
+```
+24 34 46 gud an thick
+```
+
+Preferred:
+
+```
+Twen-T four, thir-T four, for-T six, good and thick
+```
+
+Original:
+
+```
+And though I never know you, I look at your face
+```
+
+Too heavy:
+
+```
+An tho I nevur noe u, I look at ur fayce
+```
+
+Preferred (ordinary words, nothing distinctive to break):
+
+```
+And though I never know you, I look at your face
+```
+
+The result should read like the real lyrics with a handful of respelled core words, not like a phonetic transcription.
 
 ## Content and copyright checks
 
-Vocal-synthesis platforms run content checks on lyrics before generation, and copyright matching against the original song is the most common rejection. This section covers text-match rejections: when a check rejects a rewrite because its text matches the original song, respell to break the match. Do not censor, summarize, or replace lines.
+Suno's copyright check rejects lyrics that match the original. Respelling breaks the match. Censoring, summarizing, or dropping lines is never the answer. A policy-based rejection (the platform refuses the song on its own content rules) is different: report it to the user and let them decide.
 
-A policy-based rejection is different: the platform refuses the song on its own content rules. Do not respell to evade a platform's content rules; report the rejection and let the user decide.
+The matcher normalizes text before comparing:
 
-The matchers normalize text before comparing:
+- Case, punctuation, and apostrophes are stripped, so `dont` still matches `don't` and `Hey` matches `hey`. Removing punctuation never breaks a match.
+- Comparison is line-based: a line matches when its normalized text equals the original. Respelling one word breaks the line. Repeated lines multiply exposure, so the hook is the strongest signal.
 
-- Case, punctuation, and apostrophes are stripped, so `dont` still matches `don't` and `Hey` matches `hey`. Removing punctuation or changing case never breaks a match.
-- Comparison is line-based: a line matches when its normalized text matches the original, and respelling one word, even by one letter, breaks the line's match. Repeated lines multiply exposure: the hook, usually the title line, repeats many times and is the strongest signal.
+Respell strategy:
 
-Respell strategy, in order of preference:
-
-- Give every line at least one respelled word or shorthand substitution so no full line matches the original.
-- Respell the hook word in every chorus and post-chorus instance; a one-letter change is usually enough.
-- Lean on the core shorthand (`u`, `ur`, `tha`, `cuz`, `2`, `4`) before adding unusual respellings; it breaks phrase matches cheaply and sings naturally.
-- Prefer natural respellings that sing correctly, such as `burnn`, `fyre`, `matchez`, or `horizonz`, over invented spellings that distort pronunciation, such as `bern`, `crox`, or `puul`. Awkward spellings make the model sing oddly, which is the main cost of a rewrite pass.
-- Homophone respellings are free: `hey` and `hay` sound identical, so either breaks a match.
-- When iterating on a rejected rewrite, keep spellings that already passed, revert spellings that distort pronunciation but do no match-breaking work, and keep one breaker in each line.
+- Respell the core words in every instance: title, hook, names, signature phrases.
+- Leave function words and ordinary lines alone.
+- When a rewrite is rejected, respell one more content word in each flagged line with the hyphen style. Do not fall back on dialect spellings; the accent damage is worse than another rejection.
+- Keep spellings that already passed.
 
 ## Do not
 
@@ -558,13 +245,14 @@ Respell strategy, in order of preference:
 - Do not create replacement lyrics
 - Do not remove profanity
 - Do not add commentary
-- Do not prepend explanations
-- Do not append suggestions unless asked
 - Do not use artist names in section headers
+- Do not prefix every line with a singer label
+- Do not respell function words into dialect (`tha`, `frum`, `yuh`, `cuz`, `doun`, `2`, `4`)
+- Do not respell every word; one core word per line is the target
 - Do not turn `of` into `uv`
-- Do not use IPA unless specifically requested
-- Do not syllabify every word with hyphens
-- Do not over-mutate complex vocabulary until pronunciation becomes unreliable
+- Do not use IPA
+- Do not hyphenate words that are not being respelled
+- Do not over-mutate complex vocabulary
 - Do not silently omit unique verses
 - Do not swap a word for a different real word unless the two are true homophones
 - Do not replace lyrics with an original song
@@ -574,13 +262,11 @@ Respell strategy, in order of preference:
 When the user simply pastes lyrics with no additional instruction:
 
 1. Identify the song structure
-2. Identify distinct singers if relevant
-3. Replace artist labels with Singer A Singer B Singer C
-4. Remove punctuation
-5. Apply casual shorthand
-6. Apply aggressive pronunciation-preserving phonetic spelling
-7. Preserve explicit language and ad-libs
-8. Preserve every unique lyric line
-9. Return only the transformed lyrics as plain text with no code fence or backticks
+2. Identify distinct voices and replace artist labels with short voice tags; second-voice lines in parentheses
+3. Keep spelling, punctuation, and apostrophes as written
+4. Respell the core words with the hyphen style in every instance
+5. Preserve explicit language and ad-libs
+6. Preserve every unique lyric line
+7. Return only the transformed lyrics as plain text with no code fence or backticks
 
 No explanation.

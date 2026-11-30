@@ -1,6 +1,6 @@
 ---
 name: lyrics
-description: "Fetch real lyrics for a requested song and return one copy-pasteable block of phonetically rewritten lyrics for Suno-style vocal synthesis, or rewrite pasted lyrics without fetching. Use when the user asks for lyrics for a song or artist, wants lyrics rewritten for Suno/TTS singing, or invokes /skill:lyrics. Do not use for song identification, writing original lyrics, or translating lyrics."
+description: "Fetch real lyrics for a requested song and return one copy-pasteable block of lightly respelled lyrics for Suno-style vocal synthesis, or rewrite pasted lyrics without fetching. Use when the user asks for lyrics for a song or artist, wants lyrics rewritten for Suno/TTS singing, or invokes /skill:lyrics. Do not use for song identification, writing original lyrics, or translating lyrics."
 disable-model-invocation: true
 compatibility: "Song fetching runs the bundled Node script against lrclib.net; browser fallback needs the separately installed browser tool group."
 ---
@@ -9,13 +9,13 @@ compatibility: "Song fetching runs the bundled Node script against lrclib.net; b
 
 ## Goal
 
-Return exactly one copyable block of rewritten lyrics as plain text, with no code fence or backticks around it: same meaning, pronunciation, order, structure, and explicit content as the real lyrics, respelled in the casual phonetic style that vocal-synthesis models sing naturally.
+Return exactly one copyable block of rewritten lyrics as plain text, with no code fence or backticks around it: same meaning, pronunciation, order, structure, and explicit content as the real lyrics, with only the core words (title, hook, names, signature phrases) respelled so the text clears the platform's copyright check and still sings cleanly.
 
 ## Output contract
 
 - One plain-text block containing only the rewritten lyrics with `[...]` section headers, written directly in the reply with no code fence or backticks around it.
 - No explanation before or after the block, and no title or artist line inside it, unless the user asks.
-- Allowed exceptions above the block: one line naming the chosen artist when the request omitted the artist and the match was not obvious, or one line naming the version when only a live, acoustic, demo, or cover version exists.
+- Allowed exceptions above the block: one line naming the chosen artist when the request omitted the artist and the match was not obvious, one line naming the version when only a live, acoustic, demo, or cover version exists, and for a two-voice song one Style box line naming both voices by gender and timbre.
 
 ## Input modes
 
@@ -38,16 +38,16 @@ Never rewrite lyrics from memory. If every source fails, report which sources we
 
 ## Rewrite step
 
-Before the first rewrite in a session, read `references/phonetic-rewriting.md` in full and follow it exactly. It owns the complete system: shorthand substitutions, phonetic respellings, complex-word and proper-noun restraint, numbers and letters, sustained vowels, the trailing-E and single-letter-stutter rules, profanity and ad-lib handling, singer relabeling, section inference, style targets, and prohibitions.
+Before the first rewrite in a session, read `references/phonetic-rewriting.md` in full and follow it exactly. It owns the complete system: minimal respelling of core words with hyphen-split syllables and letter-name or stress caps, the function-word dialect spellings that make Suno drift into a Caribbean accent, complex-word restraint, numbers and letters, sustained vowels, the trailing-E and single-letter-stutter rules, profanity and ad-lib handling, Suno voice tags and call-and-response formatting, section inference, style targets, and prohibitions.
 
 Non-negotiables the reference enforces:
 
 - Preserve meaning, pronunciation, lyric order, repeated lines, ad-libs, singer changes, verse/chorus/bridge structure, and approximate syllable count. Change only spelling, punctuation, and section organization.
-- Replace named performers in section headers with Singer A / Singer B / Singer C by first appearance; never real artist names in headers. Artist names sung inside lyric lines stay.
-- Essentially zero punctuation in lyric lines; section brackets are allowed; line breaks carry phrasing.
-- `of` stays `of`, never `uv`. No invented trailing E's. No IPA. No hyphen syllabification.
+- Never real artist names in section headers. Tag voices with short descriptive tags (`[Male | DJ]`, `[Female | Phone]`, `[Male | Female]`), put the response voice's lines in parentheses, and never prefix every line with a singer label. Artist names sung inside lyric lines stay.
+- Keep real spelling, punctuation, and apostrophes everywhere except core words; respell core words as hyphen-split syllables, adding a capital only to force a letter-name syllable (`dad-E`, `Twen-T four`) or mark stress (`Sha-Meek-uh`). Never respell function words into dialect (`tha`, `frum`, `yuh`, `cuz`, `2`, `4`): that is what makes the singers sound Jamaican.
+- `of` stays `of`, never `uv`. No invented trailing E's. No IPA.
 - Keep every unique lyric line; never summarize, censor, or replace with original material.
-- The result must look substantially phonetic at a glance, matching the reference's style targets, not like lightly edited standard English.
+- The result must read like the real lyrics with a handful of respelled core words, not like a phonetic transcription, and the hook must be respelled in every instance.
 
 When fetched lyrics have no section markers (lrclib plain lyrics), infer them per the reference's section-inference rules; do not over-segment.
 
