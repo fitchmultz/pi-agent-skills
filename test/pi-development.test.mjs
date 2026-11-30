@@ -85,6 +85,7 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "fork-copied-session-cache-identity",
     "provider-sse-eof-recovery",
     "native-inline-images-and-protocol-boundaries",
+    "async-kitty-placeholders-cache-and-attach-boundaries",
     "sdk-http-idle-reload-transport-ownership",
     "idle-cache-warming-boundary-projection",
     "image-generation-option-boundary",
