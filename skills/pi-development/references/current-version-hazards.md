@@ -9,13 +9,13 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 | Distribution | Floor | Target |
 | --- | --- | --- |
 | Official Pi (`earendil-works/pi`) | Release [`1.7.0`](https://github.com/earendil-works/pi/releases/tag/v1.7.0) | The latest published release: `gh release view --repo earendil-works/pi --json tagName,url`, or npm `@earendil-works/pi-coding-agent@latest`. Use its public SDK (`dist/index.js`), declarations, and schemas. |
-| `fitchmultz/pi` fork | Commit [`d8efccb70f878c002cbfe979cea00e0dd3b98627`](https://github.com/fitchmultz/pi/tree/d8efccb70f878c002cbfe979cea00e0dd3b98627). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
+| `fitchmultz/pi` fork | Commit [`c53df840732cbb20ec6f589cab3a46c987454d95`](https://github.com/fitchmultz/pi/tree/c53df840732cbb20ec6f589cab3a46c987454d95). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
 
 - A floor is a minimum, not a pin. Build and validate against the latest official release, the latest fork `main`, and the latest release of every dependency and companion tool. When a target is newer than its floor, the host wins over this skill: read the `[Unreleased]` and newer version sections of its `CHANGELOG.md`, and its own docs, before you copy an API from here.
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
 - Every extension supports both distributions. A matching version string does not make them the same artifact.
 - Do not write code, shims, or fallbacks for anything older than a floor.
-- The fork's synchronized baseline is official Pi `1.7.0` (Upstream `fb0fe823539f6d04850f6e34748c01f01f212e1f`). Read the fork's [integration record](https://github.com/fitchmultz/pi/blob/d8efccb70f878c002cbfe979cea00e0dd3b98627/docs/upstream-sync-2026-11-27.md) for retained differences.
+- The fork's synchronized baseline is official Pi `1.7.0` (Upstream `fb0fe823539f6d04850f6e34748c01f01f212e1f`). Read the fork's [integration record](https://github.com/fitchmultz/pi/blob/c53df840732cbb20ec6f589cab3a46c987454d95/docs/upstream-sync-2026-11-27.md) for retained differences.
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
