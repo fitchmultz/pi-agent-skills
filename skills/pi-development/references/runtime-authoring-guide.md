@@ -205,6 +205,8 @@ On official Pi, either run the work in the foreground and return its result, or 
 
 The fork's `background_command` status has a readable tail bounded to 16 KiB/100 lines, not a bound on its whole JSON result. Unsuccessful completion notices include at most 2 KiB/20 lines per job; success omits output. Tails align UTF-8 and supported ANSI at the byte cut and drop a torn leading line only when enough complete output follows; oversized lines can remain partial. This is not a universal terminal-sequence sanitizer, and raw logs are unchanged. Read the returned log path for full output: job-list offsets page jobs, not log bytes, and the tail has no continuation token. A successful status query can report a failed, cancelled, timed-out or unknown job without being a tool-operation error. Inspect the job outcome and do not replay an uncertain command because its output is unavailable. Sources: `src/extensions/background-command/{output-tail,tool,index}.ts`.
 
+If `status` or `cancel` cannot find the supplied ID in the current session, run `status` without an ID to list that session's jobs. Invalid IDs and damaged or unreadable records still report their own errors. Source: `src/extensions/background-command/jobs.ts`.
+
 ## Lifecycle and state
 
 Design for boundaries that apply:
