@@ -91,6 +91,14 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "image-generation-option-boundary",
     "google-ai-ultra-plan-provider-boundary",
     "google-ai-plan-stateless-quota-stream",
+    "markdown-render-decorators-and-source-copy",
+    "bundled-sdk-entrypoint-and-extension-identity",
+    "session-summary-search-and-cancellation",
+    "historical-image-metadata-and-complete-backup",
+    "codemode-deleted-launch-cwd",
+    "background-command-cancel-and-retained-records",
+    "managed-restart-committed-handoff-boundary",
+    "google-interactions-empty-results-and-incomplete-parent",
   ]) assert.ok(ids.has(id), `missing eval: ${id}`);
 });
 
