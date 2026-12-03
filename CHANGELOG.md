@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `pi-development` (`5.0.48`): state in `SKILL.md` and the delivery, authoring, and publishing references that host-provided Pi packages (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `typebox`, and legacy `@mariozechner/pi-*` / `@sinclair/typebox` names) must never appear in `dependencies` and must always use `"*"` in `peerDependencies`, with exact baseline floors kept only in `devDependencies` (PEA-242).
+- `pi-development` (`5.0.49`): state the canonical host-provided Pi package rule (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `typebox`, and legacy `@mariozechner/pi-*` / `@sinclair/typebox` names) once in `SKILL.md` and link the delivery, authoring, and publishing references back to `SKILL.md` and Pi's `docs/packages.md` (PEA-242).
 
 - `pi-development`: clarify that custom text fields must handle ordinary printable text when `decodePrintableKey()` returns `undefined`.
 

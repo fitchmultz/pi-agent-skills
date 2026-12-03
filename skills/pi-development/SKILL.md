@@ -3,7 +3,7 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.48"
+  version: "5.0.49"
   last-verified-pi: "1.8.0"
   fork-source: "f67f174e9a9915431e4db6ab9e7328717062e53b"
 ---
@@ -14,7 +14,7 @@ Develop extensions that run on **both** the latest official Pi release (`earendi
 
 - **Target the latest.** Use the latest official release, the latest fork `main`, and the latest version of every dependency and companion tool at the time you run. The two hosts can report the same version and still differ.
 - **Floors are minimums, not pins.** Do not build for anything older than a floor, and do not keep shims or fallbacks for it.
-- **Never put host-provided packages in `dependencies`, and always use `"*"` in `peerDependencies`.** Pi supplies `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `typebox` (plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names). Keep them out of `dependencies` and use `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) in `peerDependencies`—exact version floors belong only in `devDependencies`. Runtime copies or versioned peer ranges trigger Pi startup warnings, npm `ERESOLVE` conflicts across official and fork hosts, or duplicate runtime module instances.
+- **Never put host-provided packages in `dependencies`, and always use `"*"` in optional `peerDependencies`.** Pi supplies `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `typebox` (plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names; see Pi's `docs/packages.md`). Keep them out of `dependencies`, declare imported ones in `peerDependencies` with `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) marked optional in `peerDependenciesMeta`, and put exact version floors only in `devDependencies`. Runtime copies or versioned peer ranges trigger Pi startup warnings, npm `ERESOLVE` conflicts across official and fork hosts, or duplicate runtime module instances.
 - **One stamp holds the numbers.** `metadata.last-verified-pi` and `metadata.fork-source` in this file's frontmatter record the official release and the fork commit this skill was last checked against. They are also the floors. `/skill:` omits the frontmatter, so [Targets and floors](references/current-version-hazards.md#targets-and-floors) shows the same pair and lists the companion versions. A newer release or commit still needs its own check.
 
 ## Scope and prerequisites
