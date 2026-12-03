@@ -91,6 +91,7 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "image-generation-option-boundary",
     "google-ai-ultra-plan-provider-boundary",
     "google-ai-plan-stateless-quota-stream",
+    "google-interactions-empty-reply-bounded-recovery",
     "markdown-render-decorators-and-source-copy",
     "bundled-sdk-entrypoint-and-extension-identity",
     "session-summary-search-and-cancellation",
