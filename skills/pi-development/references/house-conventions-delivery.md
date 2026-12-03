@@ -64,7 +64,7 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 - The floor is the exact version of `@earendil-works/pi-coding-agent` in `devDependencies`. Pin the other `@earendil-works/*` development dependencies to the same version.
 - State the floor in prose one time, in the requirements of `docs/reference.md`: "Pi X.Y.Z or later". Other documents link there.
 - A script or a workflow that needs the floor reads it from `package.json`.
-- Keep all host-provided packages (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `typebox`, plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names) at `"*"` in `peerDependencies`—never `>=X.Y.Z` or `^X.Y.Z`—and out of `dependencies` and `engines`.
+- Follow the host-provided `peerDependencies` (`"*"`) and `dependencies` rule in [SKILL.md](../SKILL.md#pi-development) and Pi's `docs/packages.md`, and keep host-provided packages out of `engines`.
 - Do not state a fork commit in a package. The fork target is the current `main`, and shared CI resolves it.
 - Raise the floor to each new official release, in one pull request for each repository, titled `Raise the Pi floor to X.Y.Z`.
 - That pull request reads the Pi changelog between the two versions, updates **only** the `devDependencies` pins, the lockfile, and the one prose floor line in `docs/reference.md`, removes code that only served the older version, leaves host-provided `peerDependencies` at `"*"`, and verifies zero host-provided packages (`typebox` included) appear in `dependencies`.

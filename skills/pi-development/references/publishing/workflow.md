@@ -74,8 +74,8 @@ Do not publish `.pi/` as the primary package layout. It is project-local state/c
 Package rules:
 
 - Include the `pi-package` keyword when the package should be discoverable and eligible for the Pi package gallery.
-- Put imported host-provided packages in `peerDependencies` with `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) and mark them optional in `peerDependenciesMeta`, and never list them (or legacy `@mariozechner/pi-*` and `@sinclair/typebox` names) in `dependencies`: `@earendil-works/pi-ai`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `typebox`. Exact Pi baseline pins belong only in `devDependencies` for validation; runtime copies or versioned peer ranges trigger Pi startup warnings, npm `ERESOLVE` conflicts across official and fork hosts, or duplicate runtime modules.
-- Put required third-party runtime libraries in `dependencies`, not `devDependencies`. List `@earendil-works/pi-schema` in `dependencies` when extension code imports it; Pi supplies only the core packages above.
+- Follow the host-provided `peerDependencies` (`"*"`, marked optional in `peerDependenciesMeta`) and `dependencies` rule in [SKILL.md](../../SKILL.md#pi-development) and Pi's `docs/packages.md`.
+- Put required third-party runtime libraries in `dependencies`, not `devDependencies` (including `@earendil-works/pi-schema` when extension code imports it).
 - For packages that load an extension, keep `CHANGELOG.md` (or `pi.changelogPath`) version headings in a form Pi reads: `## 1.2.0 - 2026-01-01`, which the shared release bot writes, or `## [1.2.0]`. Pi shows entries newer than the last seen version after an update, and git packages show entries when their `version` increases. On an automatic npm channel the bot raises `version`; elsewhere a user-visible release raises it.
 - Put Pi resource packages referenced through `node_modules/...` in both `dependencies` and `bundledDependencies`.
 - Do not store mutable data, caches, or generated artifacts inside managed Git package checkouts; Pi may reset and clean them during update.
