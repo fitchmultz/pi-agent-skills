@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.46"
-  last-verified-pi: "1.7.0"
-  fork-source: "7782c6e6b95d2894725465b1b882741482e441a5"
+  version: "5.0.47"
+  last-verified-pi: "1.8.0"
+  fork-source: "f67f174e9a9915431e4db6ab9e7328717062e53b"
 ---
 
 # Pi development
@@ -100,7 +100,7 @@ Paths in the middle column are relative to the resolved Pi package. Read the mat
 
 | Changed surface | Pi sources | Bundled detail |
 | --- | --- | --- |
-| Tools, events, trust, load order, packages | `docs/extensions.md`, `docs/usage.md`, `docs/security.md`, `docs/settings.md`, `docs/configuration.md`, `docs/environment-variables.md`, `docs/packages.md`, `docs/codemode.md`, `docs/mcp.md` | `references/runtime-authoring-guide.md`; `references/tool-design-checklist.md` for tools |
+| Tools, events, trust, load order, packages | `docs/extensions.md`, `docs/usage.md`, `docs/security.md`, `docs/settings.md`, `docs/configuration.md`, `docs/environment-variables.md`, `docs/packages.md`, `docs/codemode.md`, `docs/mcp.md`, `schemas/mcp.schema.json` | `references/runtime-authoring-guide.md`; `references/tool-design-checklist.md` for tools |
 | SDK, CLI integration, RPC, wire formats | `docs/sdk.md`, `docs/cli.md`, `docs/terminal-setup.md#program-resume`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`, `docs/message-types.md` | `references/runtime-authoring-guide.md` |
 | Session state, replacement, tree, compaction | `docs/sessions.md`, `docs/session-format.md`, `docs/compaction.md`, runtime and session implementations. On the fork, also `docs/restart.md` (`ctx.managedHost`, `ManagedHost`) and `docs/working-session.md` (`acquireWorkingSession`, `bindWorkingSessionHost`, `openWorkingSession`, `writeWorkingSession`) when you target those features | `references/lifecycle-checklist.md` |
 | TUI, rendering, keys, themes | `docs/tui.md`, `docs/keybindings.md`, `docs/themes.md`, published `schemas/{theme,keybindings,models,settings}.schema.json`, and `@earendil-works/pi-tui` exports and types (`renderFakeCursor`, `CURSOR_MARKER`, `compositeTuiLine`, `stripTerminalSequences`, `tui.queryTerminalColors`, `TerminalColors`) | `references/tui-authoring-guide.md` |

@@ -156,6 +156,10 @@ For an explicit custom MCP host on either distribution, use the `@earendil-works
 
 Put always-needed operating guidance for a tool in its `promptGuidelines`: Pi includes them only while the tool is declared. Use a short prompt section only when guidelines cannot hold the text, set it in `before_agent_start` only while `selectedTools` has the tool and `hiddenTools` does not, and keep detailed instructions in docs the agent reads on demand. Native tool search, provider search and an MCP gateway do not guarantee instructions were read before effects, including same-batch calls. Keep integration guards, approval, cancellation and job recovery in the tools themselves; validate discovery/execution, explicit restrictions, late registration, resume/tree/compaction/reload/model changes against the real selected host. Compare task outcomes and cumulative cost, not only initial tokens.
 
+### Stateless MCP
+
+Use the native MCP host and validate `mcp.json` against `schemas/mcp.schema.json`. The default, `"auto"`, tries `initialize` first and uses `server/discover` when the server rejects it. Set `"protocol": "2026-07-28"` to use only the stateless revision. On that revision, Pi follows tool-list changes through `subscriptions/listen`; extensions do not need their own polling. See `docs/mcp.md#protocol-versions`.
+
 ## Optional subagents overseer
 
 `@fitchmultz/pi-subagents` owns `delegate`, `agent_runs` and `intercom`; these are not core Pi tools. Its opt-in overseer works through shared host APIs. Read the installed companion's [reference](https://github.com/fitchmultz/pi-subagents/blob/main/docs/reference.md) and discover the current schemas/mode before use; do not invent another overseer tool or make this mode mandatory for ordinary delegation.
@@ -306,6 +310,8 @@ Use hidden prompt/input/provider mutation deliberately. It is valid power-user f
 
 ## Transcript notices
 
+Record out-of-band model usage with `pi.appendUsage({ kind, provider, model, usage, note })` on `ExtensionAPI` (`note` is optional). The journal entry contributes to session costs and stats without adding a model-context or transcript message. Use it for separate work such as a child session, and do not duplicate usage already carried by a message or tool result. See `docs/extensions.md#piappendusagerecord`.
+
 Where you own a `SettingsManager`, read effective preferences with `getNotices()` and persist one global preference with `setNotice(key, shown)`. In `settings.json`, `notices.cacheMisses` covers significant prompt-cache misses, `notices.cacheWarming` covers warming costs (including missed replays on the fork), `notices.compactionCosts` covers compaction and branch-summary costs, and `notices.reasoningDrops` covers dropped provider reasoning. Each defaults to `false`. See `docs/settings.md#model-and-thinking` and `schemas/settings.schema.json`.
 
 ## CLI profiles and terminal resume
@@ -328,6 +334,7 @@ Read `docs/packages.md` before changing package layout or release guidance.
 - A package that loads at least one extension can show its changelog on the next fresh launch after an update. Pi reads root `CHANGELOG.md`, or `pi.changelogPath` (`""` disables it), and compares headings such as `## [1.2.0]` or `## 1.2.0 - 2026-01-01` with the `package.json` version. A git package shows entries only when that version increases, so bump it with each user-visible release.
 - `pi.exec()` accepts `maxBuffer` and reports `truncated`; size it for the command instead of collecting unbounded output. Check cancellation, `killed`, `truncated` and `code`, not just returned output. On both hosts, a signal exit reports 128 plus the signal number (143 for SIGTERM, 137 for SIGKILL); `killed` means Pi initiated termination, so an external signal can leave it false.
 - Other pi packages used as bundled resources must be in both `dependencies` and `bundledDependencies`, with manifest paths into `node_modules/...`.
+- Pi no longer reports installs or updates. Launchers do not need an install telemetry setting.
 - `npmCommand` may route installs through wrappers/package managers such as `mise`, `asdf`, `bun`, or `pnpm`; do not assume bare `npm`.
 - Project package settings and missing project package installs participate only after project trust. Package commands accept `--approve` / `--no-approve` for one-command trust behavior, and global `defaultProjectTrust` controls unresolved fallback behavior.
 - `pi config` starts in global scope; `pi config -l` starts in project overrides and Tab switches scopes. `pi config --help` is safe and non-interactive.
@@ -341,7 +348,7 @@ Read `docs/packages.md` before changing package layout or release guidance.
 
 ## Optional Durable integration
 
-Only for explicitly requested Harness work, select the exact `@earendil-works/pi-durable` (`1.7.0`) companion's exports, registry, storage, and recovery contract. Do not relabel coding-agent JSONL. These are separate companion APIs, not coding-agent tool return types, prompt options, or restored agent-core exports.
+Only for explicitly requested Harness work, select the exact `@earendil-works/pi-durable` (`1.8.0`) companion's exports, registry, storage, and recovery contract. Do not relabel coding-agent JSONL. These are separate companion APIs, not coding-agent tool return types, prompt options, or restored agent-core exports.
 
 The fork includes Durable in its coding-agent dependency closure; official Pi does not. If an extension uses Durable on official Pi, declare the companion as its own dependency. The contracts below are shared by the published companion and the fork's copy.
 
@@ -352,7 +359,7 @@ The fork includes Durable in its coding-agent dependency closure; official Pi do
 
 ### Chord remote contracts
 
-For work that explicitly uses `@earendil-works/chord`, both source targets use protocol 2. Upgrade a Chord app's clients and hosts together: a protocol 1 peer cannot complete the handshake. Remote contracts declare one shape with `grantable(...)` members and permission flags. Admission chooses the grants; consumers check member presence or the reference's `granted` set. A contract migrating from variants needs a new history base. See [Chord admission](https://github.com/earendil-works/pi/blob/v1.7.0/packages/chord/docs/admission/design.md) and `packages/chord/src/{contracts/schema,data/errors}.ts`. On official Pi, declare Chord as your own dependency if you use it.
+For work that explicitly uses `@earendil-works/chord`, both source targets use link protocol 4. Upgrade a Chord app's clients and hosts together. Remote contracts declare named `ticks` that grant members and other ticks. Admission grants tick names; consumers check member presence or the reference's `granted` set. See [Chord's contract and admission design](https://github.com/earendil-works/pi/blob/v1.8.0/packages/chord/docs/design.md) and `packages/chord/src/{contracts/schema,data/errors}.ts`. On official Pi, declare Chord as your own dependency if you use it.
 
 ## RPC mode gotchas
 

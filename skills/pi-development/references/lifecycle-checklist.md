@@ -39,10 +39,14 @@ Use when state, persistence, reload, session metadata, tree navigation, fork/res
 - `session_start` rehydrates from `ctx.sessionManager.getBranch()` for anything that tree navigation can undo, and from `getEntries()` only for facts that hold for the whole session file.
 - Custom type names, the size and versioning of stored records, where package files live, and the state snapshot the model needs after a compaction follow [State](house-conventions-tool-contract.md#state).
 - `session_info_changed` updates any UI/state that depends on the current display name.
-- `session_tree` rehydrates if branch navigation changes meaning.
+- `session_tree` rehydrates if branch navigation changes meaning. Use native tree navigation. Internally, `resolveTreeNavigationTarget()` moves the leaf to a selected user or custom message's parent and returns its text to the editor; other entries become the leaf. This helper is not a root SDK export. The selected user or custom message is included in the abandoned-branch summary preparation.
 - `agent_end` is per-low-level-run. Local-run notifications use shared `agent_settled`, `AgentSession.waitForIdle()`, or `ExtensionCommandContext.waitForIdle()` after continuations/retries, never low-level `session.agent.waitForIdle()`. On the inspected hosts, actionable final-boundary work uses `agent_before_settle`; settlement is notification-only. Extension-owned detached jobs are not completed by local settlement.
 - `session_shutdown` cleans timers, watchers, processes, subscriptions, raw input listeners, overlays/widgets, and handles.
 - Idle RPC `ctx.shutdown()` runs immediately when no command is active; an active command writes its response first. Print mode still exits through its own completion path. Let the host finish started OAuth refresh persistence during shutdown rather than killing it on the first signal.
+
+## Session directories
+
+`SessionManager.getCustomSessionDir()` returns only the explicit override; `usesDefaultSessionDir()` tells whether the session follows the cwd's default directory. `getSessionDir()` returns the effective directory for new files. When opening a journal outside the default directory, pass a custom `sessionDir` only if new sessions, forks, and clones should stay there.
 
 ## Transcript and model context
 
