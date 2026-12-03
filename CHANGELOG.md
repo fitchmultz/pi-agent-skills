@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `pi-development` (`5.0.48`): state in `SKILL.md` and the delivery, authoring, and publishing references that host-provided Pi packages (`@earendil-works/pi-*`, `typebox`, and legacy `@mariozechner/pi-*` / `@sinclair/typebox` names) must never appear in `dependencies` and must always use `"*"` in `peerDependencies`, with exact baseline floors kept only in `devDependencies` (PEA-242).
+
 - `pi-development`: clarify that custom text fields must handle ordinary printable text when `decodePrintableKey()` returns `undefined`.
 
 - `lyrics`: respell only the core words (title, hook, names, signature phrases) with hyphen-split syllables and letter-name or stress caps (`Free-kuh-leak`, `dad-E`, `Twen-T four`, `Sha-Meek-uh`), keep real spelling and punctuation everywhere else, and ban dialect spellings of function words (`tha`, `frum`, `yuh`, `cuz`, `2`, `4`) that make Suno sing with a Caribbean accent without helping the line-based copyright matcher. Two-voice songs use short `|`-joined voice tags (`[Male | DJ]`, `[Female | Phone]`, `[Male | Female]`) with the response voice's lines in parentheses, no per-line singer prefixes, and an allowed Style box line naming both voices; the response voice never gains or loses lines. Updates the `fetch-rewrite-block-only`, `singer-relabel`, `content-check-retry`, and `standard-spelling-for-irregular-words` evaluations and adds `minimal-respell-no-dialect` and `suno-two-voice-tags`.
