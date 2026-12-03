@@ -74,7 +74,7 @@ Do not publish `.pi/` as the primary package layout. It is project-local state/c
 Package rules:
 
 - Include the `pi-package` keyword when the package should be discoverable and eligible for the Pi package gallery.
-- Follow the host-provided `peerDependencies` (`"*"`, marked optional in `peerDependenciesMeta`) and `dependencies` rule in [SKILL.md](../../SKILL.md#pi-development) and Pi's `docs/packages.md`.
+- Follow the host-provided `peerDependencies` (`"*"`) and `dependencies` rule in [SKILL.md](../../SKILL.md#pi-development) and Pi's `docs/packages.md`.
 - Put required third-party runtime libraries in `dependencies`, not `devDependencies` (including `@earendil-works/pi-schema` when extension code imports it).
 - For packages that load an extension, keep `CHANGELOG.md` (or `pi.changelogPath`) version headings in a form Pi reads: `## 1.2.0 - 2026-01-01`, which the shared release bot writes, or `## [1.2.0]`. Pi shows entries newer than the last seen version after an update, and git packages show entries when their `version` increases. On an automatic npm channel the bot raises `version`; elsewhere a user-visible release raises it.
 - Put Pi resource packages referenced through `node_modules/...` in both `dependencies` and `bundledDependencies`.
