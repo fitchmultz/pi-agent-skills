@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.54"
+  version: "5.0.55"
   last-verified-pi: "1.8.0"
-  fork-source: "e2bf49fa72094c5bc7cdc4557eb2ae2a812ab745"
+  fork-source: "4d6c59e76ceeb99a2da6dc824a21706b91a5aa6c"
 ---
 
 # Pi development
@@ -34,7 +34,7 @@ Package the resources that need sharing. Do not add runtime code for prompt-only
 
 For skill content, Crabbox, platform matrices, or external dependency research, use `agent-skill-engineering`, `crabbox-platform-testing`, `platform-validation`, or `external-repo-integration` **if available**. They are optional companion skills, not bundled prerequisites; without them, use the current project and vendor sources directly. Pi package install and discovery stay in this skill even when the package ships skills.
 
-Some tools come from separate extensions on both hosts: `change_dir` (`pi-change-working-dir`), `ask_question`, browser tools, and `delegate`, `agent_runs`, and `intercom` (`@fitchmultz/pi-subagents`). Inspect the available tools and their latest versions; do not assume that Pi supplies them.
+Some tools come from separate extensions on both hosts: `change_dir` (`@fitchmultz/pi-change-working-dir`), `ask_question`, browser tools, and `delegate`, `agent_runs`, and `intercom` (`@fitchmultz/pi-subagents`). Inspect the available tools and their latest versions; do not assume that Pi supplies them.
 
 A tool that is missing from the active list can be deferred. Before you call it unavailable or substitute another tool:
 
