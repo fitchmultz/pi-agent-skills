@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `pi-development` (`5.0.50`): advance `metadata.fork-source` to `fitchmultz/pi` `b9fa4bb2c` (`#662`) and document Gemini 4+ `google-interactions` mid-conversation `system_input` updates (`content`, `added_tools`, `removed_tools`), client `tool_search` activation, post-compaction `toolUpdate` projection, and `pi-subagents` `context: "fork"` removal while keeping `google-ai-plan`, `google-generative-ai`, `google-vertex`, and `bedrock-converse-stream` on `"none"` (PAS-232).
+
 - `pi-development` (`5.0.49`): state the canonical host-provided Pi package rule (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `typebox`, and legacy `@mariozechner/pi-*` / `@sinclair/typebox` names) once in `SKILL.md` and link the delivery, authoring, and publishing references back to `SKILL.md` and Pi's `docs/packages.md` (PEA-242).
 
 - `pi-development`: clarify that custom text fields must handle ordinary printable text when `decodePrintableKey()` returns `undefined`.
