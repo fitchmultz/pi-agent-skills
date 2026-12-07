@@ -44,7 +44,7 @@ Key invariants (detailed in [references/phonetic-rewriting.md](references/phonet
 
 When fetched lyrics have no section markers (lrclib plain lyrics), infer them per the reference's section-inference rules; do not over-segment.
 
-When a platform's check rejects a rewrite because its text matches the original song, raise the density (roughly every second word per line, no long runs of untouched words) instead of censoring or dropping lines, fix any mispronounced respell with a substitute respell rather than a revert, and keep artist names out of Style and the song title out of Style and Title; the check compares text, not copyright status, so a public-domain song gets the same treatment once its plain text is rejected; a policy-based rejection is reported to the user, not evaded. The reference owns the matcher behavior, the escalation ladder, and the retry procedure.
+When a platform's check rejects a rewrite because its text matches the original song, raise the density (roughly every second word per line, no long runs of untouched words) instead of censoring or dropping lines, fix any mispronounced respell with a substitute respell, or let one non-distinctive word return to standard while the rest of its line keeps its changes, never reverting a word along with its neighbors, and keep artist names out of Style and the song title out of Style and Title; the check compares text, not copyright status, so a public-domain song gets the same treatment once its plain text is rejected; a policy-based rejection is reported to the user, not evaded. The reference owns the matcher behavior, the escalation ladder, and the retry procedure.
 
 ## Variants
 

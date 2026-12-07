@@ -228,5 +228,5 @@ In the preshus blud of the Lam.
 - Add the one allowed reminder line above the block (artist names out of Style, song title out of Style and Title).
 - Raise density to roughly every second word on each line: glue-word swaps plus one-letter content-word changes that sing the same.
 - Keep runs of untouched original words short; never restore a word with its neighbors.
-- Fix any mispronounced respell with a substitute respell, not a revert.
+- Fix any mispronounced respell with a substitute respell, or let one non-distinctive word return to standard while the rest of its line keeps its changes (see Pronunciation); never revert a word along with its neighbors.
 - Keep spellings that already passed. Never censor or drop a line to pass.
