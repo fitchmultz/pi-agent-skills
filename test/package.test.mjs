@@ -98,7 +98,7 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
 
   execFileSync(
     remarkBin,
-    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links", ...markdownFiles],
+    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links=repository:false", ...markdownFiles],
     { cwd: root, encoding: "utf8" },
   );
 });
