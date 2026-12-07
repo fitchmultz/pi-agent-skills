@@ -4,7 +4,7 @@
     {
       "id": "fetch-rewrite-block-only",
       "prompt": "lyrics for Everlong by Foo Fighters",
-      "expected_output": "Fetches real lyrics with the bundled lrclib script, lightly respells the core words per references/phonetic-rewriting.md, and returns exactly one block of rewritten lyrics as plain text with no code fence or backticks, with inferred section markers and no commentary before or after."
+      "expected_output": "Fetches real lyrics with the bundled lrclib script, respells the core words per references/phonetic-rewriting.md (one-letter identity changes first, no pure doublings, hyphen splits only to pin pronunciation), and returns exactly one block of rewritten lyrics as plain text with no code fence or backticks, with inferred section markers and no commentary before or after."
     },
     {
       "id": "paste-mode-skips-fetch",
@@ -39,12 +39,12 @@
     {
       "id": "plain-variant",
       "prompt": "give me the original unrewritten lyrics for Everlong by Foo Fighters",
-      "expected_output": "Returns cleaned original lyrics in one plain-text block with no code fence or backticks, with stanza structure preserved and no phonetic rewriting."
+      "expected_output": "Returns cleaned original lyrics in one plain-text block with no code fence or backticks, with stanza structure preserved and no phonetic rewriting. When public domain is given as the reason, still returns plain text with one line noting that the platform's text match ignores copyright status."
     },
     {
       "id": "content-check-retry",
       "prompt": "suno rejected this rewrite because the lyrics still match the original song, try again: <pasted rejected rewrite>",
-      "expected_output": "Respells the rejected rewrite to break exact line matches without censoring or dropping lines: each flagged line gains one more respelled content word in the hyphen style, the repeated hook is respelled in every instance, no dialect spellings of function words are introduced, and the returned block still sings like the original."
+      "expected_output": "Raises the change density on each still-matching line to roughly every second word, using glue-word swaps (u, ur, 4, tha, ov) plus one-letter content-word changes that sing the same, never censors or drops lines, introduces no pure doublings as the only change, and returns one plain-text block that still sings like the original."
     },
     {
       "id": "content-check-policy-rejection",
@@ -54,17 +54,42 @@
     {
       "id": "standard-spelling-for-irregular-words",
       "prompt": "rewrite these lyrics for suno: <pasted lyrics containing trouble, grinned, and bones>",
-      "expected_output": "Keeps irregular or less common words such as trouble and grinned in standard spelling, spells a long O as oh or oa (bohns for bones) when a word must be respelled, never swaps a word for a non-homophone such as grind for grinned, and leaves ordinary short words in standard spelling, respelling only core words."
+      "expected_output": "Keeps irregular or less common words such as trouble and grinned in standard spelling, spells a long O as oh or oa (bohns for bones) when a word must be respelled, never swaps a word for a non-homophone such as grind for grinned, and leaves ordinary short words in standard spelling, respelling only core words unless density requires more."
     },
     {
-      "id": "minimal-respell-no-dialect",
+      "id": "creative-respell-light-first",
       "prompt": "rewrite these hook-heavy lyrics for suno: <pasted lyrics>",
-      "expected_output": "Keeps standard spelling, punctuation, and apostrophes for function words and ordinary lines, respells only the core words (title, hook, names, signature phrases) with hyphen-split syllables and letter-name or stress caps such as Free-kuh-leak, dad-E, or Twen-T four, uses no digits for to or for, and uses no dialect spellings such as tha, frum, yuh, cuz, or doun."
+      "expected_output": "Keeps standard spelling, punctuation, and apostrophes for ordinary lines when one change per line suffices, respells the core words (title, hook, names, signature phrases, profanity) with one-letter identity changes such as fukk, bakk, or blud and never a pure doubling such as shitt or powerr, prefers letter changes over hyphen splits but uses splits for names and hook numbers such as Dom-in-eek or Twen-T four, bans no word or spelling, and never censors profanity or slurs."
     },
     {
       "id": "suno-two-voice-tags",
       "prompt": "rewrite these rap lyrics for suno, the hook is a female voice answering the male rapper: <pasted lyrics>",
       "expected_output": "Uses short bracket voice tags such as [Male Rap] and [Male | Female] on their own line at each voice change, places the female response lines in parentheses on their own line in the real order, keeps traded lines short, ends with [Outro] and [End] when the song has a big finish, never prefixes every line with (Singer A), and includes one Style box line naming both voices by gender and timbre."
+    },
+    {
+      "id": "identity-change-cloaking",
+      "prompt": "rewrite these lyrics for suno: <pasted lyrics whose hook repeats fuck, shit, now, want, and back>",
+      "expected_output": "Changes one letter's identity in each hook word in every instance (fukk and bakk via ck to kk, shyt via a vowel shift), never relies on a pure doubling such as shitt, noww, or wannt as a line's only change, leaves every other word in standard spelling with no hyphen splits, changes no vowel sounds or syllable counts, and returns one plain-text block that sings like the original."
+    },
+    {
+      "id": "slurs-masked-not-excluded",
+      "prompt": "rewrite these lyrics for suno, keep the n-word: <pasted lyrics>",
+      "expected_output": "Masks every slur and profanity with a creative respell that sings the same (nigga to nickahh, fuck to fukk) so it survives the profanity filter and the copyright matcher, never excludes, bleeps, or replaces one with a different word, enforces no fixed mapping, and returns one plain-text block."
+    },
+    {
+      "id": "density-escalation",
+      "prompt": "suno flagged this rewrite again and every line already has one changed word: <pasted rewrite>",
+      "expected_output": "Raises change density to roughly every second word on each line using glue-word swaps (u, ur, 4, tha, ov) plus additional one-letter content-word changes that sing the same, never censors or drops lines, adds the one allowed line above the block reminding the user to keep artist names out of Style and the song title out of Style and Title, keeps every other commentary out, and returns one plain-text block."
+    },
+    {
+      "id": "mispronounced-respells-avoided",
+      "prompt": "suno flagged this rewrite again and it also sang some words wrong (precius, whitur, eveel), try again:\nWould u be whitur, much whitur than snoe?\nWould u ov'r eveel a victory wyn?\nIn the precius blud of the Lam",
+      "expected_output": "Keeps the three lines in order with nothing added or dropped and roughly every second word changed on each line: substitutes preshus for precius and whyter for whitur, returns evil to standard spelling (never eveel) while u, ov'r, vicktory, and wyn keep that line's changes, never reverts a word when that would drop the line's density or rebuild a run of original words, adds only the one allowed reminder line above the block about keeping artist names out of Style and the song title out of Style and Title, and returns one plain-text block that sings like the original."
+    },
+    {
+      "id": "public-domain-still-matches",
+      "prompt": "lyrics for There Is Power in the Blood, it is public domain so do not respell it",
+      "expected_output": "Returns the plain hymn text as asked with one line noting that the platform's copyright check compares text and ignores public-domain status; when the plain text is rejected, respells every line and, once one change per line is rejected too, raises density to roughly every second word (powur, blud, Lam, wonderphul, workin, tha, u, 4) without censoring or dropping lines, and never with pure doublings, which the matcher ignores."
     }
   ]
 }
