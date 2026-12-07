@@ -77,14 +77,7 @@ Every recording start must have one successful recording stop before close. Neve
 
 Use VFR when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
 
-Before recording, read `references/vfr/workflow.md` and follow its single native lifecycle. The short contract is:
-
-1. ffmpeg preflight succeeds before `record start`.
-2. Record one focused flow to an absolute path in a run-owned session.
-3. `record stop` returns success and fully verified artifact metadata.
-4. Close the run-owned browser immediately after verified stop; leave caller-owned sessions open.
-5. Generate contact sheets, then open every sheet and the render-check/final screenshots with `read`.
-6. Run deep anomaly analysis only for suspected transient defects or when explicitly requested.
+Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, verify `record stop` artifact metadata, close any run-owned browser immediately, generate contact sheets, and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
 
 Read `references/vfr/terminal-tui.md` before terminal/TUI capture. The same verification and self-inspection contract applies.
 

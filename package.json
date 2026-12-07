@@ -26,7 +26,9 @@
     "eval:model": "node evals/run.mjs"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.8.0"
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "remark-cli": "12.0.1",
+    "remark-validate-links": "13.1.0"
   },
   "engines": {
     "node": ">=24.22.3 <25 || >=26.13.1"

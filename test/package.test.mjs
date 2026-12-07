@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skillsDir = path.join(root, "skills");
+const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 const expectedSkills = [
   "ask-clarifying-questions",
   "clef",
@@ -33,6 +35,8 @@ function filesUnder(dir) {
 }
 
 test("package exposes the source-managed skills", () => {
+  assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
+  assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
@@ -43,7 +47,9 @@ test("package exposes the source-managed skills", () => {
   assert.deepEqual(readdirSync(skillsDir).sort(), expectedSkills);
 });
 
-test("bundled skills have valid source surfaces", () => {
+test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
+  const markdownFiles = ["README.md", "AGENTS.md"];
+
   for (const skill of expectedSkills) {
     const dir = path.join(skillsDir, skill);
     const source = readFileSync(path.join(dir, "SKILL.md"), "utf8");
@@ -80,6 +86,19 @@ test("bundled skills have valid source surfaces", () => {
         assert.doesNotMatch(text, /\/Users\/mitchfultz/);
         assert.doesNotMatch(text, /~\/\.agents\/skills\//);
       }
+      if (file.endsWith(".md")) {
+        markdownFiles.push(path.relative(root, file));
+      }
     }
   }
+
+  for (const docFile of filesUnder(path.join(root, "docs")).filter((file) => file.endsWith(".md"))) {
+    markdownFiles.push(path.relative(root, docFile));
+  }
+
+  execFileSync(
+    remarkBin,
+    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links=repository:false", ...markdownFiles],
+    { cwd: root, encoding: "utf8" },
+  );
 });

@@ -148,79 +148,12 @@ Do not over-segment every few lines.
 
 ## Style target
 
-Original:
-
-```
-How you like it, daddy?
-```
-
-Too heavy (accent drift):
-
-```
-How u lyke it daddee
-```
-
-Preferred:
-
-```
-How you lie-kit, dad-E
-```
-
-Original:
-
-```
-Freek-a-leek
-```
-
-Too heavy:
-
-```
-Phreek uh leek
-```
-
-Preferred:
-
-```
-Free-kuh-leak
-```
-
-Original:
-
-```
-24, 34, 46, good and thick
-```
-
-Too heavy:
-
-```
-24 34 46 gud an thick
-```
-
-Preferred:
-
-```
-Twen-T four, thir-T four, for-T six, good and thick
-```
-
-Original:
-
-```
-And though I never know you, I look at your face
-```
-
-Too heavy:
-
-```
-An tho I nevur noe u, I look at ur fayce
-```
-
-Preferred (ordinary words, nothing distinctive to break):
-
-```
-And though I never know you, I look at your face
-```
-
-The result should read like the real lyrics with a handful of respelled core words, not like a phonetic transcription.
+| Original | Too heavy (accent drift) | Preferred |
+| --- | --- | --- |
+| `How you like it, daddy?` | `How u lyke it daddee` | `How you lie-kit, dad-E` |
+| `Freek-a-leek` | `Phreek uh leek` | `Free-kuh-leak` |
+| `24, 34, 46, good and thick` | `24 34 46 gud an thick` | `Twen-T four, thir-T four, for-T six, good and thick` |
+| `And though I never know you, I look at your face` | `An tho I nevur noe u, I look at ur fayce` | `And though I never know you, I look at your face` _(ordinary line stays as written)_ |
 
 ## Content and copyright checks
 
@@ -238,35 +171,4 @@ Respell strategy:
 - When a rewrite is rejected, respell one more content word in each flagged line with the hyphen style. Do not fall back on dialect spellings; the accent damage is worse than another rejection.
 - Keep spellings that already passed.
 
-## Do not
 
-- Do not summarize the lyrics
-- Do not rewrite their meaning
-- Do not create replacement lyrics
-- Do not remove profanity
-- Do not add commentary
-- Do not use artist names in section headers
-- Do not prefix every line with a singer label
-- Do not respell function words into dialect (`tha`, `frum`, `yuh`, `cuz`, `doun`, `2`, `4`)
-- Do not respell every word; one core word per line is the target
-- Do not turn `of` into `uv`
-- Do not use IPA
-- Do not hyphenate words that are not being respelled
-- Do not over-mutate complex vocabulary
-- Do not silently omit unique verses
-- Do not swap a word for a different real word unless the two are true homophones
-- Do not replace lyrics with an original song
-
-## Default behavior
-
-When the user simply pastes lyrics with no additional instruction:
-
-1. Identify the song structure
-2. Identify distinct voices and replace artist labels with short voice tags; second-voice lines in parentheses
-3. Keep spelling, punctuation, and apostrophes as written
-4. Respell the core words with the hyphen style in every instance
-5. Preserve explicit language and ad-libs
-6. Preserve every unique lyric line
-7. Return only the transformed lyrics as plain text with no code fence or backticks
-
-No explanation.

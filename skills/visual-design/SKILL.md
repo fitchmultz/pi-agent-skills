@@ -85,14 +85,6 @@ Read a reference only when the task reaches its scope:
 | [references/delivery-and-packaging.md](references/delivery-and-packaging.md) | Shipping standalone HTML, strict-CSP hosted pages (SRI hashes, inline assets), multi-file web apps, font loading, favicon sets, or print-ready documents. |
 | [references/browser-qa-checklist.md](references/browser-qa-checklist.md) | Running headless browser capture, runtime/CSP/favicon/font assertions, reduced-motion checks, and visual screenshot inspection. |
 
-## Failure modes to reject
-
-- **Boilerplate defaults:** forcing one house dark theme or generic purple gradient regardless of subject, or turning every section into identical 3-column bordered cards.
-- **Missing tab identity:** shipping without a custom favicon, leaving default Vite/Next icons, or ignoring `/favicon.ico` 404 console noise.
-- **Decorative bloat:** burning GPU on ambient effects unrelated to the data/state, or trapping key numbers inside hover-only charts inaccessible to touch and keyboard users.
-- **Uninspected or frozen output:** claiming polish without opening screenshots, shipping sticky headers that slice section titles, or leaving counters frozen mid-blur or hidden at `opacity: 0`.
-- **Unverified external assets or invented data:** guessing SRI hashes, breaking under strict CSP, or inventing placeholder metrics to fill empty slots.
-
 ## Delivery
 
 Report concisely:

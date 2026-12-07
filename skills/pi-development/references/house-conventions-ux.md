@@ -157,7 +157,7 @@ Use one word for one thing in notices, cards, command descriptions, tool descrip
 | `compaction` | Pi replaces older messages with a summary | `rollover` |
 | `rollover` | Posthorse starts a new context window and keeps the recent messages, with no summary | `compaction` |
 | `child` | A session that another session started | `subagent` |
-| `agent run` | One saved execution of a child | `subagent run`, `job` |
+| `child run` | One saved delegated lifecycle managed by `agent_runs` | `subagent run`, `job`, `task` |
 | `run` | One execution of a workflow or a script | `job` for a new feature |
 | `interactive mode` | Pi in the terminal with its full UI (`ctx.mode === "tui"`) | `TUI mode`, `interactive TUI`, `terminal UI`, `interactive UI` |
 | `cancelled` | Stopped before the end | `canceled` |

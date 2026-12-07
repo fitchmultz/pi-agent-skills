@@ -190,24 +190,4 @@ scripts/render_diagram.sh --zoom 1.5 --preview-width 900 input.d2 output-base
 
 ## Visual review checklist
 
-The renderer proves image integrity. The agent must still open the images.
-
-Review the complete PNG, exact-width preview, and every overlapping native crop:
-
-- Does the result answer the user's visual question without narration?
-- Can a reader find the entry point and primary subject in a few seconds?
-- Is the reading order obvious?
-- Does the silhouette still work at the destination width?
-- Are material labels legible, unclipped, and free of overlap?
-- Does any connector cross text, an icon, chip, card, or boundary title?
-- Can every required source be traced through handlers and state to an outcome?
-- Are independent paths visibly independent without accidental sequence implications?
-- Do success, failure, optional, and retry paths preserve the verified order?
-- Are arrow direction and causality unambiguous?
-- Does whitespace separate content without creating dead zones?
-- Is status understandable without relying on color alone?
-- Do dimensions and aspect ratio fit the destination?
-- Are shadows, gradients, texture, and glow purposeful and restrained?
-- Does any raster show missing strokes, truncation, partial content, or other renderer defects?
-
-Remove the review directory and discarded candidates after the selected output passes.
+Open the complete PNG, destination-width preview, and every overlapping native crop to verify the layout-hygiene gates above plus raster integrity (no missing strokes, broken markers, clipping, or partial renders). Remove the review directory and discarded candidates once the selected output passes.
