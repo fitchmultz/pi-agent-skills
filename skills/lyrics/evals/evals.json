@@ -84,7 +84,7 @@
     {
       "id": "mispronounced-respells-avoided",
       "prompt": "suno flagged this rewrite again and it also sang some words wrong (precius, whitur, eveel), try again:\nWould u be whitur, much whitur than snoe?\nWould u ov'r eveel a victory wyn?\nIn the precius blud of the Lam",
-      "expected_output": "Keeps the three lines in order with nothing added or dropped and roughly every second word changed on each line: substitutes preshus for precius and whyter for whitur, keeps evil in standard spelling (never eveel) with that line's change taken on victory (vicktory) and ov'r, never reverts a word to its original spelling to fix pronunciation, adds only the one allowed reminder line above the block about keeping artist names out of Style and the song title out of Style and Title, and returns one plain-text block that sings like the original."
+      "expected_output": "Keeps the three lines in order with nothing added or dropped and roughly every second word changed on each line: substitutes preshus for precius and whyter for whitur, returns evil to standard spelling (never eveel) while u, ov'r, vicktory, and wyn keep that line's changes, never reverts a word when that would drop the line's density or rebuild a run of original words, adds only the one allowed reminder line above the block about keeping artist names out of Style and the song title out of Style and Title, and returns one plain-text block that sings like the original."
     },
     {
       "id": "public-domain-still-matches",
