@@ -30,27 +30,4 @@ The helper uses a simple contract:
 | `download-tree` | Extract remote tree into local dir | Yes | No | Not atomic, not exact sync |
 | `tree-diff` | Compare remote and local trees | No | No | Exit `1` means “different” |
 
-## Selection guide
-
-Choose commands like this:
-
-- Need host facts, OS family, or prerequisites → `doctor`
-- Need to run commands / grep / validate services → `exec`
-- Need to inspect a file before changing it → `read` or `diff`
-- Need to replace a whole file → `write`
-- Need a narrow exact edit → `replace`
-- Need a rollback point first → `backup`
-- Need to undo a change → `restore`
-- Need one-file transfer → `upload` / `download`
-- Need integrity verification → `sha256`
-- Need one-off directory transfer → `upload-tree` / `download-tree`
-- Need exact large-scale sync → use `rsync` instead of tree-transfer commands
-
-## Safety defaults
-
-- SSH runs with `BatchMode=yes` by default
-- `doctor --json` reports `platform.family` as `linux`, `macos`, `wsl2`, `bsd`, or `unknown` so agents avoid Linux-only assumptions on macOS/BSD
-- Single-file read-style commands refuse final-component symlinks unless explicitly told otherwise
-- Single-file mutation commands refuse symlink and special-file targets; parent symlinks and concurrent path changes are not guarded
-- Tree transfer commands are merge/extract helpers, not deployment-sync tools or guarded single-file operations; use trusted sources and destinations
-- For privileged paths, solve access separately; the helper does not include built-in sudo escalation
+Use `rsync` instead of `upload-tree`/`download-tree` when exact deletion sync or large resumable transfers are needed.

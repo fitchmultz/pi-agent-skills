@@ -41,18 +41,7 @@ python3 <skill-dir>/scripts/ssh-unix-ops.py <command> --help
 
 Reference examples use `./scripts/...` relative to this skill directory. Local transfer paths refer to the actual shell working directory; remote paths refer to the SSH host. Prefer absolute paths when that distinction matters.
 
-- Probe host facts, OS family, and prereqs: `doctor`
-- Run remote commands or validation scripts: `exec`
-- Read remote text: `read`
-- Preview remote-vs-local text: `diff`
-- Create rollback copy: `backup`
-- Restore from rollback copy: `restore`
-- Replace a full remote file from stdin: `write`
-- Apply exact text edits: `replace`
-- Upload/download one file: `upload`, `download`
-- Hash one local or remote file: `sha256`
-- Merge/extract a directory tree: `upload-tree`, `download-tree`
-- Compare local and remote trees: `tree-diff`
+Subcommands: `doctor`, `exec`, `read`, `diff`, `backup`, `restore`, `write`, `replace`, `upload`, `download`, `sha256`, `upload-tree`, `download-tree`, `tree-diff` (see [references/command-reference.md](references/command-reference.md) for exit codes and JSON/mutation matrix).
 
 Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large exact syncs, deletion semantics, resumable transfer, or atomic release promotion.
 

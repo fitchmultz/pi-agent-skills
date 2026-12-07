@@ -4,14 +4,7 @@ The bundle has two separate checks: offline package/runtime tests and opt-in mod
 
 ## Offline checks
 
-```bash
-npm ci --ignore-scripts
-npm test
-npm run smoke
-npm run pack:check
-```
-
-The native evaluation tests drive real Pi sessions, skill expansion, tools, filesystem changes, and a failing-then-passing Node test. Only their model stream is scripted. They also check cancellation, provider failures, explicit invocation and no-skills controls, routing, and rejected writes. Pull-request CI runs the full suite against the pinned official host and its host-sensitive discovery and evaluation tests against the current fork, without model credentials.
+Run the offline validation commands in [maintaining-skills.md](maintaining-skills.md#validation). Scripted-model evaluation tests exercise real Pi sessions, skill expansion, tools, filesystem writes, cancellation, routing, and no-skills controls on both official Pi and the fork without model credentials.
 
 ## Model access
 

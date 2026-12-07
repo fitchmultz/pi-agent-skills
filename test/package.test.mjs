@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,41 @@ function filesUnder(dir) {
   });
 }
 
+function stripFencedCode(text) {
+  return text.replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)\s*$/gm, "");
+}
+
+function headingSlugs(filePath) {
+  const slugs = new Set();
+  const text = stripFencedCode(readFileSync(filePath, "utf8"));
+  for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+    const slug = heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N} _-]/gu, "")
+      .replaceAll(" ", "-");
+    slugs.add(slug);
+  }
+  return slugs;
+}
+
+function assertMarkdownLinksAndAnchors(filePath) {
+  const rel = path.relative(root, filePath).replaceAll("\\", "/");
+  const text = stripFencedCode(readFileSync(filePath, "utf8"));
+  for (const [, href] of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("/")) continue;
+    const [target, anchor] = href.split("#");
+    const resolved = target ? path.resolve(path.dirname(filePath), target) : filePath;
+    assert.ok(existsSync(resolved), `${rel} links to missing local path: ${href}`);
+    if (anchor && resolved.endsWith(".md")) {
+      assert.ok(headingSlugs(resolved).has(anchor), `${rel} links to missing heading anchor: ${href}`);
+    }
+  }
+}
+
 test("package exposes the source-managed skills", () => {
+  assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
+  assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
@@ -43,7 +77,7 @@ test("package exposes the source-managed skills", () => {
   assert.deepEqual(readdirSync(skillsDir).sort(), expectedSkills);
 });
 
-test("bundled skills have valid source surfaces", () => {
+test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
   for (const skill of expectedSkills) {
     const dir = path.join(skillsDir, skill);
     const source = readFileSync(path.join(dir, "SKILL.md"), "utf8");
@@ -80,6 +114,17 @@ test("bundled skills have valid source surfaces", () => {
         assert.doesNotMatch(text, /\/Users\/mitchfultz/);
         assert.doesNotMatch(text, /~\/\.agents\/skills\//);
       }
+      if (file.endsWith(".md")) {
+        assertMarkdownLinksAndAnchors(file);
+      }
     }
+  }
+
+  for (const docFile of [
+    path.join(root, "README.md"),
+    path.join(root, "AGENTS.md"),
+    ...filesUnder(path.join(root, "docs")).filter((file) => file.endsWith(".md")),
+  ]) {
+    assertMarkdownLinksAndAnchors(docFile);
   }
 });

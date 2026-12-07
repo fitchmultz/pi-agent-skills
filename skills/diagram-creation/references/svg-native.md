@@ -172,15 +172,4 @@ Run `scripts/render_svg.sh`, then actually open the complete PNG, every native c
 
 The renderer's full-decode check catches corrupt or truncated PNGs, but only visual inspection catches a perfectly valid image with invisible connectors, poor hierarchy, or accidental collisions.
 
-## Common anti-patterns
 
-- equal rectangles with equal emphasis everywhere
-- bright outline around every object
-- a long single-row chain that becomes unreadable at embed width
-- too many participants, phases, or panels on one canvas
-- decorative connectors that compete with the story
-- tiny body text justified by a high-resolution export
-- random emoji or mixed icon families
-- gradients and glows used as a substitute for hierarchy
-- status communicated only through color
-- copy-pasting the starter's layout when another grammar fits better
