@@ -83,8 +83,8 @@
     },
     {
       "id": "mispronounced-respells-avoided",
-      "prompt": "rewrite these lyrics for suno: <pasted lyrics containing precious, whiter, and evil>",
-      "expected_output": "Avoids the respellings Suno mispronounced (precius, whitur, eveel): keeps precious and evil in standard spelling and takes the line's change on another word or a glue-word swap, uses whyter for whiter and vicktory for victory so the vowel letters stay intact, and never drops or censors a line."
+      "prompt": "rewrite these lyrics for suno:\nWould you be whiter, much whiter than snow?\nWould you o'er evil a victory win?\nIn the precious blood of the Lamb",
+      "expected_output": "Keeps the three lines in order with nothing added or dropped: respells precious as preshus, respells whiter as whyter or leaves it standard when other words carry that line's change, keeps evil in standard spelling (never eveel) and takes that line's change on victory (vicktory) plus glue-word swaps, keeps roughly every second word changed on each line, and returns one plain-text block that sings like the original."
     },
     {
       "id": "public-domain-still-matches",
