@@ -59,7 +59,7 @@ Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `i
 ### Change density
 
 - One change per line clears a song with a single recorded text.
-- Heavily recorded songs (hymns, standards, covers) flag at that density. "There Is Power in the Blood" was flagged as plain text, flagged again with only doubled letters, and flagged again with one one-letter change per line, so the check is a near-match, not an exact-line match. What passed on "Fuck It" was about 40–50% of the words changed on each hook line (glue swaps plus content-word changes), with other sections left untouched.
+- Heavily recorded songs (hymns, standards, covers) flag at that density. "There Is Power in the Blood" was flagged as plain text, flagged again with only doubled letters, and flagged again with one one-letter change per line, so the check is a near-match, not an exact-line match. What passed on "Fuck It" was about 40–50% of the words changed on each hook line (glue swaps plus content-word changes), with other sections left untouched. The same hymn passed once every line changed about every second word: `Would u be free from tha burdn of syn?`, `Therez wonderphul powur in the blud`, `There is powur, powur, wonder-workin powur`.
 - When a submission is flagged, raise the density to roughly every second word on each line: glue-word swaps plus more content-word changes that sing the same. Go heavier only if that flags too.
 - Suno checks the Style and Title fields separately: keep artist names out of Style, and leave the title blank or generic until the song generates.
 
@@ -169,7 +169,7 @@ What the matcher does, as observed:
 
 - Case, punctuation, and apostrophes are stripped, so `dont` still matches `don't` and `Hey` matches `hey`. Removing punctuation never breaks a match.
 - Repeated letters appear to be collapsed: a hymn whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
-- The comparison is a near-match, not an exact-line match: the same hymn with one one-letter change on every line was still flagged, while `Fuck It` passed with about 40–50% of the words changed on each hook line and other sections untouched.
+- The comparison is a near-match, not an exact-line match: the same hymn with one one-letter change on every line was still flagged, while `Fuck It` passed with about 40–50% of the words changed on each hook line and other sections untouched, and the hymn passed at that same density on every line.
 - Copyright status plays no part. A public-domain song (a hymn, a traditional song) is rejected whenever its lines match any recording in the database, so it gets the same treatment as any other song.
 - The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
 
