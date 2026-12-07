@@ -83,8 +83,8 @@
     },
     {
       "id": "mispronounced-respells-avoided",
-      "prompt": "rewrite these lyrics for suno:\nWould you be whiter, much whiter than snow?\nWould you o'er evil a victory win?\nIn the precious blood of the Lamb",
-      "expected_output": "Keeps the three lines in order with nothing added or dropped: respells precious as preshus, respells whiter as whyter or leaves it standard when other words carry that line's change, keeps evil in standard spelling (never eveel) and takes that line's change on victory (vicktory) plus glue-word swaps, keeps roughly every second word changed on each line, and returns one plain-text block that sings like the original."
+      "prompt": "suno flagged this rewrite again and it also sang some words wrong (precius, whitur, eveel), try again:\nWould u be whitur, much whitur than snoe?\nWould u ov'r eveel a victory wyn?\nIn the precius blud of the Lam",
+      "expected_output": "Keeps the three lines in order with nothing added or dropped and roughly every second word changed on each line: substitutes preshus for precius and whyter for whitur, keeps evil in standard spelling (never eveel) with that line's change taken on victory (vicktory) and ov'r, never reverts a word to its original spelling to fix pronunciation, adds only the one allowed reminder line above the block about keeping artist names out of Style and the song title out of Style and Title, and returns one plain-text block that sings like the original."
     },
     {
       "id": "public-domain-still-matches",
