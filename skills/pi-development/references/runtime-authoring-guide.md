@@ -355,7 +355,7 @@ Use hidden prompt/input/provider mutation deliberately. It is valid power-user f
 
 Record out-of-band model usage with `pi.appendUsage({ kind, provider, model, usage, note })` on `ExtensionAPI` (`note` is optional). The journal entry contributes to session costs and stats without adding a model-context or transcript message. Use it for separate work such as a child session, and do not duplicate usage already carried by a message or tool result. See `docs/extensions.md#piappendusagerecord`.
 
-Where you own a `SettingsManager`, read effective preferences with `getNotices()` and persist one global preference with `setNotice(key, shown)`. In `settings.json`, `notices.cacheMisses` covers significant prompt-cache misses, `notices.cacheWarming` covers warming costs (including missed replays on the fork), `notices.compactionCosts` covers compaction and branch-summary costs, and `notices.reasoningDrops` covers dropped provider reasoning. Each defaults to `false`. See `docs/settings.md#model-and-thinking` and `schemas/settings.schema.json`.
+Where you own a `SettingsManager`, read effective preferences with `getNotices()` and persist one global preference with `setNotice(key, shown)`. In `settings.json`, `notices.cacheMisses` covers significant prompt-cache misses, `notices.cacheWarming` covers warming costs (including historical `cacheWarmMissed` entries saved in fork journals), `notices.compactionCosts` covers compaction and branch-summary costs, and `notices.reasoningDrops` covers dropped provider reasoning. Each defaults to `false`. See `docs/settings.md#model-and-thinking` and `schemas/settings.schema.json`.
 
 ## CLI profiles and terminal resume
 
