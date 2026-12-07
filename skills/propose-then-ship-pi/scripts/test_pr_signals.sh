@@ -108,10 +108,11 @@ expect_msg() { # expect_msg <label> <substring> <env-assignments...>
   shift 2
   local out
   out=$(env GH_BIN="$TMP/gh" POLL_INTERVAL_SECONDS=1 MAX_WAIT_SECONDS=1 "$@" "$TARGET" 1 2>&1)
-  if printf '%s' "$out" | grep -q -- "$want"; then
+  if grep -q -- "$want" <<<"$out"; then
     printf 'ok   %-28s says %s\n' "$label" "$want"
   else
     printf 'FAIL %-28s missing %s\n' "$label" "$want"
+    printf '%s\n' "$out"
     fails=$((fails + 1))
   fi
 }
