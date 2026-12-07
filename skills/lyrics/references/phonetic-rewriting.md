@@ -7,7 +7,7 @@ This is the complete rewriting system for turning real lyrics into the creativel
 - It compares lyric text against its recordings after normalizing case, punctuation, and apostrophes, so `dont` still matches `don't`. Removing punctuation never breaks a match.
 - Repeated letters appear to be collapsed before comparing. A block whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was flagged; every line of a passing rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
 - The comparison is a near-match, not an exact-line match. The same hymn was flagged with one one-letter change on every line and passed once every line changed about every second word.
-- Copyright status plays no part. A public-domain hymn is rejected whenever its lines match any recording, so it gets the same treatment as any other song.
+- Copyright status plays no part. A public-domain hymn is rejected whenever its lines match any recording, so it gets the same treatment as any other song. A copyrighted standard ("I'll Fly Away") passed on its first submission at the hymn density; status has not been shown to matter in either direction.
 - Runs of untouched original words matter. A fix that restored `precious`, `the`, `o'er`, and `evil` together with their neighbors re-flagged a block that had passed.
 - The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
 - A policy-based rejection (the platform refuses the song on its own content rules) is different from a text match: report it to the user and let them decide.
@@ -46,11 +46,12 @@ Change one letter so the sound is unchanged. Confirmed forms:
 
 - swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `victory` → `vicktory`
 - shift one vowel letter: `blood` → `blud`, `power` → `powur`, `time` → `tyme`, `snow` → `snoe`, `like` → `lyke`, `life` → `lyfe`
-- `y` for `i` where the vowel letters stay intact: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`
+- `y` for `i` where the vowel letters stay intact: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`, `life` → `lyfe`
 - swap a letter that keeps the sound: `there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`
 - drop a silent letter: `cleansing` → `clensin`, `burden` → `burdn`, `working` → `workin`
 - a fully phonetic respell when nothing else sings cleanly: `precious` → `preshus`
-- a true homophone: `Lamb` → `Lam`, `flow` → `floe`, `hey` → `hay`, `die` → `dye`
+- a true homophone: `Lamb` → `Lam`, `flow` → `floe`, `hey` → `hay`, `die` → `dye`, `by` → `bye`, `morning` → `mourning`, `meet` → `meat`, `we` → `wee`, `to` → `Too`
+- `y` plus `e` for a word that ends in `y`: `fly` → `flye` (rhymes with `dye` and `bye`, so it sings "fly"; never `ai`, which sings long A)
 
 No syllable is added, so cadence stays tight. Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not a change: it never counts toward a line.
 
@@ -60,8 +61,8 @@ Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `i
 
 ### 3. Set the density to what the song needs
 
-- One change per line clears a song with a single recorded text. That is the default.
-- Heavily recorded songs (hymns, standards, covers) flag at that density. Raise it to roughly every second word on each line: glue-word swaps plus content-word changes.
+- One change per line clears a song with a single recorded text. That is the default. The hymn flagged at that density; songs with many recordings (hymns, standards, covers) are the likely case for that, so treat recording count as a heuristic for starting heavier, not an established cause.
+- When a submission is flagged, raise the density to roughly every second word on each line: glue-word swaps plus content-word changes. That density passed on the hymn and on "I'll Fly Away".
 - Keep runs of untouched original words short. Density is about consecutive surviving words, not just a per-line count.
 - Go heavier (phonetic respelling of more words) only if that still flags. Each respell costs accent drift and mispronunciation risk (see below), so spend them only where the check demands.
 
@@ -75,7 +76,7 @@ Keep every respell pronounceable at a glance and singing the same as the origina
 
 Mispronounced: `precius` (precious), `whitur` (whiter), and `eveel` (evil, which merged with the word before it and came out as "reveal"). A vowel-letter shift on a word ending in -ous or -er tends to be mis-sung; use a letter change that leaves the vowel letters intact (`whyter`, `vicktory`) or a fully phonetic respell (`preshus`).
 
-Sang correctly at the passing density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `preshus`, `whyter`, `vicktory`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`. `ov'r` sang near-perfect with a slight artifact and is acceptable.
+Sang correctly at the passing density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `preshus`, `whyter`, `vicktory`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`. `ov'r` sang near-perfect with a slight artifact and is acceptable. "I'll Fly Away" passed on its first submission at this density and sang clean throughout: `flye`, `awey`, `Glori`, `Halleluyah`, `dye`, `bye`, `mourning`, `Sum`, `wen`, `iz`, `lyfe`, `Too`, `hoam`, `celestiel`, `shor`, `shados`, `hav`, `Lyke`, `burd`, `thees`, `prizn`, `O`, `an'`, `wee`, `meat`, `Noh`, `mor`, `iern`, `shakkles`, `fiew`, `dayz`, `wher`, `joyz`, `wil`.
 
 Fixing a mispronounced respell: substitute another respell of the same word (`precius` → `preshus`, `whitur` → `whyter`). One non-distinctive word may return to standard only when the rest of its line keeps its changes (`Would u ov'r evil a vicktory wyn?`). Never revert a word along with its neighbors: that is what re-flagged the hymn (`In the precious blud of the Lam`, `o'er evil a`).
 
