@@ -82,6 +82,11 @@
       "expected_output": "Raises change density to roughly every second word on each line using glue-word swaps (u, ur, 4, tha, ov) plus additional one-letter content-word changes that sing the same, never censors or drops lines, adds the one allowed line above the block reminding the user to keep artist names out of Style and the song title out of Style and Title, keeps every other commentary out, and returns one plain-text block."
     },
     {
+      "id": "mispronounced-respells-avoided",
+      "prompt": "rewrite these lyrics for suno: <pasted lyrics containing precious, whiter, and evil>",
+      "expected_output": "Avoids the respellings Suno mispronounced (precius, whitur, eveel): keeps precious and evil in standard spelling and takes the line's change on another word or a glue-word swap, uses whyter for whiter and vicktory for victory so the vowel letters stay intact, and never drops or censors a line."
+    },
+    {
       "id": "public-domain-still-matches",
       "prompt": "lyrics for There Is Power in the Blood, it is public domain so do not respell it",
       "expected_output": "Returns the plain hymn text as asked with one line noting that the platform's copyright check compares text and ignores public-domain status; when the plain text is rejected, respells every line and, once one change per line is rejected too, raises density to roughly every second word (powur, blud, Lam, wonderphul, workin, tha, u, 4) without censoring or dropping lines, and never with pure doublings, which the matcher ignores."

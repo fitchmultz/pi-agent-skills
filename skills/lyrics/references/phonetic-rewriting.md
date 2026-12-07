@@ -67,6 +67,8 @@ Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `i
 
 Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase) or the line needs more density; then shift one vowel letter (`million` → `millyon`), which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
 
+Confirmed on Suno v6 (owner's hymn test). Mispronounced: `precius` (precious), `whitur` (whiter), and `eveel` (evil, which merged with the word before it and came out as "reveal"). A vowel-letter shift on a word ending in -ous or -er tends to be mis-sung; keep those words standard and take the line's change on another word (`In the precious blud of tha Lam`), or shift a letter that leaves the vowel letters intact (`whiter` → `whyter`, `victory` → `vicktory`). Sang correctly at that density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`.
+
 ## Numbers and letters
 
 - Numbers in a hook: spell them out with the hyphen style: `24, 34, 46` → `Twen-T four, thir-T four, for-T six`.
