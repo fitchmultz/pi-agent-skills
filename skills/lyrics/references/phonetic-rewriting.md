@@ -113,7 +113,7 @@ Would you do it from the frunt?
 
 Rules:
 
-- No explanation before or after unless requested.
+- No explanation before or after unless requested. Two single lines above the block are allowed: when a rewrite comes back flagged, remind the user to keep artist names out of Style and the song title out of Style and Title; when plain lyrics were requested because the song is public domain, note that the check compares text and ignores copyright status.
 - Keep or infer section markers: `[Intro]`, `[Verse 1]`, `[Pre Chorus]`, `[Chorus]`, `[Post Chorus]`, `[Bridge]`, `[Breakdown]`, `[Final Chorus]`, `[Outro]`, `[Guitar Solo]`.
 - Keep punctuation and apostrophes as the source has them.
 - Close a big ending with `[Outro]`, `[Big Finish]`, `[End]`.

@@ -15,7 +15,7 @@ Return exactly one copyable block of rewritten lyrics as plain text, with no cod
 
 - One plain-text block containing only the rewritten lyrics with `[...]` section headers, written directly in the reply with no code fence or backticks around it.
 - No explanation before or after the block, and no title or artist line inside it, unless the user asks.
-- Allowed exceptions above the block: one line naming the chosen artist when the request omitted the artist and the match was not obvious, one line naming the version when only a live, acoustic, demo, or cover version exists, and for a two-voice song one Style box line naming both voices by gender and timbre, and when the user asks for plain lyrics because the song is public domain, one line noting that the platform's check compares text and ignores copyright status.
+- Allowed exceptions above the block: one line naming the chosen artist when the request omitted the artist and the match was not obvious, one line naming the version when only a live, acoustic, demo, or cover version exists, and for a two-voice song one Style box line naming both voices by gender and timbre, and when the user asks for plain lyrics because the song is public domain, one line noting that the platform's check compares text and ignores copyright status, and when a rewrite comes back flagged, one line reminding the user to keep artist names out of Style and the song title out of Style and Title.
 
 ## Input modes
 

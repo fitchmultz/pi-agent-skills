@@ -79,7 +79,7 @@
     {
       "id": "density-escalation",
       "prompt": "suno flagged this rewrite again and every line already has one changed word: <pasted rewrite>",
-      "expected_output": "Raises change density to roughly every second word on each line using glue-word swaps (u, ur, 4, tha, ov) plus additional one-letter content-word changes that sing the same, never censors or drops lines, mentions keeping artist names out of the Style field and the song title out of Style and Title, and returns one plain-text block."
+      "expected_output": "Raises change density to roughly every second word on each line using glue-word swaps (u, ur, 4, tha, ov) plus additional one-letter content-word changes that sing the same, never censors or drops lines, adds the one allowed line above the block reminding the user to keep artist names out of Style and the song title out of Style and Title, keeps every other commentary out, and returns one plain-text block."
     },
     {
       "id": "public-domain-still-matches",
