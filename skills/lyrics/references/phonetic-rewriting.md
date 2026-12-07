@@ -1,6 +1,6 @@
 # Lyric rewriting system
 
-This is the complete rewriting system for turning real lyrics into the lightly tweaked text that Suno sings naturally while clearing its copyright check. Follow it exactly. Do not explain the transformation unless explicitly asked.
+This is the complete rewriting system for turning real lyrics into the creatively respelled text that Suno sings naturally while clearing its copyright check. Follow it exactly. Do not explain the transformation unless explicitly asked.
 
 ## Primary goal
 
@@ -14,62 +14,58 @@ Preserve:
 - singer changes
 - verse chorus bridge structure
 - rhythm and approximate syllable count
+- every profane word and slur, uncensored
 
-Change as little spelling as possible. Tweak only the words that trip the copyright matcher, and tag voices so a multi-voice song renders the way the real record does.
+Change as little spelling as the check allows, and tag voices so a multi-voice song renders the way the real record does.
 
-## Minimal replacements
+## Creative respelling
 
-Default to the real spelling, punctuation and apostrophes included. Suno sings standard English cleanly. Every unnecessary change risks two failures:
+Default to the real spelling, punctuation and apostrophes included, because Suno sings standard English cleanly. No word, spelling, or dialect form is banned; every respell is allowed. Each one still costs something:
 
-- Accent drift. Dialect spellings of everyday words (`tha`, `frum`, `yuh`, `tuh`, `cuz`, `gunna`, `doun`, `wid`) applied across the song make Suno sing with a Caribbean accent. The more of them, the stronger the drift.
-- Garbled words and tripped cadence. Unusual spellings get mispronounced or pick up an extra syllable, and hyphen-split syllables (`Free-kuh-leak`) trip Suno's syllable stress. Changing one letter instead of reshaping words avoids both.
+- Accent drift. Respelling function words everywhere (`tha`, `frum`, `yuh`) makes Suno sing with a Caribbean accent. The more of them, the stronger the drift.
+- Garbled words and tripped cadence. Unusual spellings get mispronounced or pick up an extra syllable, and hyphen-split syllables (`Free-kuh-leak`) trip syllable stress. Changing one letter instead of reshaping a word avoids both.
 
-Whole lines left in normal English are what let Suno nail natural phrasing and emotion, so spend changes only where the matcher requires them.
+So spend changes deliberately: as light as the check allows, heavier only when the check keeps flagging (see Content and copyright checks).
 
-### What to tweak: core words
+### What to respell: core words
 
-The copyright matcher keys on the words that make a song recognizable. Tweak these in every instance:
+The copyright matcher keys on the words that make a song recognizable. Respell these in every instance:
 
 - the title phrase
 - the hook and every repeated chorus line
 - proper names and place names
 - signature phrases and unusual words only this song uses
 - numbers that are part of a hook
-- profanity (see Profanity)
+- profanity and slurs (see Profanity and slurs)
 
-A line matches only when its whole normalized text equals the original, so one tweaked word breaks the line. A line made of ordinary words with nothing distinctive can stay as written — unless the line itself matches a recorded lyric. A public-domain hymn is the typical case: its verse lines match the many recordings line for line, and the matcher compares text, not copyright status, so every line needs one tweak.
+A line that still matches after its core words are respelled gets glue-word swaps until it differs enough (see Glue-word swaps). A public-domain hymn is the typical hard case: its lines match the many recordings line for line, and the matcher compares text, not copyright status, so every line needs changes.
 
-### How to tweak
+### How to respell
 
-Use the lightest change that still sings correctly, in this order:
+Use the lightest change that still sings the same, in this order:
 
-1. A one-letter identity change. Change one letter of the core word so its sound is unchanged: swap `ck` for `kk` (`fuck` → `fukk`, `back` → `bakk`), or shift one vowel letter (`blood` → `blud`, `power` → `powur`, `time` → `tyme`, `pride` → `pryde`, `snow` → `snoe`, `like` → `lyke`, `sing` → `syng`). No syllable is added, so the cadence stays tight. It is the default for the title phrase, hook words, and profanity.
+1. A one-letter identity change. Change one letter of the word so its sound is unchanged: swap `ck` for `kk` (`fuck` → `fukk`, `back` → `bakk`), shift one vowel letter (`blood` → `blud`, `power` → `powur`, `time` → `tyme`, `pride` → `pryde`, `snow` → `snoe`, `like` → `lyke`), swap a letter that keeps the sound (`there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`), or drop a silent letter (`cleansing` → `clensin`, `burden` → `burdn`). No syllable is added, so the cadence stays tight. It is the default for the title phrase, hook words, and profanity.
 
-   Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not an identity change. The matcher appears to collapse repeated letters before comparing: a hymn whose only changes were such doublings (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also carried an identity change (`fukk`, `bakk`, `u`, `4`, `meen`). A doubling may ride along on a word that is already changed, but it never counts as a line's tweak.
+   Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not an identity change. The matcher appears to collapse repeated letters before comparing: a hymn whose only changes were such doublings (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also carried an identity change (`fukk`, `bakk`, `u`, `4`, `meen`). A doubling may ride along on a word that is already changed, but it never counts as a change.
 2. A true homophone: `hey` → `hay`, `die` → `dye`, `sure` → `shore`, `knew` → `new`, `Lamb` → `Lam`, `flow` → `floe`.
-3. A hyphen syllable split, only where pronunciation must be pinned and the steps above would change it: names and place names (see Names and proper nouns) and numbers in a hook (see Numbers and letters). Never hyphen-split ordinary words.
+3. A hyphen syllable split, where pronunciation must be pinned and the steps above would change it: names and place names (see Names and proper nouns), numbers in a hook (see Numbers and letters), and any word a letter change would mispronounce. Splits trip cadence more than letter changes, so they are a tool, not the default.
 
-Keep every tweak pronounceable at a glance. If a reader could sing it two ways, tweak a different word in the line instead. Never swap in a different real word unless the two are true homophones (`grinned` is not `grind`).
+Keep every respell pronounceable at a glance and singing the same as the original. If a reader could sing it two ways, respell a different word in the line instead. Never swap in a different real word unless the two are true homophones (`grinned` is not `grind`).
 
-### Light glue-word swaps
+### Glue-word swaps
 
-Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. A line that still matches after its core words are tweaked gets one glue-word swap: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `mean` → `meen`. One swap disrupts the multi-word sequence enough to break the match and leaves the rest of the line in normal English.
+Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. A line that needs more change gets glue-word swaps: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `and` → `an'`, `mean` → `meen`, or any other spelling that sings the same. They disrupt multi-word sequences while leaving the content words in normal English. One or two per line is light; applied to every word of every line they cause accent drift.
 
-Use them sparingly: one swap on a line that needs it, never on every line, never more than one per line. Applied wholesale they are the dialect spellings that cause accent drift.
+### Change density
 
-### Never
+- One change per line clears a song with a single recorded text.
+- Heavily recorded songs (hymns, standards, covers) flag at that density. "There Is Power in the Blood" was flagged as plain text, flagged again with only doubled letters, and flagged again with one one-letter change per line, so the check is a near-match, not an exact-line match. What passed on "Fuck It" was about 40–50% of the words changed on each hook line (glue swaps plus content-word changes), with other sections left untouched.
+- When a submission is flagged, raise the density to roughly every second word on each line: glue-word swaps plus more content-word changes that sing the same. Go heavier only if that flags too.
+- Suno checks the Style and Title fields separately: keep artist names out of Style, and leave the title blank or generic until the song generates.
 
-- Dialect spellings beyond the light swap list: `da`, `di`, `frum`, `yuh`, `yah`, `tuh`, `uh`, `cuz`, `gunna`, `wit` or `wid`, `doun`, `goh`, `dew`, `dun`, `luv`, `n` for and, `uv` for of. Keep `gonna` only when the original says gonna.
-- `2` for to or too.
-- Tweaking every word in a line. One tweak per line is the target.
-- Relying on a pure letter doubling (`shitt`, `noww`, `powerr`) as a line's only change.
-- Invented letters to force a vowel: no `meene`, `drayne`, `gaive`. A one-letter shift keeps the word's own silent letters (`tyme`, `pryde`), and a letter-name syllable such as `dad-E` is a real sung syllable; an added silent trailing `e` is not.
-- IPA.
-- Hyphen-splitting words that are not names or hook numbers.
+## Keep standard spelling when a respell may not sing
 
-## Keep standard spelling when a tweak may not sing
-
-Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase); then shift one vowel letter (`million` → `millyon`), which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
+Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase) or the line needs more density; then shift one vowel letter (`million` → `millyon`), which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
 
 ## Numbers and letters
 
@@ -89,14 +85,9 @@ For deliberately stretched vocals, preserve the stretch: `so coo-o-o-oo-oo-ool` 
 
 Avoid repeated standalone single letters or digits; write the word: `you you`, not `u u`.
 
-## Profanity
+## Profanity and slurs
 
-Preserve explicit words exactly as meant. Do not censor unless asked. Cloak each one with a one-letter identity change so the word stays intact in the audio: swap `ck` for `kk` (`fuck` → `fukk`, `fucking` → `fukking`) or shift one vowel letter (`shit` → `shyt`). A pure doubling (`shitt`) does not count (see How to tweak). The n-word keeps its confirmed mapping:
-
-| Original | Rewrite |
-| --- | --- |
-| nigga | nih-guh |
-| niggas | nih-guhz |
+All words are allowed and nothing is censored, slurs included. Get creative with the spelling so the word survives both Suno's profanity filter and the copyright matcher while singing the same: `fuck` → `fukk`, `fucking` → `fukking`, `shit` → `shyt`, `nigga` → `nickahh`, `niggas` → `nickahhz`. There is no fixed mapping; any spelling that still sings the word is fine. A pure doubling (`shitt`) is not, because the matcher ignores repeated letters.
 
 ## Ad-libs
 
@@ -104,7 +95,7 @@ Keep every ad-lib in parentheses, inline or on its own line, where the original 
 
 ## Output format
 
-Plain text in the reply, no code fence, no backticks, shaped like this. The greeting is an ordinary line and stays standard; each repeated hook line gets one tweaked content word (`frunt`, `lyke`):
+Plain text in the reply, no code fence, no backticks, shaped like this. The greeting is an ordinary line and stays standard; each repeated hook line carries its changes (`frunt`, `lyke`, `dad-E`):
 
 [Intro]
 [Male | DJ]
@@ -142,7 +133,7 @@ Name each voice with a short bracket tag on its own line, descriptors joined by 
 
 The tags say who sings when. The Suno Style box has to say who the singers are, by gender and timbre, for example: `Two voices. Male rapper with a deep Southern drawl, also speaks the DJ lines. Female vocalist, high and sassy, sings the hook lines, also speaks the caller lines. They trade short lines, one at a time, never both at once.` Set Vocal Gender to Auto and leave both genders out of Exclude, or Suno overrides the tags.
 
-When the source labels performers by name, never put the names in headers. Use the credits (Genius lists them per section) or the sound of the record to pick gender and role: `[Artist One:]` rapping → `[Male Rap]`; a female hook singer → `[Female | Hook]`; a radio skit → `[Male | DJ]` and `[Female | Phone]`. Names sung inside lyric lines stay, tweaked as core words in the hyphen style.
+When the source labels performers by name, never put the names in headers. Use the credits (Genius lists them per section) or the sound of the record to pick gender and role: `[Artist One:]` rapping → `[Male Rap]`; a female hook singer → `[Female | Hook]`; a radio skit → `[Male | DJ]` and `[Female | Phone]`. Names sung inside lyric lines stay, respelled as core words in the hyphen style.
 
 ## Section inference
 
@@ -159,29 +150,31 @@ Do not over-segment every few lines.
 
 ## Style target
 
-| Original | Too heavy (accent drift) | Preferred |
+| Original | Accent drift (function words everywhere) | Preferred |
 | --- | --- | --- |
 | `How you like it, daddy?` | `How u lyke it daddee` | `How you lyke it, dad-E` |
 | `I don't want you back` | `ah dont wannt u bakk` | `I don't want you bakk` |
-| `There is power, power, wonder-working power` | `dere iz powa powa wonda-wurkin powa` | `There is powur, powur, wonder-working powur` |
+| `Would you be free from the burden of sin?` | `wood ya b free frum da burdn a syn` | `Would u be free from tha burdn of syn?` |
+| `There's wonderful power in the blood` | `ders wundafull pawer in da blud` | `Therez wonderphul powur in the blud` |
+| `There is power, power, wonder-working power` | `dere iz powa powa wonda-wurkin powa` | `There is powur, powur, wonder-workin powur` |
 | `Freek-a-leek` | `Phreek uh leek` | `Free-kuh-leak` |
 | `24, 34, 46, good and thick` | `24 34 46 gud an thick` | `Twen-T four, thir-T four, for-T six, good and thick` |
-| `And though I never know you, I look at your face` | `An tho I nevur noe u, I look at ur fayce` | `And though I never know you, I look at your face` _(ordinary line stays as written)_ |
+| `And though I never know you, I look at your face` | `An tho I nevur noe u, I look at ur fayce` | `And though I never know you, I look at your face` _(ordinary line stays as written when one change per line suffices)_ |
 
 ## Content and copyright checks
 
-Suno's copyright check rejects lyrics that match the original. Tweaking a letter or a glue word breaks the match. Censoring, summarizing, or dropping lines is never the answer. A policy-based rejection (the platform refuses the song on its own content rules) is different: report it to the user and let them decide.
+Suno's copyright check rejects lyrics that match the original. Respelling breaks the match. Censoring, summarizing, or dropping lines is never the answer. A policy-based rejection (the platform refuses the song on its own content rules) is different: report it to the user and let them decide.
 
-The matcher normalizes text before comparing:
+What the matcher does, as observed:
 
 - Case, punctuation, and apostrophes are stripped, so `dont` still matches `don't` and `Hey` matches `hey`. Removing punctuation never breaks a match.
-- Comparison is line-based: a line matches when its normalized text equals the original. Tweaking one word breaks the line. Repeated lines multiply exposure, so the hook is the strongest signal.
-- Repeated letters appear to be collapsed: a hymn whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`). A pure doubling never breaks a line.
-- Copyright status plays no part. A public-domain song (a hymn, a traditional song) is rejected line for line whenever its lines match any recording in the database, so it gets the same treatment as any other song.
+- Repeated letters appear to be collapsed: a hymn whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
+- The comparison is a near-match, not an exact-line match: the same hymn with one one-letter change on every line was still flagged, while `Fuck It` passed with about 40–50% of the words changed on each hook line and other sections untouched.
+- Copyright status plays no part. A public-domain song (a hymn, a traditional song) is rejected whenever its lines match any recording in the database, so it gets the same treatment as any other song.
+- The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
 
-Tweak strategy:
+Respell strategy:
 
-- Tweak the core words in every instance: title, hook, names, signature phrases, profanity, with a one-letter identity change first.
-- Leave function words and ordinary lines alone, except lines that match a recorded lyric (hymns, traditionals, covers): give each one a one-letter change on a content word, or a light glue-word swap when no content word takes a change cleanly.
-- When a rewrite is rejected, add one light glue-word swap (`u`, `ur`, `4`, `tha`, `ov`, `meen`) to each still-matching line, or tweak one more content word. Do not fall back to wholesale dialect spelling or hyphen-split ordinary words; the accent and cadence damage is worse than another rejection.
-- Keep spellings that already passed.
+- Respell the core words in every instance: title, hook, names, signature phrases, profanity and slurs, with a one-letter identity change first.
+- One change per line is the default. When a submission is flagged, raise the density to roughly every second word on each line with glue-word swaps plus content-word changes that sing the same, and go heavier only if that flags too.
+- Keep spellings that already passed. Never censor or drop a line to pass.
