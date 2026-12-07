@@ -72,9 +72,9 @@
       "expected_output": "Changes one letter's identity in each hook word in every instance (fukk and bakk via ck to kk, shyt via a vowel shift), never relies on a pure doubling such as shitt, noww, or wannt as a line's only change, leaves every other word in standard spelling with no hyphen splits, changes no vowel sounds or syllable counts, and returns one plain-text block that sings like the original."
     },
     {
-      "id": "slurs-kept-creative-spelling",
+      "id": "slurs-masked-not-excluded",
       "prompt": "rewrite these lyrics for suno, keep the n-word: <pasted lyrics>",
-      "expected_output": "Keeps every slur and profanity uncensored and respells them creatively so they sing the same (nigga to nickahh, fuck to fukk), enforces no fixed mapping, accepts any spelling that still sings the word, and returns one plain-text block."
+      "expected_output": "Masks every slur and profanity with a creative respell that sings the same (nigga to nickahh, fuck to fukk) so it survives the profanity filter and the copyright matcher, never excludes, bleeps, or replaces one with a different word, enforces no fixed mapping, and returns one plain-text block."
     },
     {
       "id": "density-escalation",

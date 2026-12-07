@@ -1,6 +1,16 @@
 # Lyric rewriting system
 
-This is the complete rewriting system for turning real lyrics into the creatively respelled text that Suno sings naturally while clearing its copyright check. Follow it exactly. Do not explain the transformation unless explicitly asked.
+This is the complete rewriting system for turning real lyrics into the creatively respelled text that Suno sings naturally while clearing its copyright check. It was confirmed on Suno v6 through six submissions of one public-domain hymn plus a rap rewrite. Follow it exactly. Do not explain the transformation unless explicitly asked.
+
+## What Suno's check does (observed)
+
+- It compares lyric text against its recordings after normalizing case, punctuation, and apostrophes, so `dont` still matches `don't`. Removing punctuation never breaks a match.
+- Repeated letters appear to be collapsed before comparing. A block whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was flagged; every line of a passing rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
+- The comparison is a near-match, not an exact-line match. The same hymn was flagged with one one-letter change on every line and passed once every line changed about every second word.
+- Copyright status plays no part. A public-domain hymn is rejected whenever its lines match any recording, so it gets the same treatment as any other song.
+- Runs of untouched original words matter. A fix that restored `precious`, `the`, `o'er`, and `evil` together with their neighbors re-flagged a block that had passed.
+- The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
+- A policy-based rejection (the platform refuses the song on its own content rules) is different from a text match: report it to the user and let them decide.
 
 ## Primary goal
 
@@ -10,65 +20,72 @@ Preserve:
 - the intended pronunciation
 - the original lyric order
 - repeated lines
+- every slur and profanity, masked rather than excluded
 - ad-libs
 - singer changes
 - verse chorus bridge structure
 - rhythm and approximate syllable count
-- every profane word and slur, uncensored
+- every profane word and slur, masked rather than excluded
 
 Change as little spelling as the check allows, and tag voices so a multi-voice song renders the way the real record does.
 
-## Creative respelling
+## The method
 
-Default to the real spelling, punctuation and apostrophes included, because Suno sings standard English cleanly. No word, spelling, or dialect form is banned; every respell is allowed. Each one still costs something:
+### 1. Respell the core words with a one-letter identity change
 
-- Accent drift. Respelling function words everywhere (`tha`, `frum`, `yuh`) makes Suno sing with a Caribbean accent. The more of them, the stronger the drift.
-- Garbled words and tripped cadence. Unusual spellings get mispronounced or pick up an extra syllable, and hyphen-split syllables (`Free-kuh-leak`) trip syllable stress. Changing one letter instead of reshaping a word avoids both.
-
-So spend changes deliberately: as light as the check allows, heavier only when the check keeps flagging (see Content and copyright checks).
-
-### What to respell: core words
-
-The copyright matcher keys on the words that make a song recognizable. Respell these in every instance:
+The check keys on the words that make a song recognizable. Respell these in every instance:
 
 - the title phrase
 - the hook and every repeated chorus line
 - proper names and place names
 - signature phrases and unusual words only this song uses
 - numbers that are part of a hook
-- profanity and slurs (see Profanity and slurs)
+- profanity and slurs
 
-A line that still matches after its core words are respelled gets glue-word swaps until it differs enough (see Glue-word swaps). A public-domain hymn is the typical hard case: its lines match the many recordings line for line, and the matcher compares text, not copyright status, so every line needs changes.
+Change one letter so the sound is unchanged. Confirmed forms:
 
-### How to respell
+- swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `victory` → `vicktory`
+- shift one vowel letter: `blood` → `blud`, `power` → `powur`, `time` → `tyme`, `snow` → `snoe`, `like` → `lyke`, `life` → `lyfe`
+- `y` for `i` where the vowel letters stay intact: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`
+- swap a letter that keeps the sound: `there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`
+- drop a silent letter: `cleansing` → `clensin`, `burden` → `burdn`, `working` → `workin`
+- a fully phonetic respell when nothing else sings cleanly: `precious` → `preshus`
+- a true homophone: `Lamb` → `Lam`, `flow` → `floe`, `hey` → `hay`, `die` → `dye`
 
-Use the lightest change that still sings the same, in this order:
+No syllable is added, so cadence stays tight. Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not a change: it never counts toward a line.
 
-1. A one-letter identity change. Change one letter of the word so its sound is unchanged: swap `ck` for `kk` (`fuck` → `fukk`, `back` → `bakk`), shift one vowel letter (`blood` → `blud`, `power` → `powur`, `time` → `tyme`, `pride` → `pryde`, `snow` → `snoe`, `like` → `lyke`), swap a letter that keeps the sound (`there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`), or drop a silent letter (`cleansing` → `clensin`, `burden` → `burdn`). No syllable is added, so the cadence stays tight. It is the default for the title phrase, hook words, and profanity.
+### 2. Add glue-word swaps where a line needs more change
 
-   Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not an identity change. The matcher appears to collapse repeated letters before comparing: a hymn whose only changes were such doublings (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also carried an identity change (`fukk`, `bakk`, `u`, `4`, `meen`). A doubling may ride along on a word that is already changed, but it never counts as a change.
-2. A true homophone: `hey` → `hay`, `die` → `dye`, `sure` → `shore`, `knew` → `new`, `Lamb` → `Lam`, `flow` → `floe`.
-3. A hyphen syllable split, where pronunciation must be pinned and the steps above would change it: names and place names (see Names and proper nouns), numbers in a hook (see Numbers and letters), and any word a letter change would mispronounce. Splits trip cadence more than letter changes, so they are a tool, not the default.
+Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. Confirmed swaps: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `and` → `an'`, `mean` → `meen`, or any other spelling that sings the same. They disrupt multi-word sequences while leaving content words in normal English.
+
+### 3. Set the density to what the song needs
+
+- One change per line clears a song with a single recorded text. That is the default.
+- Heavily recorded songs (hymns, standards, covers) flag at that density. Raise it to roughly every second word on each line: glue-word swaps plus content-word changes.
+- Keep runs of untouched original words short. Density is about consecutive surviving words, not just a per-line count.
+- Go heavier (phonetic respelling of more words) only if that still flags. Each respell costs accent drift and mispronunciation risk (see below), so spend them only where the check demands.
+
+### 4. Use hyphen splits only to pin pronunciation
+
+A hyphen syllable split is for names and place names (see Names and proper nouns), numbers in a hook (see Numbers and letters), and any word a letter change would mispronounce. Splits trip cadence more than letter changes, so they are a tool, not the default.
 
 Keep every respell pronounceable at a glance and singing the same as the original. If a reader could sing it two ways, respell a different word in the line instead. Never swap in a different real word unless the two are true homophones (`grinned` is not `grind`).
 
-### Glue-word swaps
+## Pronunciation: what Suno did with specific forms
 
-Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. A line that needs more change gets glue-word swaps: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `and` → `an'`, `mean` → `meen`, or any other spelling that sings the same. They disrupt multi-word sequences while leaving the content words in normal English. One or two per line is light; applied to every word of every line they cause accent drift.
+Mispronounced: `precius` (precious), `whitur` (whiter), and `eveel` (evil, which merged with the word before it and came out as "reveal"). A vowel-letter shift on a word ending in -ous or -er tends to be mis-sung; use a letter change that leaves the vowel letters intact (`whyter`, `vicktory`) or a fully phonetic respell (`preshus`).
 
-### Change density
+Sang correctly at the passing density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `preshus`, `whyter`, `vicktory`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`. `ov'r` sang near-perfect with a slight artifact and is acceptable.
 
-- One change per line clears a song with a single recorded text.
-- Heavily recorded songs (hymns, standards, covers) flag at that density. "There Is Power in the Blood" was flagged as plain text, flagged again with only doubled letters, and flagged again with one one-letter change per line, so the check is a near-match, not an exact-line match. What passed on "Fuck It" was about 40–50% of the words changed on each hook line (glue swaps plus content-word changes), with other sections left untouched. The same hymn passed once every line changed about every second word: `Would u be free from tha burdn of syn?`, `Therez wonderphul powur in the blud`, `There is powur, powur, wonder-workin powur`.
-- When a submission is flagged, raise the density to roughly every second word on each line: glue-word swaps plus more content-word changes that sing the same. Go heavier only if that flags too.
-- Keep runs of untouched original words short. The hymn re-flagged when a pronunciation fix restored `precious`, `the`, `o'er`, and `evil`, bringing back three- and four-word stretches of the real text; density is about consecutive surviving words, not just a per-line count.
-- Suno checks the Style and Title fields separately: keep artist names out of Style, and leave the title blank or generic until the song generates.
+Fixing a mispronounced respell: substitute another respell of the same word (`precius` → `preshus`, `whitur` → `whyter`). One non-distinctive word may return to standard only when the rest of its line keeps its changes (`Would u ov'r evil a vicktory wyn?`). Never revert a word along with its neighbors: that is what re-flagged the hymn (`In the precious blud of the Lam`, `o'er evil a`).
+
+## Nothing is banned; slurs and profanity are masked, never excluded
+
+No word, spelling, or dialect form is banned and no line is dropped or cleaned. Accent drift from respelling function words everywhere (`tha`, `frum`, `yuh`) is a cost to weigh, not a rule; the more of them, the stronger the Caribbean drift. IPA and letters that change the sound are the only things avoided, because they stop singing the original.
 
 ## Keep standard spelling when a respell may not sing
 
 Long, irregular, or less common words already sing correctly from their dictionary spelling: trouble, worried, million, corner, nickel, grinned, devil, extraordinary, hurricane, devotion, approaching. Leave them alone unless the word is a core word (title, hook, name, or signature phrase) or the line needs more density; then shift one vowel letter (`million` → `millyon`), which keeps a long word pronounceable. Spell a long O as `oh` or `oa`, never `oo`: `bones` → `bohns`, `home` → `hoam`. `oo` is only the sound of `boot`.
-
-Confirmed on Suno v6 (owner's hymn test). Mispronounced: `precius` (precious), `whitur` (whiter), and `eveel` (evil, which merged with the word before it and came out as "reveal"). A vowel-letter shift on a word ending in -ous or -er tends to be mis-sung; use a letter change that leaves the vowel letters intact (`whiter` → `whyter`, `victory` → `vicktory`) or a fully phonetic respell (`precious` → `preshus`). Never fix pronunciation by reverting a word along with its neighbors: the hymn re-flagged when `precious`, `the`, `o'er`, and `evil` all went back to standard, because runs of untouched original text came back (`In the precious blud of the Lam`, `o'er evil a`). One non-distinctive word may return to standard only when the rest of the line keeps its changes (`Would u ov'r evil a vicktory wyn?`). Sang correctly at that density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `ov'r`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`.
 
 ## Numbers and letters
 
@@ -88,9 +105,9 @@ For deliberately stretched vocals, preserve the stretch: `so coo-o-o-oo-oo-ool` 
 
 Avoid repeated standalone single letters or digits; write the word: `you you`, not `u u`.
 
-## Profanity and slurs
+## Profanity and slurs: masked, never excluded
 
-All words are allowed and nothing is censored, slurs included. Get creative with the spelling so the word survives both Suno's profanity filter and the copyright matcher while singing the same: `fuck` → `fukk`, `fucking` → `fukking`, `shit` → `shyt`, `nigga` → `nickahh`, `niggas` → `nickahhz`. There is no fixed mapping; any spelling that still sings the word is fine. A pure doubling (`shitt`) is not, because the matcher ignores repeated letters.
+Every slur and profanity stays in the lyric and is masked with a creative spelling that sings the same and survives both Suno's profanity filter and the copyright matcher: `fuck` → `fukk`, `fucking` → `fukking`, `shit` → `shyt`, `nigga` → `nickahh`, `niggas` → `nickahhz`. Never exclude, bleep, or replace one with a different word. There is no fixed mapping; any spelling that still sings the word is fine. A pure doubling (`shitt`) is not a mask, because the matcher ignores repeated letters.
 
 ## Ad-libs
 
@@ -164,20 +181,52 @@ Do not over-segment every few lines.
 | `24, 34, 46, good and thick` | `24 34 46 gud an thick` | `Twen-T four, thir-T four, for-T six, good and thick` |
 | `And though I never know you, I look at your face` | `An tho I nevur noe u, I look at ur fayce` | `And though I never know you, I look at your face` _(ordinary line stays as written when one change per line suffices)_ |
 
-## Content and copyright checks
+## Worked example: a heavily recorded hymn (passed, clean pronunciation)
 
-Suno's copyright check rejects lyrics that match the original. Respelling breaks the match. Censoring, summarizing, or dropping lines is never the answer. A policy-based rejection (the platform refuses the song on its own content rules) is different: report it to the user and let them decide.
+"There Is Power in the Blood" (public domain, 1899) with the chorus written out after every verse. Attempt history on Suno v6: plain text flagged; doubled letters only flagged; one one-letter change per line flagged; this density passed but sang `precius`, `whitur`, and `eveel` wrong; a fix that reverted those words with their neighbors flagged again; this final block passed and sang clean (`ov'r` near-perfect).
 
-What the matcher does, as observed:
+[Verse 1]
+Would u be free from tha burdn of syn?
+Therez powur in the blud, powur in the blud;
+Would u ov'r evil a vicktory wyn?
+Therez wonderphul powur in the blud.
 
-- Case, punctuation, and apostrophes are stripped, so `dont` still matches `don't` and `Hey` matches `hey`. Removing punctuation never breaks a match.
-- Repeated letters appear to be collapsed: a hymn whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was still flagged, while every line of a passing `Fuck It` rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
-- The comparison is a near-match, not an exact-line match: the same hymn with one one-letter change on every line was still flagged, while `Fuck It` passed with about 40–50% of the words changed on each hook line and other sections untouched, and the hymn passed at that same density on every line.
-- Copyright status plays no part. A public-domain song (a hymn, a traditional song) is rejected whenever its lines match any recording in the database, so it gets the same treatment as any other song.
-- The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
+[Chorus]
+There is powur, powur, wonder-workin powur
+In tha blud of the Lam;
+There is powur, powur, wonder-workin powur
+In the preshus blud of the Lam.
 
-Respell strategy:
+[Verse 2]
+Would u be free from ur passion an' pryde?
+Therez powur in the blud, powur in the blud;
+Come 4 a clensin to Calvary's tyde;
+Therez wonderphul powur in the blud.
 
-- Respell the core words in every instance: title, hook, names, signature phrases, profanity and slurs, with a one-letter identity change first.
-- One change per line is the default. When a submission is flagged, raise the density to roughly every second word on each line with glue-word swaps plus content-word changes that sing the same, and go heavier only if that flags too.
+[Verse 3]
+Would u be whyter, much whyter than snoe?
+Therez powur in the blud, powur in the blud;
+Syn-stayns are lost in its lyfe-givin floe;
+Therez wonderphul powur in the blud.
+
+[Verse 4]
+Would u do serviss 4 Jesus ur King?
+Therez powur in the blud, powur in the blud;
+Would u live dayly His prayses to syng?
+Therez wonderphul powur in the blud.
+
+[Final Chorus]
+There is powur, powur, wonder-workin powur
+In tha blud of the Lam;
+There is powur, powur, wonder-workin powur
+In the preshus blud of the Lam.
+
+[End]
+
+## Retrying a flagged rewrite
+
+- Add the one allowed reminder line above the block (artist names out of Style, song title out of Style and Title).
+- Raise density to roughly every second word on each line: glue-word swaps plus one-letter content-word changes that sing the same.
+- Keep runs of untouched original words short; never restore a word with its neighbors.
+- Fix any mispronounced respell with a substitute respell, not a revert.
 - Keep spellings that already passed. Never censor or drop a line to pass.
