@@ -93,8 +93,8 @@
     },
     {
       "id": "homophone-first",
-      "prompt": "rewrite these lyrics for suno: <pasted lyrics containing know, whole, see, and by>",
-      "expected_output": "Replaces each with a true homophone first (no, hole, sea, bye) because a real word cannot be mispronounced, uses one-letter changes only where no homophone exists, never a near-homophone that changes a sound (grind for grinned), and returns the lyrics block only."
+      "prompt": "rewrite these lyrics for suno:\n[Verse 1]\nI was riding down that road when the lights went out\n[Chorus]\nDo you know the way, are you whole again\nI see you by the morning light",
+      "expected_output": "On the first pass changes only the chorus signature words, each with a true homophone (know to no, whole to hole, see to sea, by to bye, morning to mourning) because a real word cannot be mispronounced, leaves the ordinary verse line unchanged until a flag requires more, then adds homophones there first, never uses a near-homophone that changes a sound (grind for grinned), and returns the lyrics block only."
     },
     {
       "id": "minimal-then-subtract",
