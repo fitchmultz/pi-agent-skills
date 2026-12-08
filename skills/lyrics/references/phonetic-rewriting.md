@@ -1,13 +1,14 @@
 # Lyric rewriting system
 
-This is the complete rewriting system for turning real lyrics into the creatively respelled text that Suno sings naturally while clearing its copyright check. It was confirmed on Suno v6 through six submissions of one public-domain hymn plus a rap rewrite. Follow it exactly. Do not explain the transformation unless explicitly asked.
+This is the complete rewriting system for turning real lyrics into the creatively respelled text that Suno sings naturally while clearing its copyright check. It was confirmed on Suno v6 through eleven submissions across a public-domain hymn, a copyrighted standard, and two gospel songs, plus a rap rewrite. Follow it exactly. Do not explain the transformation unless explicitly asked.
 
 ## What Suno's check does (observed)
 
 - It compares lyric text against its recordings after normalizing case, punctuation, and apostrophes, so `dont` still matches `don't`. Removing punctuation never breaks a match.
 - Repeated letters appear to be collapsed before comparing. A block whose only changes were doubled letters (`powerr`, `bloodd`, `Lambb`) was flagged; every line of a passing rewrite also changed a letter's identity (`fukk`, `bakk`, `u`, `4`, `meen`).
 - The comparison is a near-match, not an exact-line match. The same hymn was flagged with one one-letter change on every line and passed once every line changed about every second word.
-- Copyright status plays no part. A public-domain hymn is rejected whenever its lines match any recording, so it gets the same treatment as any other song. A copyrighted standard ("I'll Fly Away") passed on its first submission at the hymn density; status has not been shown to matter in either direction.
+- The hook line and the chorus's signature words are the strongest triggers. "Nothing But the Blood" flagged with only its hook line and chorus edited, passed once each verse line also carried two or three swaps, and still passed after eight of those swaps were reverted, so a minimal set exists and is found by subtracting after a pass.
+- Copyright status plays no part. A public-domain hymn is rejected whenever its lines match any recording; a copyrighted standard ("I'll Fly Away") passed at the hymn density. Status has not been shown to matter in either direction.
 - Runs of untouched original words matter. A fix that restored `precious`, `the`, `o'er`, and `evil` together with their neighbors re-flagged a block that had passed.
 - The Style and Title fields are checked separately: artist names in Style are rejected; keep the song title out of both until the song generates.
 - A policy-based rejection (the platform refuses the song on its own content rules) is different from a text match: report it to the user and let them decide.
@@ -20,7 +21,6 @@ Preserve:
 - the intended pronunciation
 - the original lyric order
 - repeated lines
-- every slur and profanity, masked rather than excluded
 - ad-libs
 - singer changes
 - verse chorus bridge structure
@@ -31,54 +31,54 @@ Change as little spelling as the check allows, and tag voices so a multi-voice s
 
 ## The method
 
-### 1. Respell the core words with a one-letter identity change
+The check keys on the words that make a song recognizable: the title phrase, the hook and every repeated chorus line, the signature words of the chorus, proper names and place names, signature phrases and unusual words only this song uses, numbers that are part of a hook, and profanity and slurs. Respell those in every instance, in this order:
 
-The check keys on the words that make a song recognizable. Respell these in every instance:
+### 1. A true homophone, always first
 
-- the title phrase
-- the hook and every repeated chorus line
-- proper names and place names
-- signature phrases and unusual words only this song uses
-- numbers that are part of a hook
-- profanity and slurs
+When a different real word has exactly the same pronunciation in context, use it before any letter change. A real word cannot be mispronounced, so this is the safest edit there is: `know` → `no`, `whole` → `hole`, `see` → `sea`, `by` → `bye`, `die` → `dye`, `flow` → `floe`, `Lamb` → `Lam`, `morning` → `mourning`, `meet` → `meat`, `in` → `inn`, `be` → `bee`, `hey` → `hay`, `sure` → `shore`, `knew` → `new`. Only an exact homophone counts: `grinned` is not `grind`, and a word with a different vowel or stress is a different word, not a respell.
+
+### 2. A one-letter identity change
 
 Change one letter so the sound is unchanged. Confirmed forms:
 
-- swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `victory` → `vicktory`
-- shift one vowel letter: `blood` → `blud`, `power` → `powur`, `time` → `tyme`, `snow` → `snoe`, `like` → `lyke`, `life` → `lyfe`
-- `y` for `i` where the vowel letters stay intact: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`, `life` → `lyfe`
-- swap a letter that keeps the sound: `there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`
-- drop a silent letter: `cleansing` → `clensin`, `burden` → `burdn`, `working` → `workin`
-- a fully phonetic respell when nothing else sings cleanly: `precious` → `preshus`
-- a true homophone: `Lamb` → `Lam`, `flow` → `floe`, `hey` → `hay`, `die` → `dye`, `by` → `bye`, `morning` → `mourning`, `meet` → `meat`, `we` → `wee`, `to` → `Too`
+- swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `victory` → `vicktory`, `shackles` → `shakkles`
+- shift one vowel letter: `blood` → `blud`, `power` → `powur`, `time` → `tyme`, `snow` → `snoe`, `like` → `lyke`, `wash` → `wosh`
+- `y` for `i` where the surrounding letters pin the sound: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`, `white` → `whyte`, `life` → `lyfe`
 - `y` plus `e` for a word that ends in `y`: `fly` → `flye` (rhymes with `dye` and `bye`, so it sings "fly"; never `ai`, which sings long A)
+- swap a letter that keeps the sound: `there's` → `therez`, `service` → `serviss`, `wonderful` → `wonderphul`, `days` → `dayz`
+- drop a silent letter: `cleansing` → `clensin`, `burden` → `burdn`, `working` → `workin`, `shore` → `shor`, `more` → `mor`, `have` → `hav`, `washed` → `washt`, `pardon` → `pardn`
+- a hyphenated phonetic respell for a word nothing else sings cleanly: `precious` → `preh-shush`
 
 No syllable is added, so cadence stays tight. Doubling a letter the word already has (`shitt`, `noww`, `wannt`, `powerr`) is not a change: it never counts toward a line.
 
-### 2. Add glue-word swaps where a line needs more change
+### 3. Glue-word swaps where a line needs more change
 
-Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. Confirmed swaps: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `and` → `an'`, `mean` → `meen`, or any other spelling that sings the same. They disrupt multi-word sequences while leaving content words in normal English.
+Function words (`the`, `and`, `you`, `to`, `for`, `from`, `with`, `of`, `is`, `it`) stay standard by default. Confirmed swaps: `you` → `u`, `your` → `ur`, `for` → `4`, `the` → `tha`, `of` → `ov`, `and` → `an'`, `is` → `iz`, `when` → `wen`, `mean` → `meen`, or any other spelling that sings the same. They disrupt multi-word sequences while leaving content words in normal English.
 
-### 3. Set the density to what the song needs
+### 4. A hyphen split only to pin pronunciation
 
-- One change per line clears a song with a single recorded text. That is the default. The hymn flagged at that density; songs with many recordings (hymns, standards, covers) are the likely case for that, so treat recording count as a heuristic for starting heavier, not an established cause.
-- When a submission is flagged, raise the density to roughly every second word on each line: glue-word swaps plus content-word changes. That density passed on the hymn and on "I'll Fly Away".
+For names and place names (see Names and proper nouns), numbers in a hook (see Numbers and letters), and any word the steps above would mispronounce. Splits trip cadence more than letter changes, so they are a tool, not the default.
+
+### Unambiguous identical pronunciation
+
+Every respell must sing exactly as the original and cannot land on or near a different real word: `thys` was meant as "this" and sang as "thighs". If a reader could sing it two ways, respell a different word in the line instead. The vowel letters of words ending in -ous or -er stay intact (`whyter`, not `whitur`; `preh-shush`, not `precius`).
+
+## Minimal first, then escalate, then subtract
+
+- Start minimal. When the user wants to test the original, give the plain text first (see the Original lyrics variant). Otherwise edit only the likely triggers: the hook line in every instance and the chorus's signature words, using unambiguous forms.
+- On each flag, add one or two swaps to the remaining lines, homophones first, then letter changes, then glue words.
+- A heavily recorded hymn needed roughly every second word changed on every line; "Nothing But the Blood" passed with the hook line, its chorus signature words, and two or three swaps per verse line. Treat recording count as a heuristic for how fast to escalate, not an established cause.
+- After a pass, revert the least-likely edits in one batch and retest to find the minimal set; keep whatever still passes.
 - Keep runs of untouched original words short. Density is about consecutive surviving words, not just a per-line count.
-- Go heavier (phonetic respelling of more words) only if that still flags. Each respell costs accent drift and mispronunciation risk (see below), so spend them only where the check demands.
-
-### 4. Use hyphen splits only to pin pronunciation
-
-A hyphen syllable split is for names and place names (see Names and proper nouns), numbers in a hook (see Numbers and letters), and any word a letter change would mispronounce. Splits trip cadence more than letter changes, so they are a tool, not the default.
-
-Keep every respell pronounceable at a glance and singing the same as the original. If a reader could sing it two ways, respell a different word in the line instead. Never swap in a different real word unless the two are true homophones (`grinned` is not `grind`).
+- Go heavier (phonetic respelling of more words) only if that still flags. Each respell costs accent drift and mispronunciation risk, so spend them only where the check demands.
 
 ## Pronunciation: what Suno did with specific forms
 
-Mispronounced: `precius` (precious), `whitur` (whiter), and `eveel` (evil, which merged with the word before it and came out as "reveal"). A vowel-letter shift on a word ending in -ous or -er tends to be mis-sung; use a letter change that leaves the vowel letters intact (`whyter`, `vicktory`) or a fully phonetic respell (`preshus`).
+Mispronounced or unreliable: `precius` (precious), `whitur` (whiter), `eveel` (evil, which merged with the word before it and came out as "reveal"), `thys` (sang as "thighs"), `preshus` (sang "weird"). Use `whyter` for whiter, `preh-shush` for precious, and keep "this" standard while changing another word in its line.
 
-Sang correctly at the passing density: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `preshus`, `whyter`, `vicktory`, and the glue swaps `u`, `ur`, `4`, `tha`, `an'`. `ov'r` sang near-perfect with a slight artifact and is acceptable. "I'll Fly Away" passed on its first submission at this density and sang clean throughout: `flye`, `awey`, `Glori`, `Halleluyah`, `dye`, `bye`, `mourning`, `Sum`, `wen`, `iz`, `lyfe`, `Too`, `hoam`, `celestiel`, `shor`, `shados`, `hav`, `Lyke`, `burd`, `thees`, `prizn`, `O`, `an'`, `wee`, `meat`, `Noh`, `mor`, `iern`, `shakkles`, `fiew`, `dayz`, `wher`, `joyz`, `wil`.
+Sang correctly: `powur`, `blud`, `Lam`, `wonderphul`, `workin`, `Syn-stayns`, `lyfe-givin floe`, `serviss`, `dayly`, `prayses`, `syng`, `Therez`, `burdn`, `clensin`, `tyde`, `snoe`, `wyn`, `whyter`, `vicktory`; "I'll Fly Away" sang clean throughout: `flye`, `awey`, `Glori`, `Halleluyah`, `dye`, `bye`, `mourning`, `Sum`, `wen`, `iz`, `lyfe`, `Too`, `hoam`, `celestiel`, `shor`, `shados`, `hav`, `Lyke`, `burd`, `thees`, `prizn`, `O`, `wee`, `meat`, `Noh`, `mor`, `iern`, `shakkles`, `fiew`, `dayz`, `wher`, `joyz`, `wil`; "Nothing But the Blood" final block: `Nuthin`, `tha`, `blud`, `ov`, `awey`, `syn`, `mayk`, `hole`, `4`, `pardn`, `clensin`, `preh-shush`, `iz`, `floe`, `whyte`, `snoe`, `noh`, `fownt`, `an'`; and the glue swaps `u`, `ur`. `ov'r` sang near-perfect with a slight artifact. Cleared the check but unheard in audio: `wosh`, `agen`, `sea`, `plee`, `eraze`, `awl`, `mayks`, `preciouz`, `washt`, `garmentz`, `spotles`, `Savyor's`, `syde`, `eech`, `Crucifyed`, `Laye`, `asyde`, `stayned`, `fowntain`, `flowin`, `sol`, `uncleen`, `hower`.
 
-Fixing a mispronounced respell: substitute another respell of the same word (`precius` → `preshus`, `whitur` → `whyter`). One non-distinctive word may return to standard only when the rest of its line keeps its changes (`Would u ov'r evil a vicktory wyn?`). Never revert a word along with its neighbors: that is what re-flagged the hymn (`In the precious blud of the Lam`, `o'er evil a`).
+Fixing a mispronounced respell: substitute another respell of the same word (`precius` → `preh-shush`, `whitur` → `whyter`). One non-distinctive word may return to standard only when the rest of its line keeps its changes (`Would u ov'r evil a vicktory wyn?`). Never revert a word along with its neighbors: that is what re-flagged the hymn (`In the precious blud of the Lam`, `o'er evil a`).
 
 ## Nothing is banned; slurs and profanity are masked, never excluded
 
@@ -134,7 +134,7 @@ Would you do it from the frunt?
 
 Rules:
 
-- No explanation before or after unless requested. Two single lines above the block are allowed: when a rewrite comes back flagged, remind the user to keep artist names out of Style and the song title out of Style and Title; when plain lyrics were requested because the song is public domain, note that the check compares text and ignores copyright status.
+- The reply is the lyrics block and nothing else: no lead-in, no artist or version line, no Style or Title reminder, no status line, before or after. The single exception is the Style box line for a two-voice song, because Suno needs it as input. Advice about Style, Title, or the check belongs in a reply the user asked for, never alongside lyrics.
 - Keep or infer section markers: `[Intro]`, `[Verse 1]`, `[Pre Chorus]`, `[Chorus]`, `[Post Chorus]`, `[Bridge]`, `[Breakdown]`, `[Final Chorus]`, `[Outro]`, `[Guitar Solo]`.
 - Keep punctuation and apostrophes as the source has them.
 - Close a big ending with `[Outro]`, `[Big Finish]`, `[End]`.
@@ -173,14 +173,41 @@ Do not over-segment every few lines.
 
 | Original | Accent drift (function words everywhere) | Preferred |
 | --- | --- | --- |
+| `know` / `whole` / `see` | `noe` / `whoal` / `seea` | `no` / `hole` / `sea` _(true homophones first)_ |
 | `How you like it, daddy?` | `How u lyke it daddee` | `How you lyke it, dad-E` |
 | `I don't want you back` | `ah dont wannt u bakk` | `I don't want you bakk` |
+| `Nothing but the blood of Jesus` | `nuthin butt da blud uv geezus` | `Nuthin but tha blud ov Jesus` |
+| `Oh, precious is the flow` | `o preshus iz da flo` | `O, preh-shush iz tha floe` |
 | `Would you be free from the burden of sin?` | `wood ya b free frum da burdn a syn` | `Would u be free from tha burdn of syn?` |
 | `There's wonderful power in the blood` | `ders wundafull pawer in da blud` | `Therez wonderphul powur in the blud` |
-| `There is power, power, wonder-working power` | `dere iz powa powa wonda-wurkin powa` | `There is powur, powur, wonder-workin powur` |
 | `Freek-a-leek` | `Phreek uh leek` | `Free-kuh-leak` |
 | `24, 34, 46, good and thick` | `24 34 46 gud an thick` | `Twen-T four, thir-T four, for-T six, good and thick` |
-| `And though I never know you, I look at your face` | `An tho I nevur noe u, I look at ur fayce` | `And though I never know you, I look at your face` _(ordinary line stays as written when one change per line suffices)_ |
+
+## Worked example: minimal-first (passed, then subtracted)
+
+"Nothing But the Blood" (public domain, 1876; Carrie Underwood's studio cut for structure). Plain text flagged. Hook line plus chorus only flagged. Hook line, chorus, and two or three swaps per verse line passed. Eight of those swaps reverted (wash, again, see, plea, makes, erase, both "all"s) and it still passed. Final minimal set:
+
+[Verse 1]
+What can wash awey my syn?
+Nuthin but tha blud ov Jesus
+What can mayk me hole again?
+Nuthin but tha blud ov Jesus
+
+[Verse 2]
+4 my pardn, this I see
+Nuthin but tha blud ov Jesus
+4 my clensin, this my plea
+Nuthin but tha blud ov Jesus
+
+[Chorus]
+O, preh-shush iz tha floe
+That makes me whyte as snoe
+Oh, noh other fownt I noh
+Nuthin but tha blud ov Jesus
+
+[End]
+
+(The remaining verses and choruses repeat those lines; the tag is the hook line.)
 
 ## Worked example: a heavily recorded hymn (passed, clean pronunciation)
 
@@ -196,7 +223,7 @@ Therez wonderphul powur in the blud.
 There is powur, powur, wonder-workin powur
 In tha blud of the Lam;
 There is powur, powur, wonder-workin powur
-In the preshus blud of the Lam.
+In the preh-shush blud of the Lam.
 
 [Verse 2]
 Would u be free from ur passion an' pryde?
@@ -220,14 +247,14 @@ Therez wonderphul powur in the blud.
 There is powur, powur, wonder-workin powur
 In tha blud of the Lam;
 There is powur, powur, wonder-workin powur
-In the preshus blud of the Lam.
+In the preh-shush blud of the Lam.
 
 [End]
 
 ## Retrying a flagged rewrite
 
-- Add the one allowed reminder line above the block (artist names out of Style, song title out of Style and Title).
-- Raise density to roughly every second word on each line: glue-word swaps plus one-letter content-word changes that sing the same.
+- Reply with the lyrics block only.
+- Add one or two swaps to each still-matching line: homophones first, then one-letter changes, then glue words. Never censor or drop a line.
 - Keep runs of untouched original words short; never restore a word with its neighbors.
 - Fix any mispronounced respell with a substitute respell, or let one non-distinctive word return to standard while the rest of its line keeps its changes (see Pronunciation); never revert a word along with its neighbors.
-- Keep spellings that already passed. Never censor or drop a line to pass.
+- Keep spellings that already passed. After a pass, revert the least-likely edits in one batch and retest.
