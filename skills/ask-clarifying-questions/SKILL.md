@@ -5,20 +5,11 @@ description: "Resolve material ambiguity that needs a user decision before depen
 
 # Ask Clarifying Questions
 
-Resolve only decisions that materially change the work. Discover facts from the repo, configuration, or current docs before asking the user; do not reopen approved defaults or ask nonblocking preference questions.
+Ask only when an unresolved user-owned decision would materially change implementation, scope, cost, safety, or reversibility. Resolve discoverable facts from code, config, history, live state, and current docs yourself, and never reopen settled defaults or ask permission to execute delegated work.
 
-## Workflow
+## Rules
 
-1. Identify the must-have decisions about objectives, acceptance, scope, environment, or user-owned tradeoffs. Ask only questions whose wrong answer would change implementation, cause churn, cost, data loss, or unwanted behavior.
-2. Ask one focused question at a time, and wait for the answer before asking the next. Ask as many questions as needed across turns, starting with the question that eliminates the largest branch of work. With `ask_question`, send one question per call. Follow the user or harness's requested question format rather than imposing a survey.
-3. Prefer the harness question tool when installed and usable. `ask_question` is an optional extension, and its dialogs need TUI or an RPC client that answers them; plain print mode is not a dialog surface. Otherwise ask in plain text.
-4. Make answers easy:
-   - Prefer multiple choice or yes/no; put the recommended/default option first without labeling it recommended.
-   - Do not add a custom-answer option when the UI supplies one.
-   - Use multi-select only when multiple answers are valid.
-   - In plain text, label options clearly so the user can reply compactly (for example, `a` or `defaults`).
-5. Pause only implementation that depends on unresolved must-have ambiguity. Continue independent authorized work, including discovery that can resolve the question.
-6. Apply answers already given and resume dependent work without another confirmation. If the user wants to proceed without answers, state safe assumptions briefly; do not require confirmation for routine defaults. A timeout or unavailable dialog is not consent to a material scope, safety, or acceptance choice.
-7. If answers materially change the plan, restate the clarified objective, constraints, and success criteria before acting.
-
-Stop asking once the next implementation path is clear. Do not turn clarification into a survey or ask the user to rediscover available facts.
+1. **Finish independent discovery first,** then ask one direct question at a time for the highest-leverage blocker while continuing unblocked work.
+2. **Lead with one obvious recommendation.** When one path clearly wins on technical merit, state that single recommendation and its consequence directly—do not pad plain-text questions with artificial A/B/C option menus or woolly "or do you want X left out?" tails. Offer multiple choices only when two paths reflect a genuine user preference.
+3. **Use `ask_question` only when an interactive TUI/RPC dialog helps** a genuine multi-choice decision (one question per call, recommended choice first without a "recommended" label, `multiSelect: true` only when multiple choices apply, no manual custom-answer row). In plain text, keep the ask to one or two crisp sentences.
+4. **Act immediately once answered.** Do not ask a second "good to proceed?" confirmation after receiving an answer, and never treat a dialog timeout as approval for a material scope or safety gate.
