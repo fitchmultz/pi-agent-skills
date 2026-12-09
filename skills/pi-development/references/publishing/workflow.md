@@ -21,7 +21,7 @@ Preparation is not permission to release or publish external artifacts.
 - Tags, GitHub Release creation, npm publish, external artifact release, any defined deployment that publishes or releases an external artifact, production-control changes outside the repository's defined deployment, and release credential reads each require user authorization that covers that action.
 - Audits are read-only. Delete or rewrite local files only when the requested preparation scope authorizes working-tree edits; otherwise report cleanup findings.
 - Stop only when branch, tag, registry scope, package name, version, account, or repository ambiguity could change the authorized outcome or external action; choose routine reversible working-branch names without asking.
-- Read an npm token only in the manual flow for a package with no release automation. There, use the shell-preloaded `NPM_TOKEN`; if it is missing, source `~/.secrets` only inside the isolated publish subshell. Never use `set -a`, and never expose the temporary auth config to npm lifecycle scripts. An automatic npm channel publishes with trusted publishing and needs no token.
+- Read an npm token only in the manual flow for a package with no release automation. Use an explicitly supplied `NPM_TOKEN` or retrieve it with `~/.local/bin/secrets get NPM_TOKEN` inside the isolated publish subshell. Never use `set -a`, and never expose the temporary auth config to npm lifecycle scripts. An automatic npm channel publishes with trusted publishing and needs no token.
 
 ## Current source of truth
 
@@ -404,7 +404,7 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
 
 Stop here. Inspect the printed file manifest, install/resource evidence, git commit/tag, package identity, registry, npm tag, and access. Only after this gate, push the authorized branch/tag and create the matching GitHub Release. Then pass the retained artifact directory and SHA-256 into the publication shell with the same authorized git commit/tag and the authorized `npm whoami` account.
 
-For npm authentication in this manual flow, use the `NPM_TOKEN` already loaded from `~/.secrets`. If it is unexpectedly absent, source that file only inside the publish subshell. Do not use `set -a`. Publish without lifecycle hooks so package scripts cannot read the temporary auth config; the subshell removes that config immediately on success, failure, or shell exit.
+For npm authentication in this manual flow, supply `NPM_TOKEN` in the environment or configure the executable `~/.local/bin/secrets` helper. The publish subshell uses the supplied token first and calls the helper only if the token is unset or empty. Do not use `set -a`. Publish without lifecycle hooks so package scripts cannot read the temporary auth config; the subshell removes that config immediately on success, failure, or shell exit.
 
 ```bash
 (
@@ -423,7 +423,6 @@ For npm authentication in this manual flow, use the `NPM_TOKEN` already loaded f
 
   umask 077
   registry="https://registry.npmjs.org/"
-  secrets_file="$HOME/.secrets"
   NODE_BIN="$(command -v node)"
   NPM_BIN="$(command -v npm)"
   if command -v mise >/dev/null 2>&1; then
@@ -470,11 +469,10 @@ For npm authentication in this manual flow, use the `NPM_TOKEN` already loaded f
   cd "$artifact_dir"
   auth_npmrc="$artifact_dir/auth.npmrc"
   trap 'rm -f -- "$auth_npmrc"' EXIT
-  if [[ -z ${NPM_TOKEN:-} ]]; then
-    # shellcheck disable=SC1090 # The fixed user secrets path is resolved at runtime.
-    source "$secrets_file"
+  if [[ -z ${NPM_TOKEN:-} && -x "$HOME/.local/bin/secrets" ]]; then
+    NPM_TOKEN="$("$HOME/.local/bin/secrets" get NPM_TOKEN)"
   fi
-  : "${NPM_TOKEN:?NPM_TOKEN is missing from the shell and ~/.secrets}"
+  : "${NPM_TOKEN:?Set NPM_TOKEN or configure ~/.local/bin/secrets}"
   printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$auth_npmrc"
   unset NPM_TOKEN
   publish_env=(
