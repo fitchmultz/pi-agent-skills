@@ -85,7 +85,7 @@ If ffmpeg is unavailable, do not start recording. Install or update it when curr
 
 ## Report format
 
-Put full detail (target, scope, environment, coverage, repro steps, expected vs actual, exact evidence paths, untested areas, and separate steady-state vs motion confidence, using `templates/dogfood-report-template.md` for larger passes and colons instead of em/en dashes) in the report file when writing a report, and keep the chat reply to a terse 3–6 bullet summary of findings, blockers/untested areas, and the report/artifact path—never dump the full template into chat.
+When writing a report file, put full detail (target, scope, environment, coverage, repro steps, expected vs actual, exact evidence paths, untested areas, and separate steady-state vs motion confidence, using `templates/dogfood-report-template.md` for larger passes and colons instead of em/en dashes) in the report file and keep the chat reply to a terse 3–6 bullet summary of findings, blockers/untested areas, and the report path—never dump the full template into chat. In chat-only runs with no report file, still keep chat concise while including compact per-finding repro steps, expected vs actual behavior, exact evidence paths, untested areas, and steady-state vs motion confidence so every finding stays reproducible.
 
 ## Stop rules
 
