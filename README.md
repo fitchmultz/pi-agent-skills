@@ -2,7 +2,7 @@
 
 pi-agent-skills adds 16 task workflows to [Pi](https://pi.dev), the coding agent for your terminal. Each skill provides instructions and helper files for a task, such as code review or a diagram.
 
-![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](.github/readme/skill-workflow.png)
+![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
 ## Install and try it
 
@@ -61,13 +61,13 @@ Some skills require extra tools. The skill pages below list their requirements.
 
 The skills support official Pi and [`fitchmultz/pi`](https://github.com/fitchmultz/pi). Their extension APIs can differ even when their version numbers match. Read the [version hazards reference](skills/pi-development/references/current-version-hazards.md) before you build an extension.
 
-`pi-development` records the oldest supported official release and fork commit in its frontmatter. The [refresh procedure](docs/refreshing-pi-development.md) keeps that record and the skill current with both.
+`pi-development` records the oldest supported official release and fork commit in its frontmatter. The [refresh procedure](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/refreshing-pi-development.md) keeps that record and the skill current with both.
 
 ## Development and evaluations
 
-Read the [maintenance guide](docs/maintaining-skills.md) to change a skill or run local checks. Normal tests need no model credentials.
+Read the [maintenance guide](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/maintaining-skills.md) to change a skill or run local checks. Normal tests need no model credentials.
 
-Live model evaluations can incur provider charges. Read the [evaluation guide](docs/evaluations.md) before you run them. The [0.7.0 results](docs/evaluation-results.md) document a past comparison and its limits.
+Live model evaluations can incur provider charges. Read the [evaluation guide](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/evaluations.md) before you run them. The [0.7.0 results](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/evaluation-results.md) document a past comparison and its limits.
 
 The [changelog](CHANGELOG.md) records changes to this package.
 
