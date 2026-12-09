@@ -21,7 +21,7 @@ Versions at the last verification. Treat them as floors too, and resolve the cur
 
 | Component | Version |
 | --- | --- |
-| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable` and `chord` | `1.9.0` on npm. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
+| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable` and `chord` | `1.9.0`. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
 | TypeBox bundled with Pi | `dependencies.typebox` in the selected `pi-coding-agent` package pins the exact version. Resolve `typebox` from that package on each host. Use APIs present in both copies for shared code. |
 | Node and npm | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 || ^24.22.3 || >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 || >=26.13.1`; the current Node 24 release is `24.24.0`, and npm is `12.2.3`. Node `24.24.0` bundles npm `11.21.3`. |
 | `@fitchmultz/pi-subagents` | `0.52.99` on npm; `0.52.100` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-authoring-guide.md#optional-subagents-overseer). |
