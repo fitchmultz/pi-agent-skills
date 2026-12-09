@@ -87,7 +87,6 @@ docker run --rm \
 Rules:
 
 - Do not put API keys in `Dockerfile` `ENV`, `ARG`, `RUN`, labels, or copied files.
-- Do not `COPY ~/.secrets` into the image.
 - Do not echo secrets into logs.
 - Do not push or publish the local validation image.
 - Load only the required variables into the host environment and pass those names to `docker run`; do not source/export an entire secrets file into the harness process.
