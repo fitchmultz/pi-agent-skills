@@ -126,56 +126,11 @@ A follow-up may record an out-of-scope rebuttal but cannot replace its verdict. 
 
 ## Proposal contract
 
-Use colons rather than em/en dashes as prose separators in both reports; preserve structural hyphens, paths, identifiers, and flags.
-
-```markdown
-## Recommendation: [one line, the #1 item]
-
-**What it is:** [plain-language problem]
-**Where:** [path:line, worst 2–3 sites]
-**Scale:** [instances and spread]
-**Why this is #1:** [cost versus runners-up]
-
-### Plan
-1. [Concrete file or boundary]
-
-**Blast radius:** [affected behavior and risk]
-**Verification:** [proof]
-**Not doing:** [non-goals]
-
-### Runners-up
-2. [Item]: [why lower]
-3. [Item]: [why lower]
-```
-
-Then ask for direction; the tool supplies the pause and a proceed answer resumes Phase 2 immediately.
+Keep proposals terse (3–6 short bullets, under ~100 words; use colons rather than em/en dashes as prose separators): state the single top recommendation in plain `Now -> After` product/user impact, why it wins, what stays untouched, and verification—leaving code plumbing and runner-up essays out of chat unless requested. Then ask for direction; a proceed answer resumes Phase 2 immediately.
 
 ## Ship report
 
-Include only applicable rows and nonempty sections; keep detailed evidence in the PR or linked record.
-
-```markdown
-## [Shipped|Merge-ready]: [PR title] ([#N](url))
-
-**Direction taken:** [approved direction]
-**Change:** [two or three lines]
-**Head verified:** [SHA]
-
-| Gate | Result |
-| --- | --- |
-| Reviews | [required/useful roles, coverage, findings and resolutions] |
-| CI | [green and checks / waived-if-absent, source, exact-head local proof] |
-| Feedback | [blocking human or required-reviewer feedback addressed] |
-| UX | [clear review / N/A with proof of no user-visible impact] |
-| Linear | [issue/state] |
-| Merge | [squash-merged and smoke-checked / awaiting approval] |
-| Deployment | [run or verified / not defined / not reached / blocked pending authorization / failed] |
-
-**Skipped or deferred validation:** [required checks not run; unnecessary review is not missing validation]
-**Rebutted findings:** [material findings and reasoning]
-**Material review notes:** [only those affecting the outcome or next action]
-**Follow-ups:** [optional links]
-```
+Keep the chat ship report to 2–5 terse lines (`Shipped` or `Merge-ready` with PR title/link, plain `Now -> After` summary, CI/review/deploy verdict, and any real blocker or follow-up link). Put full gate details, SHA receipts, and review rebuttals in the PR description or linked issue rather than a chat table.
 
 ## Stop rules
 

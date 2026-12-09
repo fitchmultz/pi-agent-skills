@@ -85,7 +85,7 @@ If ffmpeg is unavailable, do not start recording. Install or update it when curr
 
 ## Report format
 
-Use `templates/dogfood-report-template.md` for larger passes. Use colons instead of em or en dashes as prose separators; preserve hyphens required by identifiers, paths, CLI flags, and Markdown structure. At minimum include target, scope, environment, coverage, findings, exact evidence paths, untested areas, and separate confidence for steady-state layout versus motion/streaming behavior.
+Put full detail (target, scope, environment, coverage, repro steps, expected vs actual, exact evidence paths, untested areas, and separate steady-state vs motion confidence, using `templates/dogfood-report-template.md` for larger passes and colons instead of em/en dashes) in the report file when writing a report, and keep the chat reply to a terse 3–6 bullet summary of findings, blockers/untested areas, and the report/artifact path—never dump the full template into chat.
 
 ## Stop rules
 
