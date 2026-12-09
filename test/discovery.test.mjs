@@ -33,8 +33,11 @@ test("native discovery finds all packed skills and retains their scripts and ref
       ? sourceFiles(join(dir, entry.name), `${prefix}/${entry.name}`)
       : [`${prefix}/${entry.name}`]);
     const packedPaths = new Set(packed.files.map(({ path }) => path));
-    for (const file of sourceFiles(join(root, "skills"))) assert.ok(packedPaths.has(file), `Missing packed asset: ${file}`);
-    assert.ok(![...packedPaths].some((path) => path.startsWith("node_modules/")));
+    for (const file of sourceFiles(join(root, "skills"))) {
+      const excluded = /^skills\/[^/]+\/evals\//.test(file);
+      assert.equal(packedPaths.has(file), !excluded, `${excluded ? "Unexpected" : "Missing"} packed asset: ${file}`);
+    }
+    assert.ok(![...packedPaths].some((path) => path.startsWith("node_modules/") || path.startsWith(".github/") || path.startsWith("docs/") || path.startsWith("evals/") || path.startsWith("test/")));
     process.env.HOME = temp;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const settingsManager = SettingsManager.inMemory({ packages: [join(temp, "package")] });

@@ -19,16 +19,14 @@ const stamp = {
 function resolvePi(args, env, pathValue) {
   const python = process.env.PYTHON ?? process.env.PATH
     ?.split(path.delimiter)
-    .map((directory) => path.join(directory, process.platform === "win32" ? "python.exe" : "python3"))
+    .map((directory) => path.join(directory, "python3"))
     .find(existsSync);
   assert.ok(python, "python3 is required for resolve_pi.py tests");
   const fullEnv = { ...process.env, ...env, PATH: pathValue };
   return spawnSync(python, [script, "--json", ...args], { encoding: "utf8", env: fullEnv });
 }
 
-const skip = process.platform === "win32";
-
-test("resolver honors PI_PACKAGE_DIR without pi on PATH", { skip }, () => {
+test("resolver honors PI_PACKAGE_DIR without pi on PATH", () => {
   const result = resolvePi([], { PI_PACKAGE_DIR: overridePackage }, systemPath);
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
@@ -59,7 +57,7 @@ function installedHost(t, { version, forkCommit }) {
   return { packageRoot, output: JSON.parse(result.stdout) };
 }
 
-test("resolver compares the installed host with the stamp and names its changelog when they differ", { skip }, (t) => {
+test("resolver compares the installed host with the stamp and names its changelog when they differ", (t) => {
   const same = installedHost(t, { version: stamp.official, forkCommit: stamp.fork }).output;
   assert.equal(same.forkCommit, stamp.fork);
   assert.equal(same.stampMatch, true);
@@ -78,13 +76,13 @@ test("resolver compares the installed host with the stamp and names its changelo
   assert.equal(newer.output.changelog, path.join(newer.packageRoot, "CHANGELOG.md"));
 });
 
-test("resolver tells the user to update a host that is older than the stamp", { skip }, (t) => {
+test("resolver tells the user to update a host that is older than the stamp", (t) => {
   const { output } = installedHost(t, { version: "0.0.1" });
   assert.equal(output.stampMatch, false);
   assert.match(output.stampNote, /older than the stamp .* `pi update`/);
 });
 
-test("resolver fails closed on an invalid PI_PACKAGE_DIR", { skip }, () => {
+test("resolver fails closed on an invalid PI_PACKAGE_DIR", () => {
   const bogus = mkdtempSync(path.join(os.tmpdir(), "resolve-pi-"));
   try {
     const result = resolvePi([], { PI_PACKAGE_DIR: bogus }, systemPath);
@@ -95,7 +93,7 @@ test("resolver fails closed on an invalid PI_PACKAGE_DIR", { skip }, () => {
   }
 });
 
-test("resolver ignores PI_PACKAGE_DIR for an explicit --pi", { skip }, (t) => {
+test("resolver ignores PI_PACKAGE_DIR for an explicit --pi", (t) => {
   const explicit = path.join(root, "node_modules", ".bin", "pi");
   const probe = spawnSync(explicit, ["--version"], { encoding: "utf8" });
   if (probe.error) return t.skip(`no pi executable at ${explicit}`);

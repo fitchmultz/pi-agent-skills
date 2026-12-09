@@ -45,7 +45,7 @@ async function verifySources(root, sources) {
   for (const [path, expected] of Object.entries(sources)) {
     const file = await realpath(resolve(root, path));
     const inside = relative(root, file);
-    if (inside === ".." || inside.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) || isAbsolute(inside)) {
+    if (inside === ".." || inside.startsWith("../") || isAbsolute(inside)) {
       throw new Error(`Source is outside the project: ${path}`);
     }
     if (!(await stat(file)).isFile()) throw new Error(`Source is not a regular file: ${path}`);
