@@ -1,6 +1,7 @@
 # Project instructions
 
 - This repository is the canonical source for the bundled Pi skills.
+- Target Apple Silicon macOS, Linux, and Android/Termux only; Windows and Intel macOS are unsupported.
 - Do not publish this package to npm.
 - Deliver each update as one complete pull request with the guidance, evaluations, tests, documentation, and dependency changes it requires, such as a Pi floor raise across every skill.
 - Preserve bundled scripts and references when changing a skill.

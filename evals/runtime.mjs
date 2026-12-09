@@ -122,7 +122,7 @@ export async function runCase(host, testCase, { skillsDir, thinking = 'max', tim
               const [program, args] = invocation;
               const executable = program === 'python3' ? (await exec('python3', ['-c', 'import sys; print(sys.executable)'])).stdout.trim() : program;
               result = await exec(executable, args, { cwd, timeout: 15000, signal: options.signal, maxBuffer: 1024 * 1024, encoding: 'buffer',
-                env: { PATH: `${dirname(process.execPath)}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`, HOME: temp, PI_PACKAGE_DIR: host.root, NODE_NO_WARNINGS: '1' } });
+                env: { PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: temp, PI_PACKAGE_DIR: host.root, NODE_NO_WARNINGS: '1' } });
               entry.exitCode = 0;
             } catch (error) {
               if (typeof error.code !== 'number') throw error;

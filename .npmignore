@@ -1,4 +1,7 @@
+.github/
+docs/
 test/
 AGENTS.md
 /evals/
 /.eval-results/
+skills/*/evals/
