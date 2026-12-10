@@ -205,7 +205,7 @@ function readStamp() {
   return { official: value("last-verified-pi", "\\d+\\.\\d+\\.\\d+"), fork: value("fork-source", "[0-9a-f]{40}") };
 }
 
-test("the refresh procedure's own commands read the stamp", { skip: process.platform === "win32" }, () => {
+test("the refresh procedure's own commands read the stamp", () => {
   const stamp = readStamp();
   const commands = readFileSync(path.join(root, "docs/refreshing-pi-development.md"), "utf8")
     .split("\n").filter(line => /^stamp_(official|fork)=/.test(line));

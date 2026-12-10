@@ -84,7 +84,7 @@ exclusions visible. Never send credentials or unrelated private material to Clef
 ## Semantic judgments with full Clef
 
 Read `references/clef-gateway.md`. Use full `@cf/cloudflare/clef` through Cloudflare
-AI Gateway; no Flash, chat-model, OpenRouter, or ungated fallback.
+AI Gateway; no Flash, chat-model, or ungated fallback.
 
 Use `scripts/classify.mjs` to process candidate JSONL jobs with verified source
 hashes and a resumable ledger. Supply source, locations, purpose, relevant
