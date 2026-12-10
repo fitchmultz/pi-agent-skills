@@ -71,7 +71,7 @@ test("doctor fails before recording when ffmpeg is unavailable", () => {
   }
 });
 
-test("doctor rejects an ffmpeg executable that cannot run", { skip: process.platform === "win32" }, () => {
+test("doctor rejects an ffmpeg executable that cannot run", () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -89,7 +89,7 @@ test("doctor rejects an ffmpeg executable that cannot run", { skip: process.plat
   }
 });
 
-test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform === "win32" }, () => {
+test("doctor rejects ffmpeg without -fps_mode support", () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -106,7 +106,7 @@ test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform
   }
 });
 
-test("failed contact-sheet retry preserves earlier images; validation needs no telemetry", { skip: process.platform === "win32" }, () => {
+test("failed contact-sheet retry preserves earlier images; validation needs no telemetry", () => {
   const runDir = fixture();
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const expected = path.join(runDir, "reports/contact_ffmpeg_001.jpg");

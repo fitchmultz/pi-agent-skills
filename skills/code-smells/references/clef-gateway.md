@@ -47,7 +47,7 @@ outgoing request's exact account endpoint, Gateway header, and model, and requir
 `cf-aig-log-id` on a successful response. It uses a native in-memory credential
 snapshot with normal key/template/command resolution, without writing credential
 storage. A changed environment cannot redirect later jobs under the original
-route fingerprint. It has no direct, Flash, chat-model, or OpenRouter fallback.
+route fingerprint. It has no direct, Flash, or chat-model fallback.
 A catalog entry or successful answer without a Gateway receipt is insufficient. Native
 codemode's answers do not expose raw response headers; use the helper or a
 supported SDK observer when qualifying a route.
