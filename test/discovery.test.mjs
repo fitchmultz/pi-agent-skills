@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const hostIndex = process.env.PI_HOST_INDEX ? pathToFileURL(process.env.PI_HOST_INDEX).href : import.meta.resolve("@earendil-works/pi-coding-agent");
 const { DefaultResourceLoader, SettingsManager } = await import(hostIndex);
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+function windowsNpmCli() {
+  const directories = [
+    ...(process.env.PATH ?? "").split(delimiter).filter(Boolean),
+    dirname(process.execPath),
+  ];
+  const cli = directories
+    .map((dir) => join(dir, "node_modules", "npm", "bin", "npm-cli.js"))
+    .find(existsSync);
+  assert.ok(cli, "Could not find npm's JavaScript CLI beside a Windows Node or npm installation");
+  return cli;
+}
 
 test("native discovery finds all packed skills and retains their scripts and references", async (t) => {
   const packageDir = fileURLToPath(new URL("..", hostIndex));
@@ -27,7 +39,7 @@ test("native discovery finds all packed skills and retains their scripts and ref
   try {
     // Real consumer-shaped pack, no host devDependencies inside it.
     // npm 11 returns an array; npm 12 keys the same records by package name.
-    const npmCli = process.env.npm_execpath;
+    const npmCli = process.env.npm_execpath ?? (process.platform === "win32" ? windowsNpmCli() : undefined);
     const npm = npmCli ? process.execPath : "npm";
     const args = ["pack", "--ignore-scripts", "--json", "--pack-destination", temp];
     const [packed] = Object.values(JSON.parse(execFileSync(npm, npmCli ? [npmCli, ...args] : args, { cwd: root, encoding: "utf8" })));
