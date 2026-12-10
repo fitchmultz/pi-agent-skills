@@ -5,12 +5,6 @@
   "description": "Source-managed Pi skills for reusable agent workflows.",
   "type": "module",
   "license": "MIT",
-  "os": [
-    "darwin",
-    "linux",
-    "android",
-    "win32"
-  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fitchmultz/pi-agent-skills.git"
