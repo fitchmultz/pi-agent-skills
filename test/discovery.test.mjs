@@ -28,12 +28,11 @@ test("native discovery finds all packed skills and retains their scripts and ref
     // Real consumer-shaped pack, no host devDependencies inside it.
     // npm 11 returns an array; npm 12 keys the same records by package name.
     const npmCli = process.env.npm_execpath;
+    if (process.platform === "win32" && !npmCli) {
+      throw new Error("Run discovery tests through npm (for example, npm test) on Windows so npm_execpath is set.");
+    }
     const args = ["pack", "--ignore-scripts", "--json", "--pack-destination", temp];
-    const [npm, npmArgs] = npmCli
-      ? [process.execPath, [npmCli, ...args]]
-      : process.platform === "win32"
-        ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm", ...args]]
-        : ["npm", args];
+    const [npm, npmArgs] = npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args];
     const [packed] = Object.values(JSON.parse(execFileSync(npm, npmArgs, { cwd: root, encoding: "utf8", windowsHide: true })));
     execFileSync("tar", ["-xzf", join(temp, packed.filename), "-C", temp]);
     const sourceFiles = (dir, prefix = "skills") => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory()
