@@ -13,7 +13,7 @@ Clef evaluates supplied data against your question definitions and returns typed
 Inside `codemode`, discover models with `models.getAvailableOfType("classifier", "cloudflare-workers-ai")`:
 
 - `@cf/cloudflare/clef-flash`: faster 9B model, 24,576-token context window, $0.038/M input tokens, text and image input (`["text", "image"]`).
-- `@cf/cloudflare/clef-omni`: multimodal model, 64,000-token context window on `cloudflare-workers-ai` (65,536 on OpenRouter `cloudflare/clef-omni`), $0.15/M input tokens, text and image input (`["text", "image"]`).
+- `@cf/cloudflare/clef-omni`: multimodal model, 64,000-token context window on `cloudflare-workers-ai`, $0.15/M input tokens, text and image input (`["text", "image"]`).
 - `@cf/cloudflare/clef`: full 27B model, 65,536-token context window, $0.24/M input tokens, text and image input (`["text", "image"]`).
 
 Define `state` as a JSON object containing the data, `questions` as an object keyed by question IDs, and optional `images` (`[{ type: "image", data, mimeType }]`) when supplying image evidence to a model with `"image"` in `model.input`. Each question has `instructions`, a `type`, and `criteria`:
