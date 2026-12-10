@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills/dogfood/scripts/vfr.py");
-const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
+const pythonCommand = process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+const python = spawnSync(pythonCommand, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim();
+assert.ok(python, "Python 3 is required for dogfood tests");
 
 function run(args, env = process.env) {
   return spawnSync(python, [script, ...args], { encoding: "utf8", env });
@@ -71,7 +73,7 @@ test("doctor fails before recording when ffmpeg is unavailable", () => {
   }
 });
 
-test("doctor rejects an ffmpeg executable that cannot run", () => {
+test("doctor rejects an ffmpeg executable that cannot run", { skip: process.platform === "win32" }, () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -89,7 +91,7 @@ test("doctor rejects an ffmpeg executable that cannot run", () => {
   }
 });
 
-test("doctor rejects ffmpeg without -fps_mode support", () => {
+test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform === "win32" }, () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -106,7 +108,7 @@ test("doctor rejects ffmpeg without -fps_mode support", () => {
   }
 });
 
-test("failed contact-sheet retry preserves earlier images; validation needs no telemetry", () => {
+test("failed contact-sheet retry preserves earlier images; validation needs no telemetry", { skip: process.platform === "win32" }, () => {
   const runDir = fixture();
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const expected = path.join(runDir, "reports/contact_ffmpeg_001.jpg");

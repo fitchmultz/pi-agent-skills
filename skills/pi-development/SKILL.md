@@ -19,6 +19,8 @@ Develop extensions that run on **both** the latest official Pi release (`earendi
 
 ## Scope and prerequisites
 
+Public Pi extensions should allow best-effort Windows (`win32`) use wherever their dependencies permit it: do not exclude `win32` in `package.json#os`, and prefer portable Node path and process APIs. Actively test Apple Silicon macOS and Linux only; do not add Windows CI lanes or run Windows VMs. Document the best-effort support and ask users to file an issue or PR for Windows problems. Private extensions do not need Windows support.
+
 Choose the abstraction first:
 
 | Need | Use |

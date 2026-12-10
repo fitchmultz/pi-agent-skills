@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const skillDir = fileURLToPath(new URL("../skills/ssh-unix-ops/", import.meta.url));
 
-test("SSH helper file workflows and refusals work through a local transport substitute", async (t) => {
+test("SSH helper file workflows and refusals work through a local transport substitute", { skip: process.platform === "win32" }, async (t) => {
   const transportDir = mkdtempSync(join(tmpdir(), "ssh-unix-ops-transport-"));
   const workdir = mkdtempSync(join(tmpdir(), "ssh-unix-ops-self-test-bundle-"));
   try {

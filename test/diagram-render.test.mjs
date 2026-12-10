@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills/diagram-creation/scripts/render_diagram.sh");
-const toolsAvailable = ["d2", "rsvg-convert"].every((command) =>
+const toolsAvailable = process.platform !== "win32" && ["d2", "rsvg-convert"].every((command) =>
   spawnSync("sh", ["-c", `command -v ${command}`]).status === 0,
 );
 

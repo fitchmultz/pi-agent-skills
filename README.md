@@ -8,6 +8,8 @@ pi-agent-skills adds 16 task workflows to [Pi](https://pi.dev), the coding agent
 
 This package requires Pi 1.9.0 or later and Node 24.22.3 (24.x) or 26.13.1 and later. Install it from Git or a local checkout. It has no npm release. The Node floors include the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases).
 
+Apple Silicon macOS and Linux are actively tested. Windows (`win32`) support is best-effort and is not tested in CI; file an issue or PR if you hit a Windows issue. Skills that require Unix tools document those requirements.
+
 Skills can tell Pi to run commands and change files. Read the [skill instructions](#skills) before you install this package.
 
 ```bash
