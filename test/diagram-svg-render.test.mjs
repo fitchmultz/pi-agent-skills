@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const renderer = path.join(root, "skills/diagram-creation/scripts/render_svg.sh");
 const verifier = path.join(root, "skills/diagram-creation/scripts/verify_png.mjs");
-const toolsAvailable = spawnSync("sh", ["-c", "command -v rsvg-convert"]).status === 0;
+const toolsAvailable = process.platform !== "win32" && spawnSync("sh", ["-c", "command -v rsvg-convert"]).status === 0;
 
 test("SVG renderer creates verified review images and rejects truncated PNGs", { skip: !toolsAvailable }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-render-test-"));
