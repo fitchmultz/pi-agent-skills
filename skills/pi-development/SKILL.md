@@ -19,7 +19,7 @@ Develop extensions that run on **both** the latest official Pi release (`earendi
 
 ## Scope and prerequisites
 
-Omit `package.json#os` for cross-platform packages, as Pi itself does. Use it only for packages that wrap genuinely OS-specific native APIs, such as macOS Accessibility. Public Pi extensions should allow best-effort Windows (`win32`) use wherever their dependencies permit it; prefer portable Node path and process APIs. Actively test Apple Silicon macOS and Linux only; do not add Windows CI lanes or run Windows VMs. Document the best-effort support and ask users to file an issue or PR for Windows problems. Private extensions do not need Windows support.
+Omit `package.json#os` for cross-platform packages, as Pi itself does. Use it only for packages that wrap genuinely OS-specific native APIs, such as macOS Accessibility. Public Pi extensions should allow best-effort Windows (`win32`) use wherever their dependencies permit it; prefer portable Node path and process APIs. Actively test Apple Silicon macOS and Linux, and qualify native Android/Termux separately where targeted. Do not add Windows CI lanes or run Windows VMs. Document the best-effort support and ask users to file an issue or PR for Windows problems. Private extensions do not need Windows support.
 
 Choose the abstraction first:
 

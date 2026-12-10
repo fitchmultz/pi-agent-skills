@@ -1,7 +1,7 @@
 ---
 name: dogfood
 description: "Exploratory QA of web apps and terminal UIs through real user flows, including visual jank. Not backend-only checks, code review, or fixes."
-compatibility: "Requires separately installed agent_browser tools and an image-capable read tool. Cloudflare work uses configured cloudflare_api_docs/search/execute. Motion capture needs Python 3.9+ and FFmpeg 5.1+ on Pi's PATH; terminal capture needs ttyd; optional deep analysis uses uv."
+compatibility: "Requires separately installed agent_browser tools and an image-capable read tool. Cloudflare work uses configured cloudflare_api_docs/search/execute. Motion capture needs Python 3.9+ and FFmpeg 5.1+ on Pi's PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.fork and os.killpg). Optional deep analysis uses uv."
 ---
 
 # Dogfood
