@@ -224,7 +224,7 @@ test("invalid scopes and unsafe evidence paths fail without replacing existing d
 });
 
 test("unreadable files are explicit coverage gaps while accessible siblings still receive metrics", {
-  skip: process.getuid() === 0,
+  skip: process.platform === "win32" || process.getuid() === 0,
 }, (t) => {
   const f = fixture(t);
   f.write("unreadable.py", "def inaccessible():\n    pass\n");

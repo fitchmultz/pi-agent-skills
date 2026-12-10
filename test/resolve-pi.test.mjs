@@ -19,7 +19,7 @@ const stamp = {
 function resolvePi(args, env, pathValue) {
   const python = process.env.PYTHON ?? process.env.PATH
     ?.split(path.delimiter)
-    .map((directory) => path.join(directory, "python3"))
+    .map((directory) => path.join(directory, process.platform === "win32" ? "python.exe" : "python3"))
     .find(existsSync);
   assert.ok(python, "python3 is required for resolve_pi.py tests");
   const fullEnv = { ...process.env, ...env, PATH: pathValue };
