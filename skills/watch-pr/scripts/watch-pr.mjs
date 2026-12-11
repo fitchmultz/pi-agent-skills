@@ -304,8 +304,12 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         if (outcome.kind === "ready") {
           const current = await github.diffIdentity(pr);
           if (current.head !== view.facts.head) {
-            if (once || timedOut()) outcome = { kind: "waiting", waiting: ["PR head changed during the read"] };
-            else continue;
+            if (once || timedOut()) {
+              view.confirmedHead = current.head;
+              outcome = { kind: "waiting", waiting: ["PR head changed during the read"] };
+            } else {
+              continue;
+            }
           } else if ((current.baseRef && current.baseRef !== view.facts.baseRef) ||
               (current.baseHead && view.facts.baseHead && current.baseHead !== view.facts.baseHead)) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };

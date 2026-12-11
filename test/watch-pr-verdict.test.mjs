@@ -447,16 +447,42 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(verdict(forkRetargeted)[0],
     "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association)");
 
-  // Under --once, a base move during READY confirmation exits 5 immediately instead of re-polling.
-  const onceBaseMoved = watch([{
+  // Under --once, a base move during READY confirmation exits 5 immediately instead of re-polling
+  // (the second stable green poll ensures a retry regression fails fast with exit 0 instead of hanging).
+  const stableGreenPoll = {
     ...dispatched("success"),
     workflows: multiBranchWorkflows,
-    pullRequest: open({ baseRefName: "main", baseRefOid: "1111111111111111111111111111111111111111" }),
-    confirmBaseHead: "2222222222222222222222222222222222222222",
+    pullRequest: open({ baseRefName: "main", baseRefOid: "2222222222222222222222222222222222222222" }),
     runs: [ciRun("pull_request")],
-  }], { args: ["--once"] });
+  };
+  const onceBaseMoved = watch([
+    {
+      ...dispatched("success"),
+      workflows: multiBranchWorkflows,
+      pullRequest: open({ baseRefName: "main", baseRefOid: "1111111111111111111111111111111111111111" }),
+      confirmBaseHead: "2222222222222222222222222222222222222222",
+      runs: [ciRun("pull_request")],
+    },
+    stableGreenPoll,
+  ], { args: ["--once"] });
   assert.equal(onceBaseMoved.code, 5, onceBaseMoved.out);
   assert.equal(onceBaseMoved.lines[0], "BLOCKED: not ready; waiting for: PR base changed during the read");
+
+  // Under --once, a head push during READY confirmation reports the moved head without relabeling evaluated checks.
+  const onceHeadMoved = watch([
+    {
+      ...dispatched("success"),
+      workflows: multiBranchWorkflows,
+      pullRequest: open(),
+      confirmHead: OLD,
+      runs: [ciRun("pull_request")],
+    },
+    stableGreenPoll,
+  ], { args: ["--once"] });
+  assert.equal(onceHeadMoved.code, 5, onceHeadMoved.out);
+  assert.equal(onceHeadMoved.lines[0], "BLOCKED: not ready; waiting for: PR head changed during the read");
+  assert.equal(onceHeadMoved.lines[2], `commit: evaluated ${HEAD}; head moved to ${OLD}`);
+  assert.match(onceHeadMoved.lines[3], new RegExp(`^checks on ${HEAD.slice(0, 7)}: `));
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
   const registered = watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);

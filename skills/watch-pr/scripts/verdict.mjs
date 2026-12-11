@@ -493,6 +493,7 @@ export function formatBoundedBlock(top, parts, { order = parts, bottom = [] } = 
 export function verdictFields({
   facts,
   startHead,
+  confirmedHead = null,
   checks,
   queueChecks = [],
   expected,
@@ -522,6 +523,7 @@ export function verdictFields({
   return {
     ...identity,
     startHead,
+    ...(confirmedHead && confirmedHead !== facts.head ? { confirmedHead } : {}),
     checks: mergedBuckets,
     expected,
     requiredChecksOnly,
@@ -544,7 +546,7 @@ export function verdictFields({
 
 /** The bounded human verdict. Reviewers, failed checks and threads are listed while they fit. */
 export function render(fields, { pr, configPath }) {
-  const { verdict, pr: url, head, startHead, state, mergedAt, mergeCommit, checks: buckets, expected,
+  const { verdict, pr: url, head, startHead, confirmedHead, state, mergedAt, mergeCommit, checks: buckets, expected,
     requiredChecksOnly, reviewers, threads: threadState, unaddressedComments, merge } = fields;
   const top = [verdict, `pr: ${url}`];
   if (state !== "OPEN") {
@@ -553,8 +555,10 @@ export function render(fields, { pr, configPath }) {
       : `commit: ${head}`);
     return `${top.join("\n")}\n`;
   }
-  top.push(`commit: ${head} (${startHead === head
-    ? "head did not move during this watch" : `head moved during this watch; it started on ${short(startHead)}`})`);
+  top.push(confirmedHead && confirmedHead !== head
+    ? `commit: evaluated ${head}; head moved to ${confirmedHead}`
+    : `commit: ${head} (${startHead === head
+      ? "head did not move during this watch" : `head moved during this watch; it started on ${short(startHead)}`})`);
   const countParts = [
     `${buckets.passed.length} passed`,
     `${buckets.failed.length} failed`,
