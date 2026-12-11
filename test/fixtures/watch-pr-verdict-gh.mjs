@@ -137,5 +137,6 @@ if (argv[1] === "graphql") {
   else if (path.includes("/branches/")) print(state.branch ?? { protection: { enabled: false } });
   else if (/\/issues\/\d+\/comments/.test(path)) print(state.comments ?? []);
   else if (/\/pulls\/\d+\/reviews/.test(path)) print(state.reviews ?? []);
+  else if (/\/pulls\/\d+\/files/.test(path)) print(state.prFiles ?? []);
   else throw new Error(`Unexpected REST path: ${path}`);
 }

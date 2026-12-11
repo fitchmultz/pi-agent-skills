@@ -146,7 +146,7 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.deepEqual(verify.jobs[0].failedSteps, ["Run workspace tests"]);
   assert.deepEqual(actions.jobs[0].failedSteps, ["Run tests"]);
   assert.deepEqual(actions.jobs[0].logTail, ["test\tRun tests\tfailure one", "test\tRun tests\tfailure two"]);
-  assert.deepEqual(actions.rerunCommands, [["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "acme/app"]]);
+  assert.deepEqual(actions.rerunCommands, [["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "github.com/acme/app"]]);
   assert.ok(calls.every(({ cli }) => cli === "gh-work" || cli === "depot"));
   assert.equal(calls.filter(({ key }) => key === depotCommand("workflow", "show", workflowId)).length, 1);
   assert.deepEqual(calls.filter(({ argv }) => argv[1] === "status").map(({ argv }) => argv[2]), [runId]);

@@ -31,7 +31,7 @@ function parseUrl(value) {
     const match = /^\/repos\/([\w.-]+)\/([\w.-]+)\/check-runs\/(\d+)\/?$/.exec(url.pathname);
     if (!match) return null;
     const [, owner, repo, checkId] = match;
-    return { provider: "check", owner, repo, checkId, url: url.href };
+    return { provider: "check", owner, repo, checkId, host: "github.com", url: url.href };
   }
   if (url.origin !== "https://github.com") return null;
   const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(url.pathname);
@@ -141,7 +141,8 @@ async function inspectActions(client, target, report, maxLines) {
   report.runId = target.runId;
   const failed = jobs.filter(githubFailed);
   if (failed.length || (run && githubFailed(run))) {
-    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", repo]);
+    const rerunRepo = target.host ? `${target.host}/${repo}` : repo;
+    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", rerunRepo]);
   }
   report.jobs = await mapConcurrent(failed, CONCURRENCY, async (job) => {
     const failedSteps = (job.steps ?? []).filter(githubFailed);

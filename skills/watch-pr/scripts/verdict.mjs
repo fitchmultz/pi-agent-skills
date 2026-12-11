@@ -128,18 +128,28 @@ function runMatchesPrEvent(run, { prNumber, baseRef }) {
   );
 }
 
-export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }) {
-  const expected = { workflows: [], required, missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
+export function expectedChecks({ files, baseRef, prNumber = null, changedFiles = null, runs, required, checks }) {
+  const expected = {
+    workflows: [], required, missingWorkflows: [], missingRequired: [],
+    undetermined: [], unreadable: [], unassociatedUndetermined: false,
+  };
   for (const file of files) {
     const name = basename(file.path);
     const ran = runs.some((run) => run.path === file.path);
-    const { kind, events } = file.text === null ? { kind: "unreadable", events: [] } : classifyWorkflow(file.text, baseRef);
+    const { kind, events } = file.text === null
+      ? { kind: "unreadable", events: [] }
+      : classifyWorkflow(file.text, baseRef, { changedFiles });
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
     else if (!runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
+      if (runs.some((run) => events.includes(run.event) &&
+          (run.event === "pull_request" || run.event === "pull_request_target") &&
+          (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {
+        expected.unassociatedUndetermined = true;
+      }
     }
   }
   expected.missingRequired = required.filter((name) => !checks.some((check) => check.name === name));
@@ -328,7 +338,10 @@ export function assess({
 
   const absent = [];
   if (!enforceRequiredOnly && expected.undetermined.length) {
-    absent.push(`cannot tell whether ${some(expected.undetermined)} ${expected.undetermined.length === 1 ? "was" : "were"} skipped by filters or ${expected.undetermined.length === 1 ? "has" : "have"} not started`);
+    const suffix = expected.unassociatedUndetermined
+      ? ` (workflow run lacks PR association${expected.required.length ? "; pass --required-checks-only to gate on required checks" : ""})`
+      : "";
+    absent.push(`cannot tell whether ${some(expected.undetermined)} ${expected.undetermined.length === 1 ? "was" : "were"} skipped by filters or ${expected.undetermined.length === 1 ? "has" : "have"} not started${suffix}`);
   }
   if (checks.length === 0 && expected.workflows.length + expected.required.length === 0) {
     absent.push("no checks on this commit, and nothing says whether any are expected");

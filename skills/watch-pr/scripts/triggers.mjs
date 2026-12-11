@@ -3,11 +3,15 @@
 // https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#on
 
+import { posix } from "node:path";
+
 const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
 const GLOB = /[*?+[\]!]/;
+const isSimplePathPattern = (pattern) => typeof pattern === "string" && pattern.length > 0 &&
+  !pattern.startsWith("/") && !/[!+{}\\]/.test(pattern);
 
 class Unreadable extends Error {}
 
@@ -25,7 +29,7 @@ class Unreadable extends Error {}
  * @param {string} baseRef Pull request base branch.
  * @returns {{ kind: "always" | "filtered" | "never" | "unreadable", events: string[] }}
  */
-export function classifyWorkflow(text, baseRef) {
+export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
   let on;
   try {
     on = readOn(text);
@@ -45,6 +49,27 @@ export function classifyWorkflow(text, baseRef) {
       if (!branches.includes(baseRef)) {
         if (!branches.some((branch) => GLOB.test(branch))) continue;
         filtered = true;
+      }
+    }
+    if ("branches-ignore" in filters) {
+      const ignored = strings(filters["branches-ignore"], []);
+      if (!ignored.some((branch) => branch.startsWith("!")) &&
+          ignored.some((branch) => !GLOB.test(branch) && branch === baseRef)) {
+        continue;
+      }
+    }
+    if ("paths" in filters && Array.isArray(changedFiles)) {
+      const patterns = strings(filters.paths, []);
+      if (patterns.length > 0 && patterns.every(isSimplePathPattern) &&
+          !changedFiles.some((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))) {
+        continue;
+      }
+    }
+    if ("paths-ignore" in filters && Array.isArray(changedFiles)) {
+      const patterns = strings(filters["paths-ignore"], []);
+      if (patterns.length > 0 && patterns.every(isSimplePathPattern) &&
+          changedFiles.every((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))) {
+        continue;
       }
     }
     events.push(event);

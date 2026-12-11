@@ -9,7 +9,7 @@ export { QueryError, login, readTogether };
 
 const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
-    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName
+    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName changedFiles
     author{__typename login}
     mergeCommit{oid}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
@@ -128,6 +128,7 @@ export function createGitHub(executableOrClient, options) {
         author: prAuthor,
         head,
         baseRef: last.baseRefName,
+        changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
         allThreads,
@@ -137,6 +138,24 @@ export function createGitHub(executableOrClient, options) {
 
     async head(pr) {
       return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
+    },
+
+    /**
+     * Complete changed file paths (including `previous_filename` on renames) for
+     * a pull request, or `null` if the PR exceeds GitHub's 3,000-file REST cap or
+     * the returned list is incomplete.
+     */
+    async pullRequestFiles(pr, expectedCount) {
+      if (expectedCount == null || expectedCount < 0 || expectedCount > 3000) return null;
+      const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
+      const items = pages.flat();
+      if (items.length !== expectedCount) return null;
+      const paths = new Set();
+      for (const item of items) {
+        if (typeof item?.filename === "string" && item.filename) paths.add(item.filename);
+        if (typeof item?.previous_filename === "string" && item.previous_filename) paths.add(item.previous_filename);
+      }
+      return [...paths];
     },
 
     /**

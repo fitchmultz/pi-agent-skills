@@ -148,6 +148,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   const workflowFiles = new Map();
   const requiredChecks = new Map();
+  const prChangedFiles = new Map();
   const headFirstSeenAt = new Map();
   const cached = (cache, key, read) => {
     if (!cache.has(key)) cache.set(key, read().catch((error) => { cache.delete(key); throw error; }));
@@ -234,6 +235,16 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.checks = checks;
     view.queueChecks = queueCheckResult.checks;
     view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
+    if (view.expected.undetermined.length > 0 && view.expected.unassociatedUndetermined &&
+        facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
+      const changedFiles = await cached(prChangedFiles, facts.head, () =>
+        github.pullRequestFiles(pr, facts.changedFilesCount).catch(() => null));
+      if (changedFiles !== null) {
+        view.expected = expectedChecks({
+          files, baseRef: facts.baseRef, prNumber: pr.number, changedFiles, runs, required, checks,
+        });
+      }
+    }
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
       baseRef: facts.baseRef,

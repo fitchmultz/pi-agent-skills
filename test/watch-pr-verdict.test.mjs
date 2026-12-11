@@ -366,8 +366,7 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(verdict(watched)[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
 
-  // A pull_request run tied to a different PR (or lacking PR association) cannot prove
-  // that path-filtered workflows on this PR were skipped.
+  // A pull_request run tied to a different PR cannot prove path-filtered workflows on this PR were skipped.
   const otherPrRun = watch([{
     ...dispatched("success"),
     runs: [ciRun("pull_request", "success", [{ number: 419, base: { ref: "release" }, head: { sha: HEAD } }])],
@@ -375,10 +374,35 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(otherPrRun.code, 9);
   assert.equal(otherPrRun.lines[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
-  const unassociatedRun = watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
-  assert.equal(unassociatedRun.code, 9);
-  assert.equal(unassociatedRun.lines[0],
-    "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
+
+  // A fork PR run with empty pull_requests: [] is ruled out cleanly when the complete changed-file list
+  // proves path-filtered workflows did not match.
+  const forkDocsOnly = watch([{
+    ...dispatched("success"),
+    pullRequest: open({ changedFiles: 1 }),
+    prFiles: [{ filename: "README.md" }],
+    runs: [ciRun("pull_request", "success", [])],
+  }]);
+  assert.equal(forkDocsOnly.code, 0, forkDocsOnly.out);
+  assert.equal(forkDocsOnly.lines[0], "READY");
+
+  // If the fork PR touched a matching path (or changed-file list is unavailable), stay UNKNOWN and name
+  // the missing PR association (plus --required-checks-only when required checks exist).
+  const forkMatchedPath = watch([{
+    ...dispatched("success"),
+    pullRequest: open({ changedFiles: 1 }),
+    prFiles: [{ filename: "flake.nix" }],
+    runs: [ciRun("pull_request", "success", [])],
+    branch: { protection: { enabled: true, required_status_checks: { contexts: ["build-check"] } } },
+  }]);
+  assert.equal(forkMatchedPath.code, 9, forkMatchedPath.out);
+  assert.equal(forkMatchedPath.lines[0],
+    "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association; pass --required-checks-only to gate on required checks)");
+
+  const unassociatedNoFiles = watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
+  assert.equal(unassociatedNoFiles.code, 9);
+  assert.equal(unassociatedNoFiles.lines[0],
+    "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started (workflow run lacks PR association)");
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
   const registered = watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);
