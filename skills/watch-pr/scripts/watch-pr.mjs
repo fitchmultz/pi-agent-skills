@@ -225,7 +225,9 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         : ejectedMergeQueue?.headCommit ?? null;
     const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head),
-      cached(workflowFiles, facts.head, () => github.workflowFiles(pr, facts.head)),
+      facts.mergeHead && facts.defaultHead
+        ? cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}`, () => github.workflowFiles(pr, facts))
+        : [],
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head
@@ -306,9 +308,10 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             } else {
               continue;
             }
-          } else if ((current.baseRef && current.baseRef !== view.facts.baseRef) ||
-              (current.baseHead && view.facts.baseHead && current.baseHead !== view.facts.baseHead)) {
+          } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
+          } else if (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead) {
+            outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
           }
         }
         seen.add(view.facts.head);

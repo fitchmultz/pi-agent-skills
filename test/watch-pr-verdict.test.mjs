@@ -17,6 +17,8 @@ const fixture = readFileSync(new URL("./fixtures/watch-pr-verdict-gh.mjs.tmpl", 
 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
+const BASE = "000000000000000000000000000000000000base";
+const merge = (oid, base = BASE, head = HEAD) => ({ oid, parents: { nodes: [{ oid: base }, { oid: head }] } });
 const DURABLE = "Pi Durable Review";
 const CURSOR = "Cursor Automation: PR Bug Review - Maintained Repos";
 const CONFIG = {
@@ -49,7 +51,8 @@ const check = (name, conclusion, suite = nextId, status) => ({
 const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418", state: "OPEN", isDraft: false, mergedAt: null,
   mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD,
-  baseRefName: "main", baseRefOid: "000000000000000000000000000000000000base",
+  baseRefName: "main", baseRefOid: BASE,
+  potentialMergeCommit: merge("merge", overrides.baseRefOid, overrides.headRefOid),
   mergeCommit: null, ...overrides,
 });
 const thread = (path, line, body) => ({
@@ -890,6 +893,58 @@ test("the verdict block fits a background_command completion notice", () => {
   assert.ok(result.lines.includes(`  ... ${30 - shown("  packages/")} more threads`));
 });
 
+test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", () => {
+  const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
+  const state = {
+    pullRequest: open({ changedFiles: 1, baseRefName: "release" }),
+    defaultHead: "default",
+    checkRuns: reviewersPassed(),
+    prFiles: [{ filename: "docs/readme.md" }],
+    workflowsByRevision: {
+      [HEAD]: { "ci.yml": docsSkip },
+      merge: { "ci.yml": "on: pull_request", "wrong.yml": "on: pull_request_target" },
+      default: { "target.yml": "on: pull_request_target", "wrong.yml": "on: pull_request" },
+    },
+  };
+  const missing = watch([state]);
+  assert.equal(missing.code, 5, missing.out);
+  assert.match(missing.lines[0], /no run of 2 workflows \(ci.yml, target.yml\)/);
+  const green = {
+    ...state,
+    runs: [ciRun("pull_request"), { ...ciRun("pull_request_target"), path: ".github/workflows/target.yml" }],
+  };
+  const ready = watch([green]);
+  assert.equal(ready.code, 0, ready.out);
+  assert.equal(ready.calls.some(({ argv }) => argv.includes("expression=refs/pull/418/merge")), false);
+  for (const moved of [{ confirmMerge: merge("new-merge") }, { confirmDefaultHead: "new-default" }]) {
+    const changed = watch([{ ...green, ...moved }]);
+    assert.equal(changed.code, 5, changed.out);
+    assert.match(changed.lines[0], /workflow revision changed/);
+  }
+  const delayed = watch([{
+    ...green, confirmMerge: merge("new-merge"),
+  }, {
+    ...green, pullRequest: open({ potentialMergeCommit: merge("new-merge") }),
+    workflowsByRevision: { "new-merge": { "extra.yml": "on: pull_request" } },
+  }], { args: ["--interval", "30", "--timeout", "60"] });
+  assert.equal(delayed.code, 5, delayed.out);
+  assert.match(verdict(delayed)[0], /no run of 1 workflow \(extra.yml\)/);
+});
+
+test("a stale potential merge falls back only to a merge ref with the current parents", () => {
+  const stale = {
+    pullRequest: open({ potentialMergeCommit: merge("stale", BASE, OLD), changedFiles: 1 }),
+    workflowsByRevision: { current: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" } },
+    checkRuns: reviewersPassed(), prFiles: [{ filename: "docs/readme.md" }],
+  };
+  const ready = watch([{ ...stale, mergeRef: merge("current") }]);
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.calls.some(({ argv }) => argv.includes("expression=refs/pull/418/merge")));
+  const unverified = watch([{ ...stale, mergeRef: merge("current", OLD, HEAD) }]);
+  assert.equal(unverified.code, 9, unverified.out);
+  assert.match(unverified.lines[0], /cannot verify the merge/);
+});
+
 test("an anchored paths-ignore list proves a skip only when every changed file is covered", () => {
   const firmware = `on:
   pull_request:
@@ -930,7 +985,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
   }
   const plain = firmware.replace("&not-firmware", "");
-  const classify = (text, changedFiles = files) => classifyWorkflow(text, "main", { changedFiles }).kind;
+  const classify = (text, changedFiles = files) => classifyWorkflow({ pull_request: text }, "main", { changedFiles }).kind;
   assert.equal(classify(firmware), "never");
   assert.equal(classify(firmware, [...files, "src/main.c"]), "always");
   assert.equal(classify(plain, ["src/main.c"]), "always");
@@ -944,7 +999,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
 
 test("a non-ignored file requires a run only when the base branch is known to match", () => {
   const classify = (branch) => classifyWorkflow(
-    `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n`,
+    { pull_request: `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n` },
     "main", { changedFiles: ["src/main.c"] },
   ).kind;
   assert.equal(classify("branches: [main]"), "always");
@@ -975,7 +1030,8 @@ test("Actions limits count files, not names; an old rename path alone cannot req
 });
 
 test("workflow triggers decide whether a push must start a run", () => {
-  const kinds = (base) => Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classifyWorkflow(text, base).kind]));
+  const classify = (text, base) => classifyWorkflow({ pull_request: text, pull_request_target: text }, base).kind;
+  const kinds = (base) => Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classify(text, base)]));
   assert.deepEqual(kinds("main"), { "ci.yml": "always", "nix.yml": "filtered", "env.yml": "filtered", "pr-gate.yml": "never", "npm-audit.yml": "never" });
   // A stacked pull request targets a feature branch, which `branches: [main]` excludes.
   assert.deepEqual(kinds("feature"), { "ci.yml": "never", "nix.yml": "never", "env.yml": "never", "pr-gate.yml": "never", "npm-audit.yml": "never" });
@@ -994,7 +1050,7 @@ test("workflow triggers decide whether a push must start a run", () => {
     ["on:\n\tpull_request:\n", "unreadable"],
     ["on:\n  schedule:\n  - cron: '0 3 * * *'\njobs:\n  build:\n    steps:\n    - run: |\n        cat > Makefile <<'EOF'\n        all:\n        \tmake it\n        EOF\n", "never"],
     ["on: pull_request\njobs:\n  build:\n    steps:\n    - run: |\n        \techo tab\n", "always"],
-  ]) assert.equal(classifyWorkflow(text, "main").kind, kind, text);
+  ]) assert.equal(classify(text, "main"), kind, text);
 
   const unreadable = watch([{ pullRequest: open(), checkRuns: reviewersPassed(), workflows: { "ci.yml": "on:\n  pull_request: &filters\n    branches: [main]\n" } }]);
   assert.equal(unreadable.code, 9);

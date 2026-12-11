@@ -3,7 +3,7 @@
 // https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#on
 
-const PR_EVENTS = ["pull_request", "pull_request_target"];
+export const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const GLOB_META = /[*?+[\]!{}\\]/;
@@ -73,29 +73,30 @@ function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit 
  *
  * `events` lists the pull request events that can start the workflow.
  *
- * @param {string} text Workflow file content.
+ * @param {Record<string, string|null>} sources Workflow text by event, absent when the file doesn't exist there.
  * @param {string} baseRef Pull request base branch.
  * @param {{ changedFiles?: string[], renamedFrom?: Map<string, string>, pathLimit?: number }} diff Complete PR diff.
  * @returns {{ kind: "always" | "filtered" | "undetermined" | "never" | "unreadable", events: string[] }}
  */
-export function classifyWorkflow(text, baseRef, diff = {}) {
-  try {
-    const on = readOn(text);
-    const events = [];
-    let kind = "never";
-    for (const event of PR_EVENTS) {
+export function classifyWorkflow(sources, baseRef, diff = {}) {
+  const events = [];
+  const outcomes = [];
+  for (const event of PR_EVENTS) {
+    if (!(event in sources)) continue;
+    try {
+      if (sources[event] === null) throw new Unreadable("missing workflow text");
+      const on = readOn(sources[event], event);
       if (!on.has(event)) continue;
-      const result = classifyEvent(on.get(event) ?? {}, baseRef, diff);
-      if (result === "never") continue;
-      events.push(event);
-      // One definite trigger wins; otherwise unresolved ignores need proof even if another event is filtered.
-      if (kind === "never" || kind === "filtered" || result === "always") kind = result;
+      const kind = classifyEvent(on.get(event) ?? {}, baseRef, diff);
+      if (kind !== "never") events.push(event);
+      outcomes.push(kind);
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      outcomes.push("unreadable");
     }
-    return { kind, events };
-  } catch (error) {
-    if (error instanceof Unreadable) return { kind: "unreadable", events: [] };
-    throw error;
   }
+  const kind = ["always", "unreadable", "undetermined", "filtered"].find((value) => outcomes.includes(value)) ?? "never";
+  return { kind, events };
 }
 
 function strings(value, fallback) {
@@ -128,7 +129,7 @@ function filtersOf(event, filters) {
 const KEY = /^("[^"]*"|'[^']*'|[^\s:'"&*!|>{[-][^:]*?)\s*:(?:\s+(.*))?$/;
 const isItem = (text) => /^-(\s|$)/.test(text);
 
-function readOn(text) {
+function readOn(text, selectedEvent) {
   const lines = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = stripComment(raw).trimEnd();
@@ -155,7 +156,7 @@ function readOn(text) {
     const entry = section[index].indent === indent ? KEY.exec(section[index].text) : null;
     if (!entry) throw new Unreadable(`unsupported line: ${section[index].text}`);
     const event = scalar(entry[1]);
-    if (PR_EVENTS.includes(event)) {
+    if (event === selectedEvent) {
       let value;
       [value, index] = mappingValue(section, index, (entry[2] ?? "").trim());
       events.set(event, filtersOf(event, value));

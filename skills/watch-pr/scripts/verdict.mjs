@@ -133,12 +133,10 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
     workflows: [], required, missingWorkflows: [], missingRequired: [],
     undetermined: [], unreadable: [], unassociatedUndetermined: false, needsPathProof: false,
   };
-  for (const file of files) {
-    const name = basename(file.path);
-    const ran = runs.some((run) => run.path === file.path);
-    const { kind, events } = file.text === null
-      ? { kind: "unreadable", events: [] }
-      : classifyWorkflow(file.text, baseRef, diff);
+  for (const [path, sources] of files) {
+    const name = basename(path);
+    const ran = runs.some((run) => run.path === path);
+    const { kind, events } = classifyWorkflow(sources, baseRef, diff);
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
@@ -338,6 +336,9 @@ export function assess({
   }
 
   const absent = [];
+  if (!enforceRequiredOnly && (!facts.mergeHead || !facts.defaultHead)) {
+    absent.push("cannot verify the merge or default-branch revision for workflow triggers");
+  }
   if (!enforceRequiredOnly && expected.undetermined.length) {
     const suffix = expected.unassociatedUndetermined
       ? ` (workflow run lacks PR association${expected.required.length ? "; pass --required-checks-only to gate on required checks" : ""})`

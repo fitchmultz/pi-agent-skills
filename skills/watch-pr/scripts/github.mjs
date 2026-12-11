@@ -4,14 +4,18 @@
 import { basename } from "node:path";
 import { QueryError, RULESETS_PLAN_LIMIT, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
 import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
+import { PR_EVENTS } from "./triggers.mjs";
 
 export { QueryError, login, readTogether };
 
 const PR_FILE_LIMIT = 3000;
 
+const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
+const REVISIONS = `state mergeable headRefOid baseRefName baseRefOid potentialMergeCommit{${MERGE_COMMIT}}`;
 const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){
-    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid changedFiles
+  repository(owner:$owner,name:$repo){defaultBranchRef{target{oid}} pullRequest(number:$number){
+    ${REVISIONS}
+    url isDraft mergedAt mergeStateStatus reviewDecision changedFiles
     author{__typename login}
     mergeCommit{oid}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
@@ -51,12 +55,19 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
   }}
 }`;
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid baseRefName baseRefOid}}
+  repository(owner:$owner,name:$repo){defaultBranchRef{target{oid}} pullRequest(number:$number){${REVISIONS}}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$expression:String!){
-  repository(owner:$owner,name:$repo){object(expression:$expression){
-    ... on Tree{entries{name type object{... on Blob{text}}}}
-  }}
+const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
+  repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
+}`;
+const WORKFLOWS = `query($owner:String!,$repo:String!,$merge:String!,$target:String!){
+  repository(owner:$owner,name:$repo){
+    pull_request:object(expression:$merge){...workflows}
+    pull_request_target:object(expression:$target){...workflows}
+  }
+}
+fragment workflows on Tree {
+  entries{name type object{... on Blob{text}}}
 }`;
 
 // Check run and workflow run conclusions:
@@ -82,6 +93,24 @@ export function createGitHub(executableOrClient, options) {
     const node = page?.data?.repository?.pullRequest;
     if (!node) throw new QueryError(`GitHub returned no pull request for ${pr.owner}/${pr.repo}#${pr.number}`);
     return node;
+  }
+
+  async function revisions(page, pr) {
+    const node = pullRequestNode(page, pr);
+    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead } = node;
+    const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
+    const verifiedMerge = (commit) => {
+      const parents = commit?.parents?.nodes;
+      return head && baseHead && parents?.length === 2 && parents[0]?.oid === baseHead && parents[1]?.oid === head
+        ? commit.oid : null;
+    };
+    let mergeHead = verifiedMerge(node.potentialMergeCommit);
+    if (!mergeHead && head && baseHead && node.state === "OPEN" && node.mergeable === "MERGEABLE") {
+      const { owner, repo, number } = pr;
+      const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
+      mergeHead = verifiedMerge(result.data.repository?.object);
+    }
+    return { head, baseRef, baseHead, mergeHead, defaultHead };
   }
 
   async function commitCheckRuns({ owner, repo }, sha) {
@@ -128,9 +157,7 @@ export function createGitHub(executableOrClient, options) {
         mergeState: last.mergeStateStatus,
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
-        head,
-        baseRef: last.baseRefName,
-        baseHead: last.baseRefOid ?? null,
+        ...await revisions(pages.at(-1), pr),
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -140,12 +167,7 @@ export function createGitHub(executableOrClient, options) {
     },
 
     async diffIdentity(pr) {
-      const node = pullRequestNode(await client.graphql(HEAD, pr), pr);
-      return {
-        head: node.headRefOid,
-        baseRef: node.baseRefName ?? null,
-        baseHead: node.baseRefOid ?? null,
-      };
+      return revisions(await client.graphql(HEAD, pr), pr);
     },
 
     async head(pr) {
@@ -277,13 +299,23 @@ export function createGitHub(executableOrClient, options) {
       return { checks, runs };
     },
 
-    /** Workflow files in the tree of one commit: `[{ path, text }]`; text is null when GitHub returns none. */
-    async workflowFiles(pr, sha) {
-      const result = await client.graphql(WORKFLOWS, { owner: pr.owner, repo: pr.repo, expression: `${sha}:.github/workflows` });
-      if (!result?.data?.repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      return (result.data.repository.object?.entries ?? [])
-        .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null }));
+    /** Group each path's merge and default-branch versions by the event that reads it. */
+    async workflowFiles(pr, { mergeHead, defaultHead }) {
+      const result = await client.graphql(WORKFLOWS, {
+        owner: pr.owner, repo: pr.repo, merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+      });
+      const repository = result?.data?.repository;
+      if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
+      const files = new Map();
+      for (const event of PR_EVENTS) {
+        for (const entry of repository[event]?.entries ?? []) {
+          if (entry.type !== "blob" || !/\.ya?ml$/.test(entry.name)) continue;
+          const path = `.github/workflows/${entry.name}`;
+          if (!files.has(path)) files.set(path, {});
+          files.get(path)[event] = entry.object?.text ?? null;
+        }
+      }
+      return files;
     },
 
     /**

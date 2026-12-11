@@ -849,6 +849,13 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   let expectedToken = "tok_e2e_1";
   let samlOnPendingDeployments = false;
   let checkRunsError;
+  const revisions = {
+    defaultBranchRef: { target: { oid: "base" } },
+    pullRequest: {
+      headRefOid: HEAD, baseRefName: "main", baseRefOid: "base",
+      potentialMergeCommit: { oid: "merge", parents: { nodes: [{ oid: "base" }, { oid: HEAD }] } },
+    },
+  };
 
   const server = await startHttpsServer(cert, (req, res) => {
     if (req.headers.authorization === "Bearer tok_personal") {
@@ -866,7 +873,9 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         sendJson(res, 200, {
           data: {
             repository: {
+              ...revisions,
               pullRequest: {
+                ...revisions.pullRequest,
                 url: "https://github.com/fitchmultz/pi/pull/418",
                 state: "OPEN",
                 isDraft: false,
@@ -874,8 +883,6 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
                 mergeable: "MERGEABLE",
                 mergeStateStatus: "CLEAN",
                 reviewDecision: null,
-                headRefOid: HEAD,
-                baseRefName: "main",
                 author: { __typename: "User", login: "fitchmultz" },
                 mergeCommit: null,
                 comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
@@ -887,11 +894,11 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         return;
       }
       if (query.includes("headRefOid")) {
-        sendJson(res, 200, { data: { repository: { pullRequest: { headRefOid: HEAD } } } });
+        sendJson(res, 200, { data: { repository: revisions } });
         return;
       }
       if (query.includes("object(expression")) {
-        sendJson(res, 200, { data: { repository: { object: { entries: [] } } } });
+        sendJson(res, 200, { data: { repository: { pull_request: null, pull_request_target: null } } });
         return;
       }
       if (query.includes("node(id:$id)")) {
