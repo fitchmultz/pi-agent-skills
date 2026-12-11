@@ -25,7 +25,7 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 - Ship TypeScript source that Pi loads without a compile step: erasable syntax only, relative imports with the `.ts` extension, `noEmit`.
 - Use `NodeNext` modules, target `ES2024`, `strict`, and the compiler options in section 4.2 of the engineering standard (`docs/strict-quality-standard.md` in `fitchmultz/.github`).
 - Pin the Pi packages that the package imports, and `typescript`, `oxlint`, `tsrs`, and `oxfmt`, to exact versions in `devDependencies`.
-- A package that builds `dist/` has a `prepare` script that produces it after `npm install --omit=dev`. That is the command Pi runs for a Git install.
+- A package that builds `dist/` has a `prepare` script that produces it during a Git install. Official Pi runs `npm install --omit=dev`; the fork first runs `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` when `package-lock.json` exists and falls back to `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock` when the lockfile is absent or out of sync.
 - The `compilerOptions.paths` entry for `@earendil-works/pi-ai` is in [Tool schemas and arguments](current-version-hazards.md#tool-schemas-and-arguments).
 
 ## Lint, format, and tests
