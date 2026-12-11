@@ -7,6 +7,8 @@ import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
 
 export { QueryError, login, readTogether };
 
+const PR_FILE_LIMIT = 3000;
+
 const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
     url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid changedFiles
@@ -156,20 +158,30 @@ export function createGitHub(executableOrClient, options) {
      * exceeds GitHub's 3,000-file REST cap, the list is incomplete, or either
      * side of the PR diff moved during the paginated read.
      */
-    async pullRequestFiles(pr, { expectedCount, head, baseRef, baseHead }) {
-      if (expectedCount == null || expectedCount < 0 || expectedCount > 3000) return null;
+    async pullRequestFiles(pr, { changedFilesCount, head, baseRef, baseHead, url }) {
+      if (!Number.isInteger(changedFilesCount) || changedFilesCount < 0 || changedFilesCount > PR_FILE_LIMIT) return null;
       if (!head || !baseRef || !baseHead) return null;
       const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
       const items = pages.flat();
-      if (items.length !== expectedCount) return null;
+      if (items.length !== changedFilesCount) return null;
+      const changedFiles = new Set();
+      const renamedFrom = new Map();
+      for (const item of items) {
+        const name = item?.filename;
+        if (typeof name !== "string" || !name || changedFiles.has(name)) return null;
+        changedFiles.add(name);
+        if (item.status === "renamed" || item.previous_filename !== undefined) {
+          if (typeof item.previous_filename !== "string" || !item.previous_filename) return null;
+          renamedFrom.set(name, item.previous_filename);
+        }
+      }
       const after = await this.diffIdentity(pr);
       if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead) return null;
-      const paths = new Set();
-      for (const item of items) {
-        if (typeof item?.filename === "string" && item.filename) paths.add(item.filename);
-        if (typeof item?.previous_filename === "string" && item.previous_filename) paths.add(item.previous_filename);
-      }
-      return [...paths];
+      // GitHub.com evaluates up to 3,000 files; older Enterprise Server releases evaluate 300.
+      // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
+      // https://docs.github.com/en/enterprise-server@3.18/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
+      const pathLimit = url?.startsWith("https://github.com/") ? PR_FILE_LIMIT : undefined;
+      return { changedFiles: [...changedFiles], renamedFrom, pathLimit };
     },
 
     /**

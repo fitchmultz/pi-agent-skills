@@ -912,26 +912,66 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     const covered = watch([{ ...state, runs: [run] }]);
     assert.equal(covered.code, 0, covered.out);
   }
-  // A label run on this very PR does not prove the firmware workflow was skipped.
-  for (const prFiles of [[{ filename: "src/main.c" }], []]) {
-    const result = watch([{ ...state, pullRequest: open({ changedFiles: 1 }), prFiles }]);
+  // A label run on this PR cannot substitute for a firmware run. A source change
+  // must keep waiting beyond the first poll, until the firmware run registers.
+  const source = { ...state, pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }] };
+  const pending = watch([source]);
+  assert.equal(pending.code, 5, pending.out);
+  assert.match(pending.lines[0], /no run of 1 workflow \(firmware.yml\)/);
+  const launched = { ...source, runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }] };
+  const watched = watch([source, source, launched], { args: ["--timeout", "180"] });
+  assert.equal(watched.code, 0, watched.out);
+  assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/pulls/418/files")).length, 1);
+
+  for (const prFiles of [[], [{}], [{ filename: "README.md", status: "renamed" }],
+    [{ filename: "README.md", previous_filename: "src/main.c" }]]) {
+    const result = watch([{ ...source, prFiles }]);
     assert.equal(result.code, 9, result.out);
     assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
   }
-  const launched = watch([{
-    ...state, pullRequest: open(), runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }],
-  }]);
-  assert.equal(launched.code, 0, launched.out);
   const plain = firmware.replace("&not-firmware", "");
-  assert.equal(classifyWorkflow(plain, "main").needsPathProof, true);
   const classify = (text, changedFiles = files) => classifyWorkflow(text, "main", { changedFiles }).kind;
   assert.equal(classify(firmware), "never");
-  assert.equal(classify(firmware, [...files, "src/main.c"]), "filtered");
-  assert.equal(classify(firmware.replace("**.md", "**.m?")), "filtered");
+  assert.equal(classify(firmware, [...files, "src/main.c"]), "always");
+  assert.equal(classify(plain, ["src/main.c"]), "always");
+  assert.equal(classify(plain, null), "undetermined");
+  assert.equal(classify(firmware.replace("**.md", "**.m?")), "undetermined");
   assert.equal(classify(firmware.replace("**.md", "**.m?"), ["package.json"]), "never");
-  assert.equal(classify(firmware.replace("**.md", "!package.json"), ["package.json"]), "filtered");
+  assert.equal(classify(firmware.replace("**.md", "!package.json"), ["package.json"]), "undetermined");
   assert.equal(classify(firmware.replace("&not-firmware", "*not-firmware")), "unreadable");
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
+});
+
+test("a non-ignored file requires a run only when the base branch is known to match", () => {
+  const classify = (branch) => classifyWorkflow(
+    `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n`,
+    "main", { changedFiles: ["src/main.c"] },
+  ).kind;
+  assert.equal(classify("branches: [main]"), "always");
+  assert.equal(classify("branches-ignore: [release]"), "always");
+  assert.equal(classify("branches: [release]"), "never");
+  assert.equal(classify("branches-ignore: [main]"), "never");
+  assert.equal(classify("branches: [main, '!ma*']"), "undetermined");
+  assert.equal(classify("branches-ignore: ['ma*']"), "undetermined");
+});
+
+test("Actions limits count files, not names; an old rename path alone cannot require a run", () => {
+  const check = (count, change, host = "github.com") => {
+    const result = watch([{
+      pullRequest: open({ changedFiles: count, url: `https://${host}/fitchmultz/pi/pull/418` }),
+      workflows: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
+      checkRuns: reviewersPassed(),
+      prFiles: [...Array.from({ length: count - 1 }, (_, i) => ({ filename: `docs/${i}` })), change],
+    }]);
+    return result.code;
+  };
+  const source = { filename: "src/new.c", previous_filename: "src/old.c" };
+  const docs = { filename: "docs/new", previous_filename: "docs/old" };
+  assert.equal(check(3000, source), 5);
+  assert.equal(check(3001, source), 9);
+  assert.equal(check(300, source, "github.example.com"), 5);
+  assert.equal(check(301, source, "github.example.com"), 9);
+  assert.equal(check(301, docs, "github.example.com"), 0);
 });
 
 test("workflow triggers decide whether a push must start a run", () => {
@@ -944,7 +984,7 @@ test("workflow triggers decide whether a push must start a run", () => {
     ["'on': [push, pull_request_target] # every change\n", "always"],
     ["on:\n- push\n- pull_request\njobs: {}\n", "always"],
     ["on:\n  pull_request:\n    types: [opened, reopened, synchronize, edited]\n", "always"],
-    ["on:\n  pull_request:\n    branches:\n    - main\n    paths-ignore:\n    - 'docs/**'\n", "filtered"],
+    ["on:\n  pull_request:\n    branches:\n    - main\n    paths-ignore:\n    - 'docs/**'\n", "undetermined"],
     ["on:\n  pull_request:\n    branches: ['release/**']\n", "filtered"],
     ["on: {pull_request: {types: [labeled]}, push: {branches: [main]}}\n", "never"],
     ["on:\n  workflow_dispatch:\n    inputs:\n      pr:\n        description: |\n          Number: of the pull_request\n", "never"],

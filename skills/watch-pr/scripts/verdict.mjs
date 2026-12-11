@@ -128,7 +128,7 @@ function runMatchesPrEvent(run, { prNumber, baseRef }) {
   );
 }
 
-export function expectedChecks({ files, baseRef, prNumber = null, changedFiles = null, runs, required, checks }) {
+export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }, diff) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],
     undetermined: [], unreadable: [], unassociatedUndetermined: false, needsPathProof: false,
@@ -136,16 +136,16 @@ export function expectedChecks({ files, baseRef, prNumber = null, changedFiles =
   for (const file of files) {
     const name = basename(file.path);
     const ran = runs.some((run) => run.path === file.path);
-    const { kind, events, needsPathProof } = file.text === null
+    const { kind, events } = file.text === null
       ? { kind: "unreadable", events: [] }
-      : classifyWorkflow(file.text, baseRef, { changedFiles });
+      : classifyWorkflow(file.text, baseRef, diff);
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
-    else if (needsPathProof || !runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
+    else if (kind === "undetermined" || !runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
-      if (needsPathProof) expected.needsPathProof = true;
+      if (kind === "undetermined") expected.needsPathProof = true;
       if (runs.some((run) => events.includes(run.event) &&
           (run.event === "pull_request" || run.event === "pull_request_target") &&
           (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {

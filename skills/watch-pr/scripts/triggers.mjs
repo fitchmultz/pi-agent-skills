@@ -6,9 +6,7 @@
 const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
-const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
-const GLOB = /[*?+[\]!]/;
-const PATH_GLOB_META = /[*?+[\]!{}\\]/;
+const GLOB_META = /[*?+[\]!{}\\]/;
 
 /**
  * Evaluates only path patterns whose GitHub Actions semantics are unambiguous:
@@ -17,22 +15,59 @@ const PATH_GLOB_META = /[*?+[\]!{}\\]/;
  */
 function matchSafePathPattern(file, pattern) {
   if (typeof pattern !== "string" || !pattern || pattern.startsWith("/")) return null;
-  if (!PATH_GLOB_META.test(pattern)) return file === pattern;
+  if (!GLOB_META.test(pattern)) return file === pattern;
   if (/^\*\*\.[\w-]+$/.test(pattern)) return file.endsWith(pattern.slice(2));
   if (pattern.endsWith("/**")) {
     const prefix = pattern.slice(0, -3);
-    if (prefix && !PATH_GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
+    if (prefix && !GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
   }
   return null;
 }
 
 class Unreadable extends Error {}
 
+// Only exact branch names settle the question. A negative pattern can undo an earlier match.
+function branchMatches(filters, baseRef) {
+  if (!("branches" in filters || "branches-ignore" in filters)) return true;
+  const include = "branches" in filters;
+  const patterns = strings(include ? filters.branches : filters["branches-ignore"], []);
+  if (!patterns.length || patterns.some((pattern) => pattern.startsWith("!"))) return null;
+  if (patterns.includes(baseRef) && !GLOB_META.test(baseRef)) return include;
+  return patterns.some((pattern) => GLOB_META.test(pattern)) ? null : !include;
+}
+
+function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit = 300 }) {
+  if (!strings(filters.types, DEFAULT_TYPES).includes("synchronize")) return "never";
+  const branch = branchMatches(filters, baseRef);
+  if (branch === false) return "never";
+  const paths = renamedFrom?.size ? [...changedFiles, ...renamedFrom.values()] : changedFiles;
+  if ("paths-ignore" in filters) {
+    const patterns = strings(filters["paths-ignore"], []);
+    if (!paths?.length || !patterns.length || patterns.some((pattern) => pattern.startsWith("!"))) return "undetermined";
+    // Positive globs cannot undo a known match. For the opposite proof, every pattern must miss.
+    if (paths.every((path) => patterns.some((pattern) => matchSafePathPattern(path, pattern) === true))) return "never";
+    const outside = (path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false);
+    // Above the limit we cannot assume REST and Actions order files alike. A rename
+    // counts once and must agree on both names before we insist on a run.
+    if (branch && changedFiles.length <= pathLimit && changedFiles.some((path) =>
+      outside(path) && (!renamedFrom?.has(path) || outside(renamedFrom.get(path))))) return "always";
+    return "undetermined";
+  }
+  if ("paths" in filters) {
+    const patterns = strings(filters.paths, []);
+    if (patterns.length && paths?.every((path) =>
+      patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))) return "never";
+    return "filtered";
+  }
+  return branch && !("branches-ignore" in filters) ? "always" : "filtered";
+}
+
 /**
  * Classifies one workflow file for a pull request into `baseRef`.
  *
  * - `always`: a push to the pull request starts it, so the head commit must have a run.
  * - `filtered`: a branch or path filter decides, so a missing run proves nothing.
+ * - `undetermined`: a paths-ignore rule needs evidence from this PR's diff.
  * - `never`: a push to this pull request does not start it.
  * - `unreadable`: the `on:` section uses YAML this reader does not support.
  *
@@ -40,54 +75,27 @@ class Unreadable extends Error {}
  *
  * @param {string} text Workflow file content.
  * @param {string} baseRef Pull request base branch.
- * @returns {{ kind: "always" | "filtered" | "never" | "unreadable", events: string[], needsPathProof?: boolean }}
+ * @param {{ changedFiles?: string[], renamedFrom?: Map<string, string>, pathLimit?: number }} diff Complete PR diff.
+ * @returns {{ kind: "always" | "filtered" | "undetermined" | "never" | "unreadable", events: string[] }}
  */
-export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
-  let on;
+export function classifyWorkflow(text, baseRef, diff = {}) {
   try {
-    on = readOn(text);
+    const on = readOn(text);
+    const events = [];
+    let kind = "never";
+    for (const event of PR_EVENTS) {
+      if (!on.has(event)) continue;
+      const result = classifyEvent(on.get(event) ?? {}, baseRef, diff);
+      if (result === "never") continue;
+      events.push(event);
+      // One definite trigger wins; otherwise unresolved ignores need proof even if another event is filtered.
+      if (kind === "never" || kind === "filtered" || result === "always") kind = result;
+    }
+    return { kind, events };
   } catch (error) {
     if (error instanceof Unreadable) return { kind: "unreadable", events: [] };
     throw error;
   }
-  const events = [];
-  let always = false;
-  let needsPathProof = false;
-  for (const event of PR_EVENTS) {
-    if (!on.has(event)) continue;
-    const filters = on.get(event) ?? {};
-    if (!strings(filters.types, DEFAULT_TYPES).includes("synchronize")) continue;
-    let filtered = FILTER_KEYS.some((key) => key in filters);
-    if ("branches" in filters) {
-      const branches = strings(filters.branches, []);
-      if (!branches.includes(baseRef)) {
-        if (!branches.some((branch) => GLOB.test(branch))) continue;
-        filtered = true;
-      }
-    }
-    if ("branches-ignore" in filters) {
-      const ignored = strings(filters["branches-ignore"], []);
-      if (!ignored.some((branch) => branch.startsWith("!")) &&
-          ignored.some((branch) => !GLOB.test(branch) && branch === baseRef)) {
-        continue;
-      }
-    }
-    if ("paths" in filters && Array.isArray(changedFiles)) {
-      const patterns = strings(filters.paths, []);
-      if (patterns.length && changedFiles.every((file) =>
-        patterns.every((pattern) => matchSafePathPattern(file, pattern) === false))) continue;
-    }
-    if ("paths-ignore" in filters && Array.isArray(changedFiles)) {
-      const patterns = strings(filters["paths-ignore"], []);
-      // An unsupported positive glob cannot undo a proven ignore for every file.
-      if (changedFiles.length && !patterns.some((pattern) => pattern.startsWith("!")) &&
-          changedFiles.every((file) => patterns.some((pattern) => matchSafePathPattern(file, pattern) === true))) continue;
-    }
-    events.push(event);
-    if ("paths-ignore" in filters) needsPathProof = true;
-    if (!filtered) always = true;
-  }
-  return { kind: always ? "always" : events.length ? "filtered" : "never", events, needsPathProof };
 }
 
 function strings(value, fallback) {

@@ -239,22 +239,12 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     ]);
     view.checks = checks;
     view.queueChecks = queueCheckResult.checks;
-    view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
-    if ((view.expected.needsPathProof || view.expected.unassociatedUndetermined) &&
-        facts.baseHead && facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
-      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}`;
-      const changedFiles = await cached(prChangedFiles, diffKey, () =>
-        github.pullRequestFiles(pr, {
-          expectedCount: facts.changedFilesCount,
-          head: facts.head,
-          baseRef: facts.baseRef,
-          baseHead: facts.baseHead,
-        }).catch(() => null));
-      if (changedFiles !== null) {
-        view.expected = expectedChecks({
-          files, baseRef: facts.baseRef, prNumber: pr.number, changedFiles, runs, required, checks,
-        });
-      }
+    const inputs = { files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks };
+    view.expected = expectedChecks(inputs);
+    if (view.expected.needsPathProof || view.expected.unassociatedUndetermined) {
+      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}\0${facts.changedFilesCount}`;
+      const diff = await cached(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts)).catch(() => null);
+      if (diff) view.expected = expectedChecks(inputs, diff);
     }
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
