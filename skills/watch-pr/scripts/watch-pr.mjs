@@ -129,10 +129,16 @@ async function main(argv, env) {
     process.stdout.write(results[0].text);
   } else {
     for (const { fields } of results) {
-      process.stdout.write(`${fields.pr}  ${fields.verdict}${fields.head ? ` (${fields.head.slice(0, 7)})` : ""}\n`);
+      const head = fields.head && !fields.expectedHead ? ` (${fields.head.slice(0, 7)})` : "";
+      process.stdout.write(`${fields.pr}  ${fields.verdict}${head}\n`);
     }
   }
   return Math.max(...results.map(({ fields }) => fields.exitCode));
+}
+
+function displayShas(...shas) {
+  const short = shas.map((sha) => sha.slice(0, 7));
+  return new Set(short).size === shas.length ? short : shas;
 }
 
 async function watch(pr, options, { settingsPath, settings, env }) {
@@ -161,7 +167,6 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   // With --sha, GitHub can still report the head before the push for a few
   // seconds; nothing is judged until the requested commit is the head.
   let headReached = sha === undefined;
-  const shortSha = sha === undefined ? "" : sha.slice(0, 7);
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
   const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
@@ -283,18 +288,19 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       try {
         view = await observe();
         if (supersededShaMove) {
-          const { from, to } = supersededShaMove;
+          const [from, to, requested] = displayShas(supersededShaMove.from, supersededShaMove.to, sha);
           supersededShaMove = null;
-          logProgress(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
+          logProgress(`head moved from ${from} to ${to} while waiting for ${requested}; following ${to}`);
         }
         if (view.waitingForHead) {
+          const [requested, current] = displayShas(sha, view.facts.head);
+          const reason = `the head to reach ${requested}: now ${current}`;
           if (once || timedOut()) {
-            const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
+            const outcome = stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`);
             const fields = { ...verdictFields(view, outcome), expectedHead: sha };
             return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
           }
-          const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
-          logProgress(line);
+          logProgress(`waiting for ${reason}`);
           backoff.reset();
           await sleep();
           continue;

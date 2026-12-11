@@ -919,6 +919,19 @@ test("workflow triggers decide whether a push must start a run", () => {
 
 // A watcher started right after a push can read GitHub before the pull request
 // reports the new head, and would judge the previous commit's checks.
+test("--sha distinguishes matching short IDs while a push is still propagating", () => {
+  const previous = `${HEAD.slice(0, -1)}0`;
+  const stale = { pullRequest: open({ headRefOid: previous }) };
+  const landed = { pullRequest: open(), checkRuns: reviewersPassed() };
+  const reason = `the head to reach ${HEAD}: now ${previous}`;
+  const waited = watch([stale, landed], { args: ["--sha", HEAD] });
+  assert.equal(waited.code, 0);
+  assert.equal(waited.lines[0].replace(/^\S+ /, ""), `waiting for ${reason}`);
+  const glance = watch([stale], { args: ["--sha", HEAD, "--once"] });
+  assert.equal(glance.code, 5);
+  assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: ${reason}`);
+});
+
 test("--sha waits for the pushed commit before evaluating anything", () => {
   const stale = {
     pullRequest: open({ headRefOid: OLD }),
@@ -941,12 +954,12 @@ test("--sha waits for the pushed commit before evaluating anything", () => {
   // A head that does not reach the commit is waited for under the watch's own timeout.
   const stuck = watch([stale], { args: ["--sha", HEAD, "--interval", "0.05", "--timeout", "0.3"] });
   assert.equal(stuck.code, 5);
-  assert.equal(verdict(stuck)[0], `BLOCKED: timed out after 0.3 s; waiting for: the head to reach ${HEAD.slice(0, 7)}`);
+  assert.equal(verdict(stuck)[0], `BLOCKED: timed out after 0.3 s; waiting for: the head to reach ${HEAD.slice(0, 7)}: now ${OLD.slice(0, 7)}`);
 
   // --once takes one look: the head simply has not reached the commit yet.
   const glance = watch([stale], { args: ["--sha", HEAD, "--once"] });
   assert.equal(glance.code, 5);
-  assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${HEAD.slice(0, 7)}`);
+  assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${HEAD.slice(0, 7)}: now ${OLD.slice(0, 7)}`);
 
   // A successful wait between failed reads resets the retry budget, so the failures are not "in a row".
   const fail502 = { fail: { stderr: "gh: HTTP 502: Bad Gateway" } };
@@ -1920,7 +1933,7 @@ test("--sha follows a newly observed commit when head moves from pre-push A to a
   // --once remains deterministic and honest whenever current head !== --sha.
   const onceOnAmended = watch([amendedReady], { args: ["--sha", REQUESTED_SHA, "--once"] });
   assert.equal(onceOnAmended.code, 5);
-  assert.equal(onceOnAmended.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${REQUESTED_SHA.slice(0, 7)}`);
+  assert.equal(onceOnAmended.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${REQUESTED_SHA.slice(0, 7)}: now ${AMENDED_HEAD.slice(0, 7)}`);
 });
 
 test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", () => {
