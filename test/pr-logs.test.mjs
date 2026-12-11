@@ -133,6 +133,9 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.equal(status, 0, `${stderr}\n${stdout}`);
   const payload = JSON.parse(stdout);
   assert.equal(payload.head, sha);
+  const reads = calls.filter(({ key }) => key === "graphql");
+  assert.equal(reads.length, 1);
+  assert.match(reads[0].argv.find((arg) => arg.startsWith("query=")), /pullRequest\(number:\$number\)\{headRefOid\}/);
   assert.equal(payload.pr, `${browser}/pull/221`);
   const [depot, verify, actions] = payload.results;
   assert.equal(payload.results.length, 3);

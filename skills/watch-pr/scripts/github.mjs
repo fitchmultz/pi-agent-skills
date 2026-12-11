@@ -7,9 +7,16 @@ import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
 
 export { QueryError, login, readTogether };
 
-const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){
-    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid changedFiles
+const PR_FILE_LIMIT = 3000;
+
+const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
+const DIFF = `headRefOid baseRefName baseRefOid`;
+const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
+const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
+const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
+  repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
+    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
+    url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
@@ -49,18 +56,33 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
   }}
 }`;
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid baseRefName baseRefOid}}
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$expression:String!){
-  repository(owner:$owner,name:$repo){object(expression:$expression){
-    ... on Tree{entries{name type object{... on Blob{text}}}}
+const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
+    ${DIFF} ${workflowRefs ? `state mergeable ${POTENTIAL_MERGE}` : ""}
   }}
+}`;
+const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
+  repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
+}`;
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!,$headIncludesBase:Boolean!){
+  repository(owner:$owner,name:$repo){
+    head:object(expression:$head) @skip(if:$headIncludesBase){...workflows}
+    pull_request:object(expression:$merge){...workflows}
+    pull_request_target:object(expression:$target){...workflows}
+    base:object(expression:$base) @include(if:$checkBase){...workflows}
+  }
+}
+fragment workflows on Tree {
+  entries{name type object{... on Blob{text}}}
 }`;
 
 // Check run and workflow run conclusions:
 // https://docs.github.com/en/rest/checks/runs#get-a-check-run
 const PASSED = new Set(["success"]);
 const SKIPPED = new Set(["neutral", "skipped"]);
+const DISABLED = new Set(["disabled_manually", "disabled_inactivity", "disabled_fork"]);
 /** State of a check run or workflow run from its `status` and `conclusion`. */
 function stateOf({ status, conclusion }) {
   if (status !== "completed") return "pending";
@@ -82,6 +104,28 @@ export function createGitHub(executableOrClient, options) {
     return node;
   }
 
+  function verifiedMerge(commit, head, baseHead) {
+    const parents = commit?.parents?.nodes;
+    return head && baseHead && parents?.length === 2 && parents[0]?.oid === baseHead && parents[1]?.oid === head
+      ? commit.oid : null;
+  }
+
+  function revisions(page, pr, workflowRefs) {
+    const node = pullRequestNode(page, pr);
+    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead, state, mergeable } = node;
+    const identity = { head, baseRef, baseHead, state, mergeable };
+    if (!workflowRefs) return identity;
+    const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
+    const mergeHead = verifiedMerge(node.potentialMergeCommit, head, baseHead);
+    return { ...identity, mergeHead, defaultHead };
+  }
+
+  async function workflowMerge({ owner, repo, number }, { mergeHead, head, baseHead, state, mergeable }) {
+    if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return mergeHead;
+    const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
+    return verifiedMerge(result.data.repository?.object, head, baseHead);
+  }
+
   async function commitCheckRuns({ owner, repo }, sha) {
     const pages = await client.rest(`repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`);
     return pages.flatMap((page) => page.check_runs);
@@ -89,9 +133,10 @@ export function createGitHub(executableOrClient, options) {
 
   return {
     commitCheckRuns,
+    workflowMerge,
     /** State of the pull request and its review threads, in one snapshot per page. */
-    async pullRequest(pr) {
-      const pages = await client.graphql(PULL_REQUEST, pr, { paginate: true });
+    async pullRequest(pr, { workflowRefs = false } = {}) {
+      const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
       const nodes = pages.map((page) => pullRequestNode(page, pr));
       const last = nodes.at(-1);
       const head = last.headRefOid;
@@ -117,18 +162,14 @@ export function createGitHub(executableOrClient, options) {
         : null;
       return {
         url: last.url,
-        state: last.state,
         isDraft: last.isDraft,
         mergedAt: last.mergedAt,
         mergeCommit: last.mergeCommit?.oid ?? null,
         mergeQueue,
-        mergeable: last.mergeable,
         mergeState: last.mergeStateStatus,
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
-        head,
-        baseRef: last.baseRefName,
-        baseHead: last.baseRefOid ?? null,
+        ...revisions(pages.at(-1), pr, workflowRefs),
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -137,17 +178,26 @@ export function createGitHub(executableOrClient, options) {
       };
     },
 
-    async diffIdentity(pr) {
-      const node = pullRequestNode(await client.graphql(HEAD, pr), pr);
-      return {
-        head: node.headRefOid,
-        baseRef: node.baseRefName ?? null,
-        baseHead: node.baseRefOid ?? null,
-      };
+    async diffIdentity(pr, { workflowRefs = false } = {}) {
+      const current = revisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
+      if (workflowRefs) current.mergeHead = await workflowMerge(pr, current);
+      return current;
     },
 
     async head(pr) {
-      return (await this.diffIdentity(pr)).head;
+      return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
+    },
+
+    // The immutable comparison's first page includes the full behind_by count.
+    // https://docs.github.com/en/rest/commits/commits#compare-two-commits
+    async headIncludesBase({ owner, repo }, { baseHead, head }) {
+      try {
+        const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
+        return result?.base_commit?.sha === baseHead && result.behind_by === 0;
+      } catch (error) {
+        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return false;
+        throw error;
+      }
     },
 
     /**
@@ -156,20 +206,30 @@ export function createGitHub(executableOrClient, options) {
      * exceeds GitHub's 3,000-file REST cap, the list is incomplete, or either
      * side of the PR diff moved during the paginated read.
      */
-    async pullRequestFiles(pr, { expectedCount, head, baseRef, baseHead }) {
-      if (expectedCount == null || expectedCount < 0 || expectedCount > 3000) return null;
+    async pullRequestFiles(pr, { changedFilesCount, head, baseRef, baseHead, url }) {
+      if (!Number.isInteger(changedFilesCount) || changedFilesCount < 0 || changedFilesCount > PR_FILE_LIMIT) return null;
       if (!head || !baseRef || !baseHead) return null;
       const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
       const items = pages.flat();
-      if (items.length !== expectedCount) return null;
+      if (items.length !== changedFilesCount) return null;
+      const changedFiles = new Set();
+      const renamedFrom = new Map();
+      for (const item of items) {
+        const name = item?.filename;
+        if (typeof name !== "string" || !name || changedFiles.has(name)) return null;
+        changedFiles.add(name);
+        if (item.status === "renamed" || item.previous_filename !== undefined) {
+          if (typeof item.previous_filename !== "string" || !item.previous_filename) return null;
+          renamedFrom.set(name, item.previous_filename);
+        }
+      }
       const after = await this.diffIdentity(pr);
       if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead) return null;
-      const paths = new Set();
-      for (const item of items) {
-        if (typeof item?.filename === "string" && item.filename) paths.add(item.filename);
-        if (typeof item?.previous_filename === "string" && item.previous_filename) paths.add(item.previous_filename);
-      }
-      return [...paths];
+      // GitHub.com evaluates up to 3,000 files; older Enterprise Server releases evaluate 300.
+      // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
+      // https://docs.github.com/en/enterprise-server@3.18/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
+      const pathLimit = url?.startsWith("https://github.com/") ? PR_FILE_LIMIT : undefined;
+      return { changedFiles: [...changedFiles], renamedFrom, pathLimit };
     },
 
     /**
@@ -265,13 +325,36 @@ export function createGitHub(executableOrClient, options) {
       return { checks, runs };
     },
 
-    /** Workflow files in the tree of one commit: `[{ path, text }]`; text is null when GitHub returns none. */
-    async workflowFiles(pr, sha) {
-      const result = await client.graphql(WORKFLOWS, { owner: pr.owner, repo: pr.repo, expression: `${sha}:.github/workflows` });
-      if (!result?.data?.repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      return (result.data.repository.object?.entries ?? [])
+    // https://docs.github.com/en/rest/actions/workflows#list-repository-workflows
+    async disabledWorkflowPaths({ owner, repo }) {
+      const pages = await client.rest(`repos/${owner}/${repo}/actions/workflows?per_page=100`);
+      return new Set(pages.flatMap((page) => page.workflows)
+        .filter((workflow) => DISABLED.has(workflow.state)).map((workflow) => workflow.path));
+    },
+
+    /** Target workflows run from the default branch on GitHub.com, but older
+     * Enterprise Server releases use the PR base. Inspect both candidates there.
+     * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
+     */
+    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, headIncludesBase, url }) {
+      const result = await client.graphql(WORKFLOWS, {
+        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, headIncludesBase,
+        merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+        base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
+      });
+      const repository = result?.data?.repository;
+      if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
+      const files = (tree, event, canInfer = false) => (tree?.entries ?? [])
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null }));
+        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));
+      return [
+        ...files(repository.pull_request, "pull_request", headIncludesBase),
+        // If the base moved, a deleted workflow may only be visible on the head.
+        // Neither tree can establish which triggers applied at dispatch.
+        ...files(repository.head, "pull_request"),
+        ...files(repository.pull_request_target, "pull_request_target"),
+        ...files(repository.base, "pull_request_target"),
+      ];
     },
 
     /**

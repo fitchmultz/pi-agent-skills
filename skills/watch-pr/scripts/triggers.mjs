@@ -3,103 +3,87 @@
 // https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#on
 
-const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
-const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
-const GLOB = /[*?+[\]!]/;
-const PATH_GLOB_META = /[*?+[\]!{}\\]/;
+const GLOB_META = /[*?+[\]!{}\\]/;
 
 /**
  * Evaluates only path patterns whose GitHub Actions semantics are unambiguous:
- * exact literal paths (`flake.nix`) and literal directory prefixes (`nix/**`).
+ * exact paths (`flake.nix`), directory prefixes (`nix/**`) and extensions (`**.md`).
  * Returns `null` for any other pattern so callers leave the workflow undetermined.
  */
 function matchSafePathPattern(file, pattern) {
   if (typeof pattern !== "string" || !pattern || pattern.startsWith("/")) return null;
-  if (!PATH_GLOB_META.test(pattern)) return file === pattern;
+  if (!GLOB_META.test(pattern)) return file === pattern;
+  if (/^\*\*\.[\w-]+$/.test(pattern)) return file.endsWith(pattern.slice(2));
   if (pattern.endsWith("/**")) {
     const prefix = pattern.slice(0, -3);
-    if (prefix && !PATH_GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
+    if (prefix && !GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
   }
   return null;
 }
 
-function safePatternMatch(files, patterns) {
-  let anyMatched = false;
-  let allMatched = files.length > 0;
-  for (const file of files) {
-    let fileMatched = false;
-    for (const pattern of patterns) {
-      const matched = matchSafePathPattern(file, pattern);
-      if (matched === null) return null;
-      if (matched) fileMatched = true;
-    }
-    if (fileMatched) anyMatched = true;
-    else allMatched = false;
-  }
-  return { anyMatched, allMatched };
+class Unreadable extends Error {}
+
+// Only exact branch names settle the question. A negative pattern can undo an earlier match.
+function branchMatches(filters, baseRef) {
+  if (!("branches" in filters || "branches-ignore" in filters)) return true;
+  const include = "branches" in filters;
+  const patterns = strings(include ? filters.branches : filters["branches-ignore"], []);
+  if (!patterns.length || patterns.some((pattern) => pattern.startsWith("!"))) return null;
+  if (patterns.includes(baseRef) && !GLOB_META.test(baseRef)) return include;
+  return patterns.some((pattern) => GLOB_META.test(pattern)) ? null : !include;
 }
 
-class Unreadable extends Error {}
+function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit = 300 }) {
+  if (!strings(filters.types, DEFAULT_TYPES).includes("synchronize")) return "never";
+  const branch = branchMatches(filters, baseRef);
+  if (branch === false) return "never";
+  const paths = renamedFrom?.size ? [...changedFiles, ...renamedFrom.values()] : changedFiles;
+  if ("paths-ignore" in filters) {
+    const patterns = strings(filters["paths-ignore"], []);
+    if (!paths?.length || !patterns.length || patterns.some((pattern) => pattern.startsWith("!"))) return "undetermined";
+    // Positive globs cannot undo a known match. For the opposite proof, every pattern must miss.
+    if (paths.every((path) => patterns.some((pattern) => matchSafePathPattern(path, pattern) === true))) return "never";
+    const outside = (path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false);
+    // Above the limit we cannot assume REST and Actions order files alike. A rename
+    // counts once and must agree on both names before we insist on a run.
+    if (branch && changedFiles.length <= pathLimit && changedFiles.some((path) =>
+      outside(path) && (!renamedFrom?.has(path) || outside(renamedFrom.get(path))))) return "always";
+    return "undetermined";
+  }
+  if ("paths" in filters) {
+    const patterns = strings(filters.paths, []);
+    if (patterns.length && paths?.every((path) =>
+      patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))) return "never";
+    return "filtered";
+  }
+  return branch && !("branches-ignore" in filters) ? "always" : "filtered";
+}
 
 /**
  * Classifies one workflow file for a pull request into `baseRef`.
  *
  * - `always`: a push to the pull request starts it, so the head commit must have a run.
  * - `filtered`: a branch or path filter decides, so a missing run proves nothing.
+ * - `undetermined`: a paths-ignore rule needs evidence from this PR's diff.
  * - `never`: a push to this pull request does not start it.
  * - `unreadable`: the `on:` section uses YAML this reader does not support.
  *
- * `events` lists the pull request events that can start the workflow.
- *
- * @param {string} text Workflow file content.
+ * @param {{ text: string|null, event: string }} file The revision and event to examine.
  * @param {string} baseRef Pull request base branch.
- * @returns {{ kind: "always" | "filtered" | "never" | "unreadable", events: string[] }}
+ * @param {{ changedFiles?: string[], renamedFrom?: Map<string, string>, pathLimit?: number }} diff Complete PR diff.
+ * @returns {"always" | "filtered" | "undetermined" | "never" | "unreadable"}
  */
-export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
-  let on;
+export function classifyWorkflow({ text, event }, baseRef, diff = {}) {
+  if (text === null) return "unreadable";
   try {
-    on = readOn(text);
+    const on = readOn(text, event);
+    return on.has(event) ? classifyEvent(on.get(event) ?? {}, baseRef, diff) : "never";
   } catch (error) {
-    if (error instanceof Unreadable) return { kind: "unreadable", events: [] };
+    if (error instanceof Unreadable) return "unreadable";
     throw error;
   }
-  const events = [];
-  let always = false;
-  for (const event of PR_EVENTS) {
-    if (!on.has(event)) continue;
-    const filters = on.get(event) ?? {};
-    if (!strings(filters.types, DEFAULT_TYPES).includes("synchronize")) continue;
-    let filtered = FILTER_KEYS.some((key) => key in filters);
-    if ("branches" in filters) {
-      const branches = strings(filters.branches, []);
-      if (!branches.includes(baseRef)) {
-        if (!branches.some((branch) => GLOB.test(branch))) continue;
-        filtered = true;
-      }
-    }
-    if ("branches-ignore" in filters) {
-      const ignored = strings(filters["branches-ignore"], []);
-      if (!ignored.some((branch) => branch.startsWith("!")) &&
-          ignored.some((branch) => !GLOB.test(branch) && branch === baseRef)) {
-        continue;
-      }
-    }
-    if ("paths" in filters && Array.isArray(changedFiles)) {
-      const patterns = strings(filters.paths, []);
-      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
-      if (result && !result.anyMatched) continue;
-    }
-    if ("paths-ignore" in filters && Array.isArray(changedFiles)) {
-      const patterns = strings(filters["paths-ignore"], []);
-      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
-      if (result && result.allMatched) continue;
-    }
-    events.push(event);
-    if (!filtered) always = true;
-  }
-  return { kind: always ? "always" : events.length ? "filtered" : "never", events };
 }
 
 function strings(value, fallback) {
@@ -124,14 +108,15 @@ function filtersOf(event, filters) {
 }
 
 // The reader below covers the YAML that pull request triggers use: block and
-// flow mappings and sequences, and plain or quoted scalars. Anchors, aliases,
+// flow mappings and sequences, and plain or quoted scalars. Except for a
+// declaration on a paths-ignore block list, anchors, aliases,
 // tags, block scalars and tab indentation raise Unreadable so the caller never guesses.
 // Other events' settings are skipped, not parsed: they can hold any YAML.
 
 const KEY = /^("[^"]*"|'[^']*'|[^\s:'"&*!|>{[-][^:]*?)\s*:(?:\s+(.*))?$/;
 const isItem = (text) => /^-(\s|$)/.test(text);
 
-function readOn(text) {
+function readOn(text, selectedEvent) {
   const lines = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = stripComment(raw).trimEnd();
@@ -158,7 +143,7 @@ function readOn(text) {
     const entry = section[index].indent === indent ? KEY.exec(section[index].text) : null;
     if (!entry) throw new Unreadable(`unsupported line: ${section[index].text}`);
     const event = scalar(entry[1]);
-    if (PR_EVENTS.includes(event)) {
+    if (event === selectedEvent) {
       let value;
       [value, index] = mappingValue(section, index, (entry[2] ?? "").trim());
       events.set(event, filtersOf(event, value));
@@ -220,8 +205,15 @@ function block(lines, at) {
     } else {
       const entry = KEY.exec(text);
       if (!entry) throw new Unreadable(`unsupported line: ${text}`);
-      [value, index] = mappingValue(lines, index, (entry[2] ?? "").trim());
-      result[scalar(entry[1])] = value;
+      const key = scalar(entry[1]);
+      const rest = (entry[2] ?? "").trim();
+      // A list's anchor names it for reuse elsewhere; reading it here needs no alias resolution.
+      const anchored = key === "paths-ignore" && /^&[\w-]+$/.test(rest);
+      [value, index] = mappingValue(lines, index, anchored ? "" : rest);
+      if (anchored && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) {
+        throw new Unreadable("expected an anchored paths-ignore list");
+      }
+      result[key] = value;
     }
   }
   if (index < lines.length && lines[index].indent > indent) throw new Unreadable("unexpected indentation");

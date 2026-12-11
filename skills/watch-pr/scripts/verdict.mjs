@@ -6,10 +6,8 @@ import { login } from "./gh-client.mjs";
 import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
 import {
   GREPTILE_STATUS_MARKER,
-  actionableThreads,
   formatVerdictComment,
   formatVerdictThread,
-  unaddressedIssueComments,
 } from "./threads.mjs";
 import { classifyWorkflow } from "./triggers.mjs";
 
@@ -115,38 +113,47 @@ export function partitionChecks(checks, {
  * - `workflows`: workflows that every push to this pull request starts.
  * - `required`: status checks that GitHub requires before a merge.
  * - `missingWorkflows`, `missingRequired`: those with no run or result on the commit.
- * - `undetermined`: workflows with branch or path filters and no run. They count
- *   as skipped only when another run of the same event exists on the commit,
- *   because GitHub creates the runs of one event together.
+ * - `undetermined`: filtered workflows without a run or evidence of a skip.
+ *   For paths-ignore, require path coverage: another pull_request run
+ *   can be for a different activity (e.g. labeled rather than synchronize).
+ * - `unverified`: missing runs whose trigger at dispatch cannot be established.
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
 function runMatchesPrEvent(run, { prNumber, baseRef }) {
-  if (run.event !== "pull_request" && run.event !== "pull_request_target") return true;
   if (prNumber == null) return false;
   return Array.isArray(run.pullRequests) && run.pullRequests.some(
     (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
   );
 }
 
-export function expectedChecks({ files, baseRef, prNumber = null, changedFiles = null, runs, required, checks }) {
+export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }, diff) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],
-    undetermined: [], unreadable: [], unassociatedUndetermined: false,
+    undetermined: [], unreadable: [], unverified: [], unassociatedUndetermined: false, needsPathProof: false,
   };
   for (const file of files) {
     const name = basename(file.path);
-    const ran = runs.some((run) => run.path === file.path);
-    const { kind, events } = file.text === null
-      ? { kind: "unreadable", events: [] }
-      : classifyWorkflow(file.text, baseRef, { changedFiles });
+    // A manual run on the head still covers PR CI. Target runs are a separate
+    // event; fork runs may omit the PR association but must not contradict it.
+    const ran = runs.some((run) => run.path === file.path && (file.event === "pull_request_target"
+      ? run.event === file.event && (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef }))
+      : run.event !== "pull_request_target"));
+    if (!file.canInfer) {
+      // Without the dispatch rules, neither infer a launch nor prove a path skip.
+      if (!ran && !expected.unverified.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
+        expected.unverified.push(name);
+      }
+      continue;
+    }
+    const kind = classifyWorkflow(file, baseRef, diff);
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
-    else if (!runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
+    else if (kind === "undetermined" || !runs.some((run) => run.event === file.event && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
-      if (runs.some((run) => events.includes(run.event) &&
-          (run.event === "pull_request" || run.event === "pull_request_target") &&
+      if (kind === "undetermined") expected.needsPathProof = true;
+      if (runs.some((run) => run.event === file.event &&
           (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {
         expected.unassociatedUndetermined = true;
       }
@@ -229,44 +236,23 @@ export function reviewerStates(rules, { head, baseRef = null, checks, texts, ela
 
 const blocked = (exitCode, reason) => ({ kind: "blocked", exitCode, reason });
 
-/**
- * Decides what one observation means.
- *
- * Blockers the author must act on end the watch at once, in the order merge
- * conflicts, review threads, failed checks, requested changes, reviewer
- * rejection. Otherwise the watch continues while anything can still change.
- * READY needs every rule evaluated: what cannot be evaluated is `unknown`.
- *
- * `mergeWithoutApproval` is the user's statement that they may merge although
- * GitHub still requires an approving review. Without it that state blocks.
- *
- * `firstLook` is true the first time the watcher sees this commit. Missing
- * evidence then means "too early", not "unknown": GitHub creates workflow runs
- * a few seconds after a push.
- *
- * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number,
- *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean }}
- */
-export function assess({
+/** Only outcomes that end the watch even if another workflow is about to start. */
+export function immediateOutcome({
   facts,
-  checks,
-  queueChecks = [],
+  buckets,
+  failedQueueChecks,
   ejectedMergeQueue = null,
   expected,
   reviewers,
-  mergeWithoutApproval,
-  reviewerChecks = [],
-  reviewerRules = [],
-  optionalChecks = [],
-  textReviewerRules = [],
+  threads: threadState,
+  unaddressedComments,
   requiredChecksOnly = false,
-}, { firstLook }) {
+}) {
   if (facts.state === "MERGED") return { kind: "merged", exitCode: EXIT.ready };
   if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
   if (facts.mergeable === "CONFLICTING" || facts.mergeState === "DIRTY") {
     return blocked(EXIT.conflicts, `merge conflicts with ${facts.baseRef}`);
   }
-  const failedQueueChecks = queueChecks.filter((check) => check.state === "failed" && check.detail !== "cancelled");
   if (facts.mergeQueue?.state === "UNMERGEABLE") {
     const qSha = facts.mergeQueue.headCommit ? ` ${short(facts.mergeQueue.headCommit)}` : "";
     return blocked(
@@ -276,14 +262,6 @@ export function assess({
         : `merge queue commit${qSha} is UNMERGEABLE`,
     );
   }
-  const threadState = actionableThreads(
-    facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
-    { prAuthor: facts.author ?? null },
-  );
-  const unaddressedComments = unaddressedIssueComments(facts.issueComments ?? [], {
-    prAuthor: facts.author ?? null,
-    textReviewerRules,
-  });
   if (threadState.all.length || unaddressedComments.length) {
     const reasons = [];
     if (threadState.unresolved.length) {
@@ -304,15 +282,6 @@ export function assess({
       : `${reasons.slice(0, -1).join(", ")} and ${reasons.at(-1)}`;
     return blocked(EXIT.threads, reason);
   }
-
-  const enforceRequiredOnly = requiredChecksOnly && expected.required.length > 0;
-  const buckets = partitionChecks(checks, {
-    required: expected.required,
-    reviewerChecks,
-    optionalChecks,
-    baseRef: facts.baseRef,
-    requiredChecksOnly,
-  });
 
   if (buckets.failed.length) return blocked(EXIT.failingChecks, `${plural(buckets.failed.length, "check")} failed`);
   if (ejectedMergeQueue) {
@@ -335,9 +304,24 @@ export function assess({
       reason: `--required-checks-only requested, but GitHub declares no required status checks for ${facts.baseRef}`,
     };
   }
+  return null;
+}
 
+/**
+ * Wait for observed and expected checks before applying the remaining merge gates.
+ * On the first poll, GitHub may still be registering runs for this commit.
+ */
+export function assessReadiness({
+  facts, checks, buckets, expected, reviewers, mergeWithoutApproval, reviewerRules, requiredChecksOnly,
+}, { firstLook }) {
   const absent = [];
-  if (!enforceRequiredOnly && expected.undetermined.length) {
+  if (!requiredChecksOnly && (!facts.mergeHead || !facts.defaultHead)) {
+    absent.push("cannot verify the merge or default-branch revision for workflow triggers");
+  }
+  if (!requiredChecksOnly && expected.unverified.length) {
+    absent.push(`cannot verify the workflow triggers at dispatch for ${some(expected.unverified)} (no run on this PR)`);
+  }
+  if (!requiredChecksOnly && expected.undetermined.length) {
     const suffix = expected.unassociatedUndetermined
       ? ` (workflow run lacks PR association${expected.required.length ? "; pass --required-checks-only to gate on required checks" : ""})`
       : "";
@@ -363,8 +347,7 @@ export function assess({
   if (pending) waiting.push(`${plural(pending, "check")} pending`);
   const activeMissingRequired = expected.missingRequired.filter((name) =>
     !allTimedOut(matchingReviewers({ name, workflow: null })));
-  const missing = missingText({ ...expected, missingRequired: activeMissingRequired },
-    { requiredChecksOnly: enforceRequiredOnly });
+  const missing = missingText({ ...expected, missingRequired: activeMissingRequired }, { requiredChecksOnly });
   if (missing) waiting.push(missing);
   const mergeabilityUnknown = facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN";
   if (mergeabilityUnknown) waiting.push("GitHub is still computing mergeability");
@@ -378,7 +361,7 @@ export function assess({
   }
   if (waiting.length) {
     const onlyTimedWaits = !facts.isDraft && !uncappedCheck &&
-      (enforceRequiredOnly || expected.missingWorkflows.length === 0) &&
+      (requiredChecksOnly || expected.missingWorkflows.length === 0) &&
       activeMissingRequired.every((name) =>
         matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
       !mergeabilityUnknown && !facts.mergeQueue &&
@@ -393,7 +376,7 @@ export function assess({
     return blocked(EXIT.mergeGate, "GitHub requires an approving review");
   }
   const unknown = [
-    ...(!enforceRequiredOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
+    ...(!requiredChecksOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
     ...absent,
     ...reviewers.filter((reviewer) => reviewer.state === "unknown").map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
   ];
@@ -425,7 +408,7 @@ function expectedLine(expected, { requiredChecksOnly = false } = {}) {
   if (enforceRequiredOnly) {
     return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
   }
-  const unknown = [...expected.undetermined, ...expected.unreadable];
+  const unknown = [...expected.undetermined, ...expected.unreadable, ...expected.unverified];
   if (unknown.length) return `expected checks: unknown for ${some(unknown)} (no run on this commit)`;
   const known = [];
   if (expected.workflows.length) known.push(`${plural(expected.workflows.length, "workflow")} that every push starts`);
@@ -494,48 +477,29 @@ export function verdictFields({
   facts,
   startHead,
   confirmedHead = null,
-  checks,
-  queueChecks = [],
+  buckets,
+  failedQueueChecks,
   expected,
   reviewers,
   mergeWithoutApproval,
-  reviewerChecks = [],
-  optionalChecks = [],
-  textReviewerRules = [],
+  threads,
+  unaddressedComments,
   requiredChecksOnly = false,
 }, outcome) {
   const identity = { ...outcome, verdict: headline(outcome), pr: facts.url, head: facts.head, state: facts.state };
   if (facts.state === "MERGED") return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
   if (facts.state !== "OPEN" || !startHead) return identity;
-  const branchBuckets = partitionChecks(checks, {
-    required: expected.required,
-    reviewerChecks,
-    optionalChecks,
-    baseRef: facts.baseRef,
-    requiredChecksOnly,
-  });
-  const failedQueueChecks = queueChecks
-    .filter((check) => check.state === "failed" && check.detail !== "cancelled")
-    .map((check) => ({ ...check, name: `[merge queue] ${check.name}` }));
-  const mergedBuckets = failedQueueChecks.length
-    ? { ...branchBuckets, failed: [...branchBuckets.failed, ...failedQueueChecks] }
-    : branchBuckets;
+  const queueFailures = failedQueueChecks.map((check) => ({ ...check, name: `[merge queue] ${check.name}` }));
   return {
     ...identity,
     startHead,
     ...(confirmedHead && confirmedHead !== facts.head ? { confirmedHead } : {}),
-    checks: mergedBuckets,
+    checks: queueFailures.length ? { ...buckets, failed: [...buckets.failed, ...queueFailures] } : buckets,
     expected,
     requiredChecksOnly,
     reviewers,
-    threads: actionableThreads(
-      facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
-      { prAuthor: facts.author ?? null },
-    ),
-    unaddressedComments: unaddressedIssueComments(facts.issueComments ?? [], {
-      prAuthor: facts.author ?? null,
-      textReviewerRules,
-    }),
+    threads,
+    unaddressedComments,
     merge: {
       mergeable: facts.mergeable, mergeState: facts.mergeState, reviewDecision: facts.reviewDecision,
       isDraft: facts.isDraft, baseRef: facts.baseRef, mergeWithoutApproval,

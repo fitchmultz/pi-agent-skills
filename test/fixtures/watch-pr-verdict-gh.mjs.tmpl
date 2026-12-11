@@ -49,19 +49,28 @@ if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint)
   if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
   failure(state.fail);
 }
-const pullRequest = (node) => ({ data: { repository: { pullRequest: node } } });
+const pullRequest = (node, defaultHead = state.defaultHead ?? state.pullRequest.baseRefOid) => ({
+  data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
+});
 
 if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
 if (argv[1] === "graphql") {
   if (query.includes("reviewThreads")) {
-    print(pullRequest({
+    const response = pullRequest({
       ...state.pullRequest,
       comments: {
         pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
         nodes: state.issueComments ?? [],
       },
       reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
-    }));
+    });
+    // Missing refs/pull/N/head turns a GraphQL comparison into partial data plus an error.
+    if (state.missingHeadRef && query.includes("compare(")) {
+      response.data.repository.pullRequest.baseRef = { compare: null };
+      response.errors = [{ type: "NOT_FOUND", path: ["repository", "pullRequest", "baseRef", "compare"],
+        message: "GitHub could not find the requested resource" }];
+    }
+    print(response);
   } else if (query.includes("comments(first:100")) {
     print(pullRequest({
       comments: {
@@ -69,16 +78,29 @@ if (argv[1] === "graphql") {
         nodes: state.allIssueComments ?? state.issueComments ?? [],
       },
     }));
-  } else if (query.includes("object(expression")) {
+  } else if (query.includes("pull_request:object(expression")) {
     // GitHub lists tree entries in name order.
-    print({ data: { repository: { object: { entries: Object.entries(state.workflows ?? {}).sort().map(([name, text]) => (
-      { name, type: "blob", object: { text } })) } } } });
+    const tree = (key) => {
+      const sha = field(key).split(":")[0];
+      const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
+      return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
+    };
+    print({ data: { repository: {
+      ...(field("headIncludesBase") === "false" ? { head: tree("head") } : {}),
+      pull_request: tree("merge"), pull_request_target: tree("target"),
+      ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
+    } } });
+  } else if (query.includes("object(expression")) {
+    print({ data: { repository: { object: state.mergeRef ?? null } } });
   } else if (query.includes("headRefOid")) {
     print(pullRequest({
+      state: state.pullRequest.state,
+      mergeable: state.pullRequest.mergeable,
+      potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
       headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
       baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
       baseRefOid: state.confirmBaseHead ?? state.pullRequest.baseRefOid,
-    }));
+    }, state.confirmDefaultHead));
   } else if (query.includes("node(id:$id)")) {
     const id = field("id");
     const priorLookups = readFileSync(process.env.WATCH_PR_FIXTURE_LOG, "utf8").trim().split("\n")
@@ -128,12 +150,19 @@ if (argv[1] === "graphql") {
   } else throw new Error("Unexpected GraphQL query");
 } else {
   const path = argv[1];
-  if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
   const sha = state.pullRequest.headRefOid;
   const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
-  if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
+  const base = state.pullRequest.baseRefOid;
+  if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
+    if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
+    print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+  } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
+  else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
   else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
   else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
+  else if (path.endsWith("/actions/workflows?per_page=100")) {
+    for (const workflows of state.workflowPages ?? [[]]) print({ workflows });
+  }
   else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`)) print({ check_runs: state.queueCheckRuns ?? [] });
   else if (queueSha && path.includes(`/commits/${queueSha}/status`)) print({ statuses: state.queueStatuses ?? [] });
   else if (queueSha && path.includes(`/actions/runs?head_sha=${queueSha}`)) print({ workflow_runs: state.queueRuns ?? [] });

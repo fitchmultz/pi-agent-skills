@@ -25,10 +25,13 @@ import {
   resolveGitHubCli,
   settingsFor,
 } from "./repo-config.mjs";
+import { actionableThreads, unaddressedIssueComments } from "./threads.mjs";
 import {
   EXIT,
-  assess,
+  assessReadiness,
   expectedChecks,
+  immediateOutcome,
+  partitionChecks,
   render,
   reviewerStates,
   stillWaiting,
@@ -129,14 +132,21 @@ async function main(argv, env) {
     process.stdout.write(results[0].text);
   } else {
     for (const { fields } of results) {
-      process.stdout.write(`${fields.pr}  ${fields.verdict}${fields.head ? ` (${fields.head.slice(0, 7)})` : ""}\n`);
+      const head = fields.head && !fields.expectedHead ? ` (${fields.head.slice(0, 7)})` : "";
+      process.stdout.write(`${fields.pr}  ${fields.verdict}${head}\n`);
     }
   }
   return Math.max(...results.map(({ fields }) => fields.exitCode));
 }
 
+function displayShas(...shas) {
+  const short = shas.map((sha) => sha.slice(0, 7));
+  return new Set(short).size === shas.length ? short : shas;
+}
+
 async function watch(pr, options, { settingsPath, settings, env }) {
   const { interval, sha, requiredChecksOnly, once } = options;
+  const workflowRefs = !requiredChecksOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
   const client = createGhClient(executable, { env, host: pr.host });
@@ -145,8 +155,8 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const optionalChecks = settings.optionalChecks ?? [];
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
   const needsTexts = textReviewerRules.length > 0;
-  const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   const workflowFiles = new Map();
+  const comparisons = new Map();
   const requiredChecks = new Map();
   const prChangedFiles = new Map();
   const headFirstSeenAt = new Map();
@@ -161,30 +171,21 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   // With --sha, GitHub can still report the head before the push for a few
   // seconds; nothing is judged until the requested commit is the head.
   let headReached = sha === undefined;
-  const shortSha = sha === undefined ? "" : sha.slice(0, 7);
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
   const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
   const timedOut = () => remaining() === 0;
 
   async function observe() {
-    const facts = await github.pullRequest(pr);
+    const facts = await github.pullRequest(pr, { workflowRefs });
     const view = {
       pr,
       startHead,
       configPath: settingsPath,
       mergeWithoutApproval: settings.mergeWithoutApproval,
-      reviewerChecks,
       reviewerRules: settings.reviewers,
-      optionalChecks,
-      textReviewerRules,
       requiredChecksOnly,
       facts,
-      checks: [],
-      queueChecks: [],
-      ejectedMergeQueue: null,
-      expected: empty,
-      reviewers: [],
     };
     if (facts.state !== "OPEN") return view;
     if (!headReached) {
@@ -218,9 +219,8 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       facts.mergeQueue?.state === "UNMERGEABLE"
         ? facts.mergeQueue.headCommit
         : ejectedMergeQueue?.headCommit ?? null;
-    const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
+    const [{ checks, runs }, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head),
-      cached(workflowFiles, facts.head, () => github.workflowFiles(pr, facts.head)),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head
@@ -233,24 +233,14 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         : Promise.resolve({ checks: [] }),
     ]);
     view.checks = checks;
-    view.queueChecks = queueCheckResult.checks;
-    view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
-    if (view.expected.undetermined.length > 0 && view.expected.unassociatedUndetermined &&
-        facts.baseHead && facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
-      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}`;
-      const changedFiles = await cached(prChangedFiles, diffKey, () =>
-        github.pullRequestFiles(pr, {
-          expectedCount: facts.changedFilesCount,
-          head: facts.head,
-          baseRef: facts.baseRef,
-          baseHead: facts.baseHead,
-        }).catch(() => null));
-      if (changedFiles !== null) {
-        view.expected = expectedChecks({
-          files, baseRef: facts.baseRef, prNumber: pr.number, changedFiles, runs, required, checks,
-        });
-      }
-    }
+    view.runs = runs;
+    view.buckets = partitionChecks(checks, {
+      required, reviewerChecks, optionalChecks, baseRef: facts.baseRef, requiredChecksOnly,
+    });
+    view.failedQueueChecks = queueCheckResult.checks.filter((check) => check.state === "failed" && check.detail !== "cancelled");
+    view.threads = actionableThreads(facts.allThreads, { prAuthor: facts.author });
+    view.unaddressedComments = unaddressedIssueComments(facts.issueComments, { prAuthor: facts.author, textReviewerRules });
+    view.expected = expectedChecks({ files: [], required, checks });
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
       baseRef: facts.baseRef,
@@ -260,6 +250,32 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       isDraft: facts.isDraft,
     });
     return view;
+  }
+
+  async function discoverWorkflows(view) {
+    const { facts, checks, runs } = view;
+    facts.mergeHead = await github.workflowMerge(pr, facts);
+    if (!facts.mergeHead || !facts.defaultHead) return;
+    const headIncludesBase = facts.mergeState !== "BEHIND" && await cached(
+      comparisons, `${facts.baseHead}...${facts.head}`, () => github.headIncludesBase(pr, facts),
+    );
+    const files = await cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${headIncludesBase}`,
+      () => github.workflowFiles(pr, { ...facts, headIncludesBase }));
+    const inputs = { files, baseRef: facts.baseRef, prNumber: pr.number, runs, required: view.expected.required, checks };
+    view.expected = expectedChecks(inputs);
+    if (view.expected.needsPathProof || view.expected.unassociatedUndetermined) {
+      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}\0${facts.changedFilesCount}`;
+      const diff = await cached(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts)).catch(() => null);
+      if (diff) view.expected = expectedChecks(inputs, diff);
+    }
+    // Disabling a workflow stops new dispatches, not existing runs or required checks.
+    const missing = view.expected.missingWorkflows;
+    if (missing.length) {
+      const disabled = await github.disabledWorkflowPaths(pr);
+      const excluded = new Set(missing.filter((name) => disabled.has(`.github/workflows/${name}`)));
+      view.expected.missingWorkflows = missing.filter((name) => !excluded.has(name));
+      view.expected.workflows = view.expected.workflows.filter((name) => !excluded.has(name));
+    }
   }
 
   const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
@@ -283,26 +299,31 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       try {
         view = await observe();
         if (supersededShaMove) {
-          const { from, to } = supersededShaMove;
+          const [from, to, requested] = displayShas(supersededShaMove.from, supersededShaMove.to, sha);
           supersededShaMove = null;
-          logProgress(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
+          logProgress(`head moved from ${from} to ${to} while waiting for ${requested}; following ${to}`);
         }
         if (view.waitingForHead) {
+          const [requested, current] = displayShas(sha, view.facts.head);
+          const reason = `the head to reach ${requested}: now ${current}`;
           if (once || timedOut()) {
-            const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
+            const outcome = stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`);
             const fields = { ...verdictFields(view, outcome), expectedHead: sha };
             return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
           }
-          const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
-          logProgress(line);
+          logProgress(`waiting for ${reason}`);
           backoff.reset();
           await sleep();
           continue;
         }
-        outcome = assess(view, { firstLook: !once && !seen.has(view.facts.head) });
+        outcome = immediateOutcome(view);
+        if (!outcome) {
+          if (workflowRefs) await discoverWorkflows(view);
+          outcome = assessReadiness(view, { firstLook: !once && !seen.has(view.facts.head) });
+        }
         // A push or base retarget during the reads would make READY describe a stale PR diff.
         if (outcome.kind === "ready") {
-          const current = await github.diffIdentity(pr);
+          const current = await github.diffIdentity(pr, { workflowRefs });
           if (current.head !== view.facts.head) {
             if (once || timedOut()) {
               view.confirmedHead = current.head;
@@ -310,9 +331,10 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             } else {
               continue;
             }
-          } else if ((current.baseRef && current.baseRef !== view.facts.baseRef) ||
-              (current.baseHead && view.facts.baseHead && current.baseHead !== view.facts.baseHead)) {
+          } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
+          } else if (workflowRefs && (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead)) {
+            outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
           }
         }
         seen.add(view.facts.head);

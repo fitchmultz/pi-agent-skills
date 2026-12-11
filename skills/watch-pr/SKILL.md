@@ -15,10 +15,10 @@ All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and route through `watc
 
 ## Watch a PR (`watch-pr.mjs`)
 
-Run one background watcher per PR via `background_command`, then do other work or end the turn (never poll the job; on hosts without `background_command`, run via `bash` with `--timeout` below the tool deadline):
+Run one `background_command` watcher per PR from the pushed worktree. Use the actual Git revision, not a manually expanded short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running. Do other work or end the turn; never poll the job. On hosts without `background_command`, use `bash` with `--timeout` below the tool deadline.
 
 ```json
-{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha HEAD_SHA --interval 60"}
+{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha $(git rev-parse HEAD) --interval 60"}
 ```
 
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
