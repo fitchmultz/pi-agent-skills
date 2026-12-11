@@ -908,10 +908,13 @@ test("PR workflows use the verified merge tree, target workflows use the default
   };
   const missing = watch([state]);
   assert.equal(missing.code, 5, missing.out);
-  assert.match(missing.lines[0], /no run of 2 workflows \(ci.yml, target.yml\)/);
+  assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
   const green = {
     ...state,
-    runs: [ciRun("pull_request"), { ...ciRun("pull_request_target"), path: ".github/workflows/target.yml" }],
+    runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }]), {
+      ...ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]),
+      path: ".github/workflows/target.yml",
+    }],
   };
   const ready = watch([green]);
   assert.equal(ready.code, 0, ready.out);
@@ -929,6 +932,50 @@ test("PR workflows use the verified merge tree, target workflows use the default
   }], { args: ["--interval", "30", "--timeout", "60"] });
   assert.equal(delayed.code, 5, delayed.out);
   assert.match(verdict(delayed)[0], /no run of 1 workflow \(extra.yml\)/);
+});
+
+test("a target workflow added after dispatch cannot create a missing run on the same PR head", () => {
+  const state = {
+    pullRequest: open({ baseRefName: "release" }),
+    defaultHead: "before",
+    workflowsByRevision: {
+      merge: { "ci.yml": "on: pull_request" },
+      after: { "target.yml": "on: pull_request_target" },
+    },
+    runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }])], checkRuns: reviewersPassed(),
+  };
+  const changed = watch([
+    { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
+    { ...state, defaultHead: "after" },
+  ], { args: ["--timeout", "120"] });
+  assert.equal(changed.code, 9, changed.out);
+  assert.match(verdict(changed)[0], /no pull_request_target run for target.yml/);
+  assert.equal(changed.sleeps.length, 1);
+
+  const forkRun = { ...ciRun("pull_request_target", "success", []), path: ".github/workflows/target.yml" };
+  const fork = watch([{ ...state, defaultHead: "after", runs: [...state.runs, forkRun] }]);
+  assert.equal(fork.code, 0, fork.out);
+});
+
+test("an Enterprise target workflow can come from the PR base instead of the default branch", () => {
+  const state = {
+    pullRequest: open({ baseRefName: "release", changedFiles: 1, url: "https://git.example.org/fitchmultz/pi/pull/418" }),
+    defaultHead: "default",
+    workflowsByRevision: {
+      [BASE]: { "ci.yml": "on: pull_request_target", "release.yml": "on: pull_request_target" },
+      default: { "ci.yml": "on:\n  pull_request_target:\n    paths-ignore: ['docs/**']\n" },
+    },
+    prFiles: [{ filename: "docs/readme.md" }],
+    checkRuns: reviewersPassed(), runs: [ciRun("pull_request")],
+  };
+  const options = { env: { GH_HOST: "git.example.org" } };
+  const unknown = watch([state], options);
+  assert.equal(unknown.code, 9, unknown.out);
+  assert.match(unknown.lines[0], /no pull_request_target run for ci.yml, release.yml/);
+  assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  const target = ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]);
+  const ready = watch([{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }], options);
+  assert.equal(ready.code, 0, ready.out);
 });
 
 test("a stale potential merge falls back only to a merge ref with the current parents", () => {
@@ -985,7 +1032,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
   }
   const plain = firmware.replace("&not-firmware", "");
-  const classify = (text, changedFiles = files) => classifyWorkflow({ pull_request: text }, "main", { changedFiles }).kind;
+  const classify = (text, changedFiles = files) => classifyWorkflow({ event: "pull_request", text }, "main", { changedFiles });
   assert.equal(classify(firmware), "never");
   assert.equal(classify(firmware, [...files, "src/main.c"]), "always");
   assert.equal(classify(plain, ["src/main.c"]), "always");
@@ -999,9 +1046,9 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
 
 test("a non-ignored file requires a run only when the base branch is known to match", () => {
   const classify = (branch) => classifyWorkflow(
-    { pull_request: `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n` },
+    { event: "pull_request", text: `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n` },
     "main", { changedFiles: ["src/main.c"] },
-  ).kind;
+  );
   assert.equal(classify("branches: [main]"), "always");
   assert.equal(classify("branches-ignore: [release]"), "always");
   assert.equal(classify("branches: [release]"), "never");
@@ -1030,14 +1077,14 @@ test("Actions limits count files, not names; an old rename path alone cannot req
 });
 
 test("workflow triggers decide whether a push must start a run", () => {
-  const classify = (text, base) => classifyWorkflow({ pull_request: text, pull_request_target: text }, base).kind;
+  const classify = (text, base) => classifyWorkflow({ event: "pull_request", text }, base);
   const kinds = (base) => Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classify(text, base)]));
   assert.deepEqual(kinds("main"), { "ci.yml": "always", "nix.yml": "filtered", "env.yml": "filtered", "pr-gate.yml": "never", "npm-audit.yml": "never" });
   // A stacked pull request targets a feature branch, which `branches: [main]` excludes.
   assert.deepEqual(kinds("feature"), { "ci.yml": "never", "nix.yml": "never", "env.yml": "never", "pr-gate.yml": "never", "npm-audit.yml": "never" });
   for (const [text, kind] of [
     ["on: pull_request\n", "always"],
-    ["'on': [push, pull_request_target] # every change\n", "always"],
+    ["'on': [push, pull_request_target] # every change\n", "never"],
     ["on:\n- push\n- pull_request\njobs: {}\n", "always"],
     ["on:\n  pull_request:\n    types: [opened, reopened, synchronize, edited]\n", "always"],
     ["on:\n  pull_request:\n    branches:\n    - main\n    paths-ignore:\n    - 'docs/**'\n", "undetermined"],

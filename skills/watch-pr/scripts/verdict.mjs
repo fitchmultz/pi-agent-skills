@@ -118,10 +118,10 @@ export function partitionChecks(checks, {
  * - `undetermined`: filtered workflows without a run or evidence of a skip.
  *   For paths-ignore, require path coverage: another pull_request run
  *   can be for a different activity (e.g. labeled rather than synchronize).
+ * - `unverifiedTargets`: potential target triggers with no corresponding run on this PR.
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
 function runMatchesPrEvent(run, { prNumber, baseRef }) {
-  if (run.event !== "pull_request" && run.event !== "pull_request_target") return true;
   if (prNumber == null) return false;
   return Array.isArray(run.pullRequests) && run.pullRequests.some(
     (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
@@ -131,21 +131,32 @@ function runMatchesPrEvent(run, { prNumber, baseRef }) {
 export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }, diff) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],
-    undetermined: [], unreadable: [], unassociatedUndetermined: false, needsPathProof: false,
+    undetermined: [], unreadable: [], unverifiedTargets: [], unassociatedUndetermined: false, needsPathProof: false,
   };
-  for (const [path, sources] of files) {
-    const name = basename(path);
-    const ran = runs.some((run) => run.path === path);
-    const { kind, events } = classifyWorkflow(sources, baseRef, diff);
+  for (const file of files) {
+    const name = basename(file.path);
+    if (file.event === "pull_request_target") {
+      // Today's branch tips aren't the dispatch revision. They can flag a possible
+      // trigger, but neither prove a skip nor promise a run that hasn't appeared.
+      // Fork runs can omit pull_requests. Accept the exact event and path on
+      // this head, but not a run GitHub explicitly ties to a different PR.
+      const ran = runs.some((run) => run.path === file.path && run.event === file.event &&
+        (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef })));
+      if (!ran && !expected.unverifiedTargets.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
+        expected.unverifiedTargets.push(name);
+      }
+      continue;
+    }
+    const kind = classifyWorkflow(file, baseRef, diff);
+    const ran = runs.some((run) => run.path === file.path && run.event !== "pull_request_target");
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
-    else if (kind === "undetermined" || !runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
+    else if (kind === "undetermined" || !runs.some((run) => run.event === file.event && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
       if (kind === "undetermined") expected.needsPathProof = true;
-      if (runs.some((run) => events.includes(run.event) &&
-          (run.event === "pull_request" || run.event === "pull_request_target") &&
+      if (runs.some((run) => run.event === file.event &&
           (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {
         expected.unassociatedUndetermined = true;
       }
@@ -339,6 +350,9 @@ export function assess({
   if (!enforceRequiredOnly && (!facts.mergeHead || !facts.defaultHead)) {
     absent.push("cannot verify the merge or default-branch revision for workflow triggers");
   }
+  if (!enforceRequiredOnly && expected.unverifiedTargets.length) {
+    absent.push(`no pull_request_target run for ${some(expected.unverifiedTargets)} on this PR; cannot verify the workflow at dispatch`);
+  }
   if (!enforceRequiredOnly && expected.undetermined.length) {
     const suffix = expected.unassociatedUndetermined
       ? ` (workflow run lacks PR association${expected.required.length ? "; pass --required-checks-only to gate on required checks" : ""})`
@@ -427,7 +441,7 @@ function expectedLine(expected, { requiredChecksOnly = false } = {}) {
   if (enforceRequiredOnly) {
     return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
   }
-  const unknown = [...expected.undetermined, ...expected.unreadable];
+  const unknown = [...expected.undetermined, ...expected.unreadable, ...expected.unverifiedTargets];
   if (unknown.length) return `expected checks: unknown for ${some(unknown)} (no run on this commit)`;
   const known = [];
   if (expected.workflows.length) known.push(`${plural(expected.workflows.length, "workflow")} that every push starts`);

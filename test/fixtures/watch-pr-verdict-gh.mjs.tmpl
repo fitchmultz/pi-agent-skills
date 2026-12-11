@@ -78,7 +78,10 @@ if (argv[1] === "graphql") {
       const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
       return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
     };
-    print({ data: { repository: { pull_request: tree("merge"), pull_request_target: tree("target") } } });
+    print({ data: { repository: {
+      pull_request: tree("merge"), pull_request_target: tree("target"),
+      ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
+    } } });
   } else if (query.includes("object(expression")) {
     print({ data: { repository: { object: state.mergeRef ?? null } } });
   } else if (query.includes("headRefOid")) {

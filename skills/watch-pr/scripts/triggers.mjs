@@ -3,7 +3,6 @@
 // https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#on
 
-export const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const GLOB_META = /[*?+[\]!{}\\]/;
@@ -71,32 +70,20 @@ function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit 
  * - `never`: a push to this pull request does not start it.
  * - `unreadable`: the `on:` section uses YAML this reader does not support.
  *
- * `events` lists the pull request events that can start the workflow.
- *
- * @param {Record<string, string|null>} sources Workflow text by event, absent when the file doesn't exist there.
+ * @param {{ text: string|null, event: string }} file The revision and event to examine.
  * @param {string} baseRef Pull request base branch.
  * @param {{ changedFiles?: string[], renamedFrom?: Map<string, string>, pathLimit?: number }} diff Complete PR diff.
- * @returns {{ kind: "always" | "filtered" | "undetermined" | "never" | "unreadable", events: string[] }}
+ * @returns {"always" | "filtered" | "undetermined" | "never" | "unreadable"}
  */
-export function classifyWorkflow(sources, baseRef, diff = {}) {
-  const events = [];
-  const outcomes = [];
-  for (const event of PR_EVENTS) {
-    if (!(event in sources)) continue;
-    try {
-      if (sources[event] === null) throw new Unreadable("missing workflow text");
-      const on = readOn(sources[event], event);
-      if (!on.has(event)) continue;
-      const kind = classifyEvent(on.get(event) ?? {}, baseRef, diff);
-      if (kind !== "never") events.push(event);
-      outcomes.push(kind);
-    } catch (error) {
-      if (!(error instanceof Unreadable)) throw error;
-      outcomes.push("unreadable");
-    }
+export function classifyWorkflow({ text, event }, baseRef, diff = {}) {
+  if (text === null) return "unreadable";
+  try {
+    const on = readOn(text, event);
+    return on.has(event) ? classifyEvent(on.get(event) ?? {}, baseRef, diff) : "never";
+  } catch (error) {
+    if (error instanceof Unreadable) return "unreadable";
+    throw error;
   }
-  const kind = ["always", "unreadable", "undetermined", "filtered"].find((value) => outcomes.includes(value)) ?? "never";
-  return { kind, events };
 }
 
 function strings(value, fallback) {

@@ -4,7 +4,6 @@
 import { basename } from "node:path";
 import { QueryError, RULESETS_PLAN_LIMIT, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
 import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
-import { PR_EVENTS } from "./triggers.mjs";
 
 export { QueryError, login, readTogether };
 
@@ -60,10 +59,11 @@ const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$merge:String!,$target:String!){
+const WORKFLOWS = `query($owner:String!,$repo:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!){
   repository(owner:$owner,name:$repo){
     pull_request:object(expression:$merge){...workflows}
     pull_request_target:object(expression:$target){...workflows}
+    base:object(expression:$base) @include(if:$checkBase){...workflows}
   }
 }
 fragment workflows on Tree {
@@ -299,23 +299,25 @@ export function createGitHub(executableOrClient, options) {
       return { checks, runs };
     },
 
-    /** Group each path's merge and default-branch versions by the event that reads it. */
-    async workflowFiles(pr, { mergeHead, defaultHead }) {
+    /** Target workflows run from the default branch on GitHub.com, but older
+     * Enterprise Server releases use the PR base. Inspect both candidates there.
+     * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
+     */
+    async workflowFiles(pr, { mergeHead, defaultHead, baseHead, url }) {
       const result = await client.graphql(WORKFLOWS, {
         owner: pr.owner, repo: pr.repo, merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+        base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      const files = new Map();
-      for (const event of PR_EVENTS) {
-        for (const entry of repository[event]?.entries ?? []) {
-          if (entry.type !== "blob" || !/\.ya?ml$/.test(entry.name)) continue;
-          const path = `.github/workflows/${entry.name}`;
-          if (!files.has(path)) files.set(path, {});
-          files.get(path)[event] = entry.object?.text ?? null;
-        }
-      }
-      return files;
+      const files = (tree, event) => (tree?.entries ?? [])
+        .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
+        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event }));
+      return [
+        ...files(repository.pull_request, "pull_request"),
+        ...files(repository.pull_request_target, "pull_request_target"),
+        ...files(repository.base, "pull_request_target"),
+      ];
     },
 
     /**
