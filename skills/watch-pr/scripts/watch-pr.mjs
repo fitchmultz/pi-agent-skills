@@ -25,10 +25,13 @@ import {
   resolveGitHubCli,
   settingsFor,
 } from "./repo-config.mjs";
+import { actionableThreads, unaddressedIssueComments } from "./threads.mjs";
 import {
   EXIT,
-  assess,
+  assessReadiness,
   expectedChecks,
+  immediateOutcome,
+  partitionChecks,
   render,
   reviewerStates,
   stillWaiting,
@@ -152,7 +155,6 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const optionalChecks = settings.optionalChecks ?? [];
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
   const needsTexts = textReviewerRules.length > 0;
-  const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   const workflowFiles = new Map();
   const comparisons = new Map();
   const requiredChecks = new Map();
@@ -181,17 +183,9 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       startHead,
       configPath: settingsPath,
       mergeWithoutApproval: settings.mergeWithoutApproval,
-      reviewerChecks,
       reviewerRules: settings.reviewers,
-      optionalChecks,
-      textReviewerRules,
       requiredChecksOnly,
       facts,
-      checks: [],
-      queueChecks: [],
-      ejectedMergeQueue: null,
-      expected: empty,
-      reviewers: [],
     };
     if (facts.state !== "OPEN") return view;
     if (!headReached) {
@@ -240,7 +234,12 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     ]);
     view.checks = checks;
     view.runs = runs;
-    view.queueChecks = queueCheckResult.checks;
+    view.buckets = partitionChecks(checks, {
+      required, reviewerChecks, optionalChecks, baseRef: facts.baseRef, requiredChecksOnly,
+    });
+    view.failedQueueChecks = queueCheckResult.checks.filter((check) => check.state === "failed" && check.detail !== "cancelled");
+    view.threads = actionableThreads(facts.allThreads, { prAuthor: facts.author });
+    view.unaddressedComments = unaddressedIssueComments(facts.issueComments, { prAuthor: facts.author, textReviewerRules });
     view.expected = expectedChecks({ files: [], required, checks });
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
@@ -317,12 +316,10 @@ async function watch(pr, options, { settingsPath, settings, env }) {
           await sleep();
           continue;
         }
-        // Inferred workflow expectations must never delay or mask an observed blocker.
-        const firstLook = !once && !seen.has(view.facts.head);
-        outcome = assess(view, { firstLook: !workflowRefs && firstLook });
-        if (workflowRefs && view.facts.state === "OPEN" && outcome.kind !== "blocked") {
-          await discoverWorkflows(view);
-          outcome = assess(view, { firstLook });
+        outcome = immediateOutcome(view);
+        if (!outcome) {
+          if (workflowRefs) await discoverWorkflows(view);
+          outcome = assessReadiness(view, { firstLook: !once && !seen.has(view.facts.head) });
         }
         // A push or base retarget during the reads would make READY describe a stale PR diff.
         if (outcome.kind === "ready") {

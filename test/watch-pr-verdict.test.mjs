@@ -354,6 +354,16 @@ test("a commit whose CI has not started is never READY", () => {
   assert.ok(once.lines.includes(`checks on ${HEAD.slice(0, 7)}: 2 passed, 0 failed, 0 pending, 0 skipped`));
   assert.ok(once.lines.includes("expected checks: not registered: no run of 1 workflow (ci.yml)"));
 
+  // An approval gate must not end the watch before CI registers and reports a failure.
+  const needsApproval = { ...unregistered, pullRequest: open({ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }) };
+  const failed = watch([needsApproval, {
+    ...needsApproval, runs: [ciRun("pull_request", "failure")],
+    checkRuns: [...reviewersPassed(), check("build", "failure", CI_SUITE)],
+  }], { args: ["--timeout", "180"] });
+  assert.equal(failed.code, 4, failed.out);
+  assert.match(failed.lines[0], /no run of 1 workflow \(ci.yml\)/);
+  assert.equal(verdict(failed)[0], "BLOCKED: 1 check failed");
+
   // CI then ran through workflow_dispatch, which the pull request's own check list does not show.
   const dispatched = (last) => ({ ...unregistered, checkRuns: [...reviewersPassed(), ...ciJobs(last)], runs: [ciRun("workflow_dispatch", last)] });
   const running = watch([dispatched(null)]);
@@ -503,6 +513,26 @@ test("a commit whose CI has not started is never READY", () => {
     "unresolved review threads: 0",
     "merge: MERGEABLE; GitHub merge state CLEAN; review decision none",
   ]);
+});
+
+test("draft, behind and approval gates are reported only after pending CI settles", () => {
+  for (const [gate, reason] of [
+    [{ isDraft: true }, "pull request is a draft"],
+    [{ mergeStateStatus: "BEHIND" }, "head branch is behind main"],
+    [{ reviewDecision: "REVIEW_REQUIRED" }, "GitHub requires an approving review"],
+  ]) {
+    const state = { pullRequest: open(gate), workflows: { "ci.yml": PI_WORKFLOWS["ci.yml"] }, checkRuns: reviewersPassed() };
+    // A behind branch cannot prove a missing dispatch, but its registered jobs still count.
+    const inferred = gate.mergeStateStatus === "BEHIND" ? [] : [state];
+    const watched = watch([...inferred,
+      { ...state, runs: [ciRun("pull_request", null)] },
+      { ...state, runs: [ciRun("pull_request")] },
+    ], { args: ["--timeout", "180"] });
+    assert.equal(watched.code, 6, watched.out);
+    assert.equal(watched.sleeps.length, inferred.length + 1, watched.out);
+    assert.match(watched.out, /1 check pending/);
+    assert.equal(verdict(watched)[0], `BLOCKED: ${reason}`);
+  }
 });
 
 // GitHub creates the check of a job that needs another job only when that job
@@ -1066,7 +1096,11 @@ test("known blockers win before any lookup for a different workflow's missing ru
     threads: [thread("src/main.c", 1, "Please fix")],
   }], { args: ["--timeout", "120"] });
   assert.equal(review.code, 3, review.out);
-  for (const result of [failed, review]) {
+  const conflict = watch([{ ...state, pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }]);
+  assert.equal(conflict.code, 2, conflict.out);
+  const changes = watch([{ ...state, pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }]);
+  assert.equal(changes.code, 6, changes.out);
+  for (const result of [failed, review, conflict, changes]) {
     assert.deepEqual(result.sleeps, []);
     assert.ok(!result.calls.some(({ argv }) => argv.some((arg) =>
       /object\(expression:|\/compare\/|\/pulls\/418\/files|\/actions\/workflows\?/.test(arg))));
