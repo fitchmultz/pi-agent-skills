@@ -10,6 +10,7 @@ const skillsDir = path.join(root, "skills");
 const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 const expectedSkills = [
   "ask-clarifying-questions",
+  "benchmark-checklist",
   "clef",
   "code-smells",
   "deslop",
@@ -25,6 +26,7 @@ const expectedSkills = [
   "ux-review",
   "verification-before-completion",
   "visual-design",
+  "watch-pr",
 ];
 
 function filesUnder(dir) {

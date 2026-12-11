@@ -1,6 +1,6 @@
 # pi-agent-skills
 
-pi-agent-skills adds 16 task workflows to [Pi](https://pi.dev), the coding agent for your terminal. Each skill provides instructions and helper files for a task, such as code review or a diagram.
+pi-agent-skills adds 18 task workflows to [Pi](https://pi.dev), the coding agent for your terminal. Each skill provides instructions and helper files for a task, such as code review or a diagram.
 
 ![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
@@ -43,6 +43,7 @@ Some skills require extra tools. The skill pages below list their requirements.
 | Skill | Use it for |
 | --- | --- |
 | [`ask-clarifying-questions`](skills/ask-clarifying-questions/SKILL.md) | Settle a decision that could change what gets built. |
+| [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vet a measured performance number (limiter, tuning, errors, repeatability, relevance) before reporting or acting on it. |
 | [`clef`](skills/clef/SKILL.md) | Evaluate text or JSON with Cloudflare's decision models. |
 | [`code-smells`](skills/code-smells/SKILL.md) | Analyze the current project or a selected area with evidence helpers and full Clef through Cloudflare AI Gateway; rank any requested top-N list after analysis. |
 | [`deslop`](skills/deslop/SKILL.md) | Remove AI-generated noise from a branch or PR. |
@@ -58,6 +59,7 @@ Some skills require extra tools. The skill pages below list their requirements.
 | [`ux-review`](skills/ux-review/SKILL.md) | Review user-facing changes for usability and complete workflows. |
 | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) | Check the evidence before you claim that work is complete. |
 | [`visual-design`](skills/visual-design/SKILL.md) | Design and build high-craft web pages, web apps, interactive briefs, and visual documents with art direction, data viz, motion, and browser QA. |
+| [`watch-pr`](skills/watch-pr/SKILL.md) | Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (`pr-threads`); watch runs (`watch-run`); inspect failed CI (`pr-logs`). |
 
 ## Compatibility
 
