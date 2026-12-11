@@ -11,7 +11,7 @@ const { values } = parseArgs({ options: {
   suite: { type: 'string', default: 'behavior' }, skills: { type: 'string', default: fileURLToPath(new URL('../skills', import.meta.url)) },
   baseline: { type: 'string' }, 'no-skills-control': { type: 'boolean', default: false },
   case: { type: 'string', multiple: true }, skill: { type: 'string' }, repeat: { type: 'string', default: '1' }, jobs: { type: 'string', default: '1' },
-  provider: { type: 'string', default: 'openai-codex' }, model: { type: 'string', default: 'gpt-6-astra' }, thinking: { type: 'string', default: 'max' },
+  provider: { type: 'string', default: 'openai-codex' }, model: { type: 'string', default: 'gpt-6.3-astra' }, thinking: { type: 'string', default: 'max' },
   profile: { type: 'string' }, auth: { type: 'string' }, out: { type: 'string' }, timeout: { type: 'string', default: '300000' }, help: { type: 'boolean' },
 } });
 if (values.help) {
