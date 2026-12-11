@@ -257,6 +257,14 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       const diff = await cached(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts)).catch(() => null);
       if (diff) view.expected = expectedChecks(inputs, diff);
     }
+    // Disabling a workflow stops new dispatches, not existing runs or required checks.
+    const missing = view.expected.missingWorkflows;
+    if (missing.length) {
+      const disabled = await github.disabledWorkflowPaths(pr);
+      const excluded = new Set(missing.filter((name) => disabled.has(`.github/workflows/${name}`)));
+      view.expected.missingWorkflows = missing.filter((name) => !excluded.has(name));
+      view.expected.workflows = view.expected.workflows.filter((name) => !excluded.has(name));
+    }
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
       baseRef: facts.baseRef,

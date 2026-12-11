@@ -82,6 +82,7 @@ fragment workflows on Tree {
 // https://docs.github.com/en/rest/checks/runs#get-a-check-run
 const PASSED = new Set(["success"]);
 const SKIPPED = new Set(["neutral", "skipped"]);
+const DISABLED = new Set(["disabled_manually", "disabled_inactivity", "disabled_fork"]);
 /** State of a check run or workflow run from its `status` and `conclusion`. */
 function stateOf({ status, conclusion }) {
   if (status !== "completed") return "pending";
@@ -318,6 +319,13 @@ export function createGitHub(executableOrClient, options) {
         });
       }
       return { checks, runs };
+    },
+
+    // https://docs.github.com/en/rest/actions/workflows#list-repository-workflows
+    async disabledWorkflowPaths({ owner, repo }) {
+      const pages = await client.rest(`repos/${owner}/${repo}/actions/workflows?per_page=100`);
+      return new Set(pages.flatMap((page) => page.workflows)
+        .filter((workflow) => DISABLED.has(workflow.state)).map((workflow) => workflow.path));
     },
 
     /** Target workflows run from the default branch on GitHub.com, but older

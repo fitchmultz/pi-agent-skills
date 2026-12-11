@@ -1051,6 +1051,37 @@ test("a missing PR head ref cannot poison the PR read; only a missing SHA compar
   }
 });
 
+test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", () => {
+  const path = ".github/workflows/firmware.yml";
+  const state = {
+    pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }],
+    workflows: { "firmware.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
+    runs: [ciRun("pull_request")], checkRuns: reviewersPassed(),
+    workflowPages: [[{ path: "dynamic/firmware.yml", state: "disabled_manually" }, { path, state: "active" }]],
+  };
+  const disabled = { ...state, workflowPages: [[], [{ path, state: "disabled_manually" }]] };
+  const watched = watch([state, disabled], { args: ["--timeout", "180"] });
+  assert.equal(watched.code, 0, watched.out);
+  assert.match(watched.lines[0], /no run of 1 workflow \(firmware.yml\)/);
+  assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/actions/workflows?")).length, 2);
+
+  const required = watch([{
+    ...disabled, branch: { protection: { required_status_checks: { contexts: ["Firmware"] } } },
+  }]);
+  assert.equal(required.code, 5, required.out);
+  assert.equal(required.lines[0], "BLOCKED: not ready; waiting for: 1 required check not reported (Firmware)");
+  const failed = watch([{
+    ...disabled, runs: [{ ...ciRun("pull_request", "failure"), path }],
+    checkRuns: [...reviewersPassed(), check("Firmware", "failure", CI_SUITE)],
+  }]);
+  assert.equal(failed.code, 4, failed.out);
+  assert.ok(!failed.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
+  const unavailable = watch([{
+    ...state, fail: { endpoint: "/actions/workflows?", status: 404, body: { message: "Not Found" }, stderr: "gh: HTTP 404" },
+  }]);
+  assert.equal(unavailable.code, 7, unavailable.out);
+});
+
 test("an anchored paths-ignore list proves a skip only when every changed file is covered", () => {
   const firmware = `on:
   pull_request:
@@ -1072,6 +1103,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   for (const run of [ciRun("pull_request", "success", []), ciRun("pull_request")]) {
     const covered = watch([{ ...state, runs: [run] }]);
     assert.equal(covered.code, 0, covered.out);
+    assert.ok(!covered.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
   }
   // A label run on this PR cannot substitute for a firmware run. A source change
   // must keep waiting beyond the first poll, until the firmware run registers.

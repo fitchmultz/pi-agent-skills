@@ -160,6 +160,9 @@ if (argv[1] === "graphql") {
   else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
   else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
   else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
+  else if (path.endsWith("/actions/workflows?per_page=100")) {
+    for (const workflows of state.workflowPages ?? [[]]) print({ workflows });
+  }
   else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`)) print({ check_runs: state.queueCheckRuns ?? [] });
   else if (queueSha && path.includes(`/commits/${queueSha}/status`)) print({ statuses: state.queueStatuses ?? [] });
   else if (queueSha && path.includes(`/actions/runs?head_sha=${queueSha}`)) print({ workflow_runs: state.queueRuns ?? [] });
