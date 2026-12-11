@@ -25,22 +25,6 @@ function matchSafePathPattern(file, pattern) {
   return null;
 }
 
-function safePatternMatch(files, patterns) {
-  let anyMatched = false;
-  let allMatched = files.length > 0;
-  for (const file of files) {
-    let fileMatched = false;
-    for (const pattern of patterns) {
-      const matched = matchSafePathPattern(file, pattern);
-      if (matched === null) return null;
-      if (matched) fileMatched = true;
-    }
-    if (fileMatched) anyMatched = true;
-    else allMatched = false;
-  }
-  return { anyMatched, allMatched };
-}
-
 class Unreadable extends Error {}
 
 /**
@@ -88,13 +72,14 @@ export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
     }
     if ("paths" in filters && Array.isArray(changedFiles)) {
       const patterns = strings(filters.paths, []);
-      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
-      if (result && !result.anyMatched) continue;
+      if (patterns.length && changedFiles.every((file) =>
+        patterns.every((pattern) => matchSafePathPattern(file, pattern) === false))) continue;
     }
     if ("paths-ignore" in filters && Array.isArray(changedFiles)) {
       const patterns = strings(filters["paths-ignore"], []);
-      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
-      if (result && result.allMatched) continue;
+      // An unsupported positive glob cannot undo a proven ignore for every file.
+      if (changedFiles.length && !patterns.some((pattern) => pattern.startsWith("!")) &&
+          changedFiles.every((file) => patterns.some((pattern) => matchSafePathPattern(file, pattern) === true))) continue;
     }
     events.push(event);
     if (!filtered) always = true;
@@ -124,7 +109,8 @@ function filtersOf(event, filters) {
 }
 
 // The reader below covers the YAML that pull request triggers use: block and
-// flow mappings and sequences, and plain or quoted scalars. Anchors, aliases,
+// flow mappings and sequences, and plain or quoted scalars. Except for a
+// declaration on a paths-ignore block list, anchors, aliases,
 // tags, block scalars and tab indentation raise Unreadable so the caller never guesses.
 // Other events' settings are skipped, not parsed: they can hold any YAML.
 
@@ -220,8 +206,15 @@ function block(lines, at) {
     } else {
       const entry = KEY.exec(text);
       if (!entry) throw new Unreadable(`unsupported line: ${text}`);
-      [value, index] = mappingValue(lines, index, (entry[2] ?? "").trim());
-      result[scalar(entry[1])] = value;
+      const key = scalar(entry[1]);
+      const rest = (entry[2] ?? "").trim();
+      // A list's anchor names it for reuse elsewhere; reading it here needs no alias resolution.
+      const anchored = key === "paths-ignore" && /^&[\w-]+$/.test(rest);
+      [value, index] = mappingValue(lines, index, anchored ? "" : rest);
+      if (anchored && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) {
+        throw new Unreadable("expected an anchored paths-ignore list");
+      }
+      result[key] = value;
     }
   }
   if (index < lines.length && lines[index].indent > indent) throw new Unreadable("unexpected indentation");

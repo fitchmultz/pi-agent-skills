@@ -890,6 +890,32 @@ test("the verdict block fits a background_command completion notice", () => {
   assert.ok(result.lines.includes(`  ... ${30 - shown("  packages/")} more threads`));
 });
 
+test("an anchored paths-ignore list proves a skip only when every changed file is covered", () => {
+  const firmware = `on:
+  pull_request:
+    paths-ignore: &not-firmware
+      - '**.md'
+      - 'companion/**'
+      - package.json
+  push:
+    paths-ignore: *not-firmware
+`;
+  const files = ["companion/native.test.ts", "package.json"];
+  const result = watch([{
+    pullRequest: open({ changedFiles: files.length }),
+    prFiles: files.map((filename) => ({ filename })),
+    checkRuns: reviewersPassed(),
+    workflows: { "firmware.yml": firmware },
+    runs: [ciRun("pull_request", "success", [])],
+  }]);
+  assert.equal(result.code, 0, result.out);
+  const classify = (text, changedFiles = files) => classifyWorkflow(text, "main", { changedFiles }).kind;
+  assert.equal(classify(firmware, [...files, "README.md"]), "filtered");
+  assert.equal(classify(firmware.replace("**.md", "!package.json")), "filtered");
+  assert.equal(classify(firmware.replace("&not-firmware", "*not-firmware")), "unreadable");
+  assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
+});
+
 test("workflow triggers decide whether a push must start a run", () => {
   const kinds = (base) => Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classifyWorkflow(text, base).kind]));
   assert.deepEqual(kinds("main"), { "ci.yml": "always", "nix.yml": "filtered", "env.yml": "filtered", "pr-gate.yml": "never", "npm-audit.yml": "never" });
