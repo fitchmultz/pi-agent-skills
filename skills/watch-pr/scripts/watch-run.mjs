@@ -69,17 +69,21 @@ Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on deployment approv
 
 class UsageError extends Error {}
 
-/** Parses a workflow run URL or numeric ID into `{ owner, repo, runId }`. */
+/** Parses a workflow run URL or numeric ID into `{ owner, repo, runId, host? }`. */
 async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {}) {
   let parsedOwner = owner;
   let parsedRepo = repo;
   let runId = String(target).trim();
+  let host;
   const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9]\d*)(?:[/?#].*)?$/.exec(runId);
-  if (url) [, parsedOwner, parsedRepo, runId] = url;
+  if (url) {
+    [, parsedOwner, parsedRepo, runId] = url;
+    host = "github.com";
+  }
   if (!/^[1-9]\d*$/.test(runId)) return { error: `not a workflow run ID or URL: ${target}` };
   const resolved = await resolveRepo({ owner: parsedOwner, repo: parsedRepo, cwd });
   if (!resolved) return { error: "name the repository: --repo OWNER/NAME" };
-  return { target: { owner: resolved.owner, repo: resolved.repo, runId } };
+  return { target: { owner: resolved.owner, repo: resolved.repo, runId, ...(host ? { host } : {}) } };
 }
 
 async function parse(argv) {
@@ -366,7 +370,7 @@ async function assessApproval(client, base, { run, target, buckets }, outcome, {
     const deployments = await optionalRest(client, `${base}/runs/${target.runId}/pending_deployments`);
     const approvals = manualApprovals(deployments ?? []);
     if (approvals.length || (checkOwnGate && deployments === null)) {
-      if (stopAtWaiting && !untilJobs.length && !buckets.pending.length && buckets.waiting.length) {
+      if (approvals.length && stopAtWaiting && !untilJobs.length && !buckets.pending.length && buckets.waiting.length) {
         return {
           kind: "settled", exitCode: EXIT.passed, approvals,
           reason: `waiting at deployment gate (${plural(buckets.waiting.length, "waiting job")})`,
@@ -549,7 +553,7 @@ async function main(argv, env) {
   let client, base, executable, source;
   if (!depot) {
     ({ executable, source } = resolveGitHubCli(settings, { env, settingsPath }));
-    client = createGhClient(executable, { env });
+    client = createGhClient(executable, { env, host: target.host });
     base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
   }
   let depotRun;

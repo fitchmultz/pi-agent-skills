@@ -556,6 +556,24 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   assert.equal(combinedFailed.code, 4, combinedFailed.out);
   assert.equal(combinedFailed.verdict[0], "FAILED: 1 job failed");
   assert.ok(combinedFailed.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
+
+  // --stop-at-waiting never reports SETTLED when pending_deployments is unreadable (403/404):
+  // a waiting job could be on an automatic timer rather than awaiting manual approval.
+  const deniedStopAtWaiting = watchRun([{
+    run: makeRun({ status: "waiting", conclusion: null }),
+    jobs: [
+      makeJob("Build", "completed", "success"),
+      prodWaiting,
+    ],
+    fail: {
+      endpoint: DEPLOYMENTS,
+      status: 403,
+      body: { message: "Resource not accessible by integration" },
+      stderr: "gh: Resource not accessible by integration (HTTP 403)",
+    },
+  }], { args: [RUN_URL, "--once", "--stop-at-waiting"] });
+  assert.equal(deniedStopAtWaiting.code, 6, deniedStopAtWaiting.out);
+  assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
 });
 
 test("reuses GitHub rate-limit backoff for primary and secondary limits", () => {

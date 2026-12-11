@@ -120,7 +120,15 @@ export function partitionChecks(checks, {
  *   because GitHub creates the runs of one event together.
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
-export function expectedChecks({ files, baseRef, runs, required, checks }) {
+function runMatchesPrEvent(run, { prNumber, baseRef }) {
+  if (run.event !== "pull_request" && run.event !== "pull_request_target") return true;
+  if (prNumber == null) return false;
+  return Array.isArray(run.pullRequests) && run.pullRequests.some(
+    (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
+  );
+}
+
+export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }) {
   const expected = { workflows: [], required, missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   for (const file of files) {
     const name = basename(file.path);
@@ -130,7 +138,9 @@ export function expectedChecks({ files, baseRef, runs, required, checks }) {
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
-    else if (!runs.some((run) => events.includes(run.event))) expected.undetermined.push(name);
+    else if (!runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
+      expected.undetermined.push(name);
+    }
   }
   expected.missingRequired = required.filter((name) => !checks.some((check) => check.name === name));
   return expected;

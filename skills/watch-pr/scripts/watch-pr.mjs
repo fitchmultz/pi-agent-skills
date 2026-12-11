@@ -139,7 +139,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const { interval, sha, requiredChecksOnly, once } = options;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-  const client = createGhClient(executable, { env });
+  const client = createGhClient(executable, { env, host: pr.host });
   const github = createGitHub(client);
   const reviewerChecks = settings.reviewers.map((rule) => rule.check).filter(Boolean);
   const optionalChecks = settings.optionalChecks ?? [];
@@ -233,7 +233,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     ]);
     view.checks = checks;
     view.queueChecks = queueCheckResult.checks;
-    view.expected = expectedChecks({ files, baseRef: facts.baseRef, runs, required, checks });
+    view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
       baseRef: facts.baseRef,

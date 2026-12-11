@@ -37,12 +37,12 @@ function parseUrl(value) {
   const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(url.pathname);
   if (actions) {
     const [, owner, repo, runId, attempt, jobId] = actions;
-    return { provider: "github", owner, repo, runId, attempt, jobId, url: url.href };
+    return { provider: "github", owner, repo, runId, attempt, jobId, host: "github.com", url: url.href };
   }
   const check = /^\/([\w.-]+)\/([\w.-]+)\/(?:runs\/(\d+)|pull\/\d+\/checks)\/?$/.exec(url.pathname);
   const checkId = check?.[3] ?? url.searchParams.get("check_run_id");
   return check && /^\d+$/.test(checkId ?? "")
-    ? { provider: "check", owner: check[1], repo: check[2], checkId, url: url.href } : null;
+    ? { provider: "check", owner: check[1], repo: check[2], checkId, host: "github.com", url: url.href } : null;
 }
 
 async function parse(argv) {
@@ -303,10 +303,11 @@ async function main(argv, env) {
   const settingsPath = configPath(env);
   const config = loadConfig(settingsPath);
   const clients = new Map();
-  function clientFor({ owner, repo }) {
+  function clientFor({ owner, repo, host }) {
     const { executable } = resolveGitHubCli(settingsFor(config, owner, repo), { env, settingsPath });
-    if (!clients.has(executable)) clients.set(executable, createGhClient(executable, { env }));
-    return clients.get(executable);
+    const key = `${executable}\0${host ?? ""}`;
+    if (!clients.has(key)) clients.set(key, createGhClient(executable, { env, host }));
+    return clients.get(key);
   }
   try {
     const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map(),

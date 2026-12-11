@@ -83,9 +83,14 @@ const ciJobs = (last) => [
   check("macos-restart-background", last, CI_SUITE),
 ];
 const CI_RUN = "https://github.com/fitchmultz/pi/actions/runs/42858443183";
-const ciRun = (event, conclusion = "success") => ({
+const ciRun = (event, conclusion = "success", pullRequests) => ({
   id: 42858443183, path: ".github/workflows/ci.yml", event, check_suite_id: CI_SUITE,
   status: conclusion === null ? "in_progress" : "completed", conclusion, html_url: CI_RUN,
+  ...(pullRequests !== undefined
+    ? { pull_requests: pullRequests }
+    : (event === "pull_request" || event === "pull_request_target")
+      ? { pull_requests: [{ number: 418, base: { ref: "main" }, head: { sha: HEAD } }] }
+      : {}),
 });
 
 /** Runs the watcher against a scenario. `gh` records which executable ran each read. */
@@ -359,6 +364,20 @@ test("a commit whose CI has not started is never READY", () => {
     `waiting on ${HEAD.slice(0, 7)}: 1 check pending`,
   ]);
   assert.equal(verdict(watched)[0],
+    "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
+
+  // A pull_request run tied to a different PR (or lacking PR association) cannot prove
+  // that path-filtered workflows on this PR were skipped.
+  const otherPrRun = watch([{
+    ...dispatched("success"),
+    runs: [ciRun("pull_request", "success", [{ number: 419, base: { ref: "release" }, head: { sha: HEAD } }])],
+  }]);
+  assert.equal(otherPrRun.code, 9);
+  assert.equal(otherPrRun.lines[0],
+    "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
+  const unassociatedRun = watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
+  assert.equal(unassociatedRun.code, 9);
+  assert.equal(unassociatedRun.lines[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
@@ -1111,8 +1130,16 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
 
   // --reply + --resolve works without a PR number, preserves special shell characters in body-file,
   // and routes through gh-work.
+  const ownedPollState = {
+    ...pollState,
+    dispositions: {
+      PRRT_open_1: [{ pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" } } }],
+      PRRT_other_pr: [{ pullRequest: { number: 419, repository: { nameWithOwner: "acme/app" } } }],
+      PRRT_other_repo: [{ pullRequest: { number: 418, repository: { nameWithOwner: "other/repo" } } }],
+    },
+  };
   const replyText = "Fixed in `abc1234` — safe against $(whoami) and \"$HOME\".\n\nSecond line.";
-  const replied = runThreads([pollState], {
+  const replied = runThreads([ownedPollState], {
     args: ["--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE", "--resolve", "PRRT_open_1"],
     bodyFileContent: replyText,
     env: { GH_TOKEN: "leaked", GITHUB_TOKEN: "leaked2" },
@@ -1120,15 +1147,40 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.equal(replied.code, 0, replied.err);
   assert.deepEqual(replied.gh, ["gh-work"]);
   assert.ok(replied.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
-  assert.equal(replied.calls.length, 2);
-  assert.ok(replied.calls[0].argv.includes("threadId=PRRT_open_1"));
-  assert.ok(replied.calls[0].argv.includes(`body=${replyText}`));
-  assert.ok(replied.calls[1].argv.some((arg) => arg.includes("resolveReviewThread")));
+  assert.equal(replied.calls.length, 3);
+  assert.ok(replied.calls[0].argv.some((arg) => arg.includes("node(id:$id)")));
+  assert.ok(replied.calls[1].argv.includes("threadId=PRRT_open_1"));
+  assert.ok(replied.calls[1].argv.includes(`body=${replyText}`));
+  assert.ok(replied.calls[2].argv.some((arg) => arg.includes("resolveReviewThread")));
   assert.match(replied.out, /^replied: PRRT_open_1 -> https:\/\/github\.com\/example\/repo\/pull\/418#discussion_r999001$/m);
   assert.match(replied.out, /^resolved: PRRT_open_1$/m);
 
+  // Single-action --reply/--resolve refuses a target on a different PR or repository before mutating.
+  const wrongPr = runThreads([ownedPollState], {
+    args: ["418", "--repo", "acme/app", "--reply", "PRRT_other_pr", "--body-file", "$BODY_FILE", "--resolve", "PRRT_other_pr"],
+    bodyFileContent: replyText,
+  });
+  assert.equal(wrongPr.code, 7);
+  assert.match(wrongPr.err, /PRRT_other_pr is not on the selected pull request/);
+  assert.equal(wrongPr.calls.length, 1, "must not send any mutation after ownership refusal");
+
+  const wrongSecondTarget = runThreads([ownedPollState], {
+    args: ["418", "--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE", "--resolve", "PRRT_other_pr"],
+    bodyFileContent: replyText,
+  });
+  assert.equal(wrongSecondTarget.code, 7);
+  assert.match(wrongSecondTarget.err, /PRRT_other_pr is not on the selected pull request/);
+  assert.equal(wrongSecondTarget.calls.length, 2, "must preflight both IDs before sending either mutation");
+
+  const wrongRepo = runThreads([ownedPollState], {
+    args: ["--repo", "acme/app", "--resolve", "PRRT_other_repo"],
+  });
+  assert.equal(wrongRepo.code, 7);
+  assert.match(wrongRepo.err, /PRRT_other_repo is not on the selected repository/);
+  assert.equal(wrongRepo.calls.length, 1);
+
   // If --resolve returns isResolved: false, exit 7.
-  const unconfirmed = runThreads([{ ...pollState, resolveConfirmed: false }], {
+  const unconfirmed = runThreads([{ ...ownedPollState, resolveConfirmed: false }], {
     args: ["--repo", "acme/app", "--resolve", "PRRT_open_1"],
   });
   assert.equal(unconfirmed.code, 7);
@@ -1199,12 +1251,15 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.equal(stillBlockedByFlag.code, 3, stillBlockedByFlag.out);
   assert.equal(stillBlockedByFlag.lines[0], "BLOCKED: 1 unaddressed PR comment");
 
-  const resolvedFlag = runThreads([baseState], {
+  const resolvedFlag = runThreads([{
+    ...baseState,
+    dispositions: { IC_grok_1: [{ pullRequest: { number: 418, repository: { nameWithOwner: "fitchmultz/pi" } } }] },
+  }], {
     args: ["--repo", "fitchmultz/pi", "--resolve", "IC_grok_1"],
   });
   assert.equal(resolvedFlag.code, 0, resolvedFlag.err);
   assert.match(resolvedFlag.out, /^resolved: IC_grok_1$/m);
-  assert.ok(resolvedFlag.calls[0].argv.some((arg) => arg.includes("minimizeComment")));
+  assert.ok(resolvedFlag.calls[1].argv.some((arg) => arg.includes("minimizeComment")));
 
   const cleared = watch([{ ...baseState, issueComments: [{ ...grokComment, isMinimized: true }, quotedReply] }]);
   assert.equal(cleared.code, 0, cleared.out);

@@ -158,6 +158,13 @@ export function createGitHub(executableOrClient, options) {
       const runs = runPages.flatMap((page) => page.workflow_runs).map((run) => ({
         id: run.id, name: run.name ?? null, path: run.path, event: run.event, suite: run.check_suite_id,
         status: run.status, conclusion: run.conclusion, link: run.html_url,
+        pullRequests: Array.isArray(run.pull_requests)
+          ? run.pull_requests.map((item) => ({
+            number: item?.number ?? null,
+            baseRef: item?.base?.ref ?? null,
+            headSha: item?.head?.sha ?? null,
+          }))
+          : undefined,
       }));
       const bySuite = new Map(runs.map((run) => [run.suite, run]));
       const runKey = (run) => `${run.path} ${run.event}`;

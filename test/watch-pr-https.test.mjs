@@ -894,6 +894,16 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         sendJson(res, 200, { data: { repository: { object: { entries: [] } } } });
         return;
       }
+      if (query.includes("node(id:$id)")) {
+        sendJson(res, 200, {
+          data: {
+            node: {
+              pullRequest: { number: 418, repository: { nameWithOwner: "workos/tars" } },
+            },
+          },
+        });
+        return;
+      }
     }
     if (req.url.includes(`/commits/${HEAD}/check-runs`)) {
       if (checkRunsError) {
@@ -1101,8 +1111,9 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.match(runSaml.out, /SAML SSO authorization required/);
   assert.match(runSaml.out, /authorization_request=RUNSSO/);
 
-  // 6. pr-threads.mjs: --reply and --resolve stay strictly on `gh` CLI (0 HTTPS requests, 0 `auth token` calls)
+  // 6. pr-threads.mjs: ownership preflight runs over HTTPS; --reply and --resolve mutations stay strictly on `gh` CLI
   //    and NEVER replay on 401; --list uses direct HTTPS!
+  expectedToken = "tok_work_1";
   const bodyFile = join(temp, "reply.md");
   writeFileSync(bodyFile, "Addressed in latest commit.\n");
   const mutated = await runScript(prThreadsScript, [
@@ -1115,9 +1126,25 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
     ],
   });
   assert.equal(mutated.code, 0, mutated.out + mutated.err);
-  assert.equal(mutated.httpsRequests.length, 0, "pr-threads mutations must stay on gh CLI");
-  assert.equal(mutated.cliCalls.length, 2);
-  assert.ok(mutated.cliCalls.every((call) => call.argv[0] === "api" && basename(call.program) === "gh-work"));
+  assert.equal(mutated.httpsRequests.length, 1, "ownership preflight uses HTTPS");
+  assert.equal(mutated.cliCalls.length, 3, "1 auth token + 2 CLI mutations");
+  assert.deepEqual(mutated.cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
+  assert.ok(mutated.cliCalls.slice(1).every((call) => call.argv[0] === "api" && basename(call.program) === "gh-work"));
+
+  // Explicit https://github.com/... PR URL pins GH_HOST=github.com even when ambient GH_HOST points at GHE.
+  const pinnedHost = await runScript(prThreadsScript, [
+    "https://github.com/workos/tars/pull/418", "--resolve", "IC_1",
+  ], {
+    tokens: [{ token: "tok_work_1" }],
+    cliResponses: [
+      { pages: [{ status: 200, body: { data: { minimizeComment: { minimizedComment: { isMinimized: true } } } } }] },
+    ],
+    extraEnv: { GH_HOST: "ghe.example.com" },
+  });
+  assert.equal(pinnedHost.code, 0, pinnedHost.out + pinnedHost.err);
+  assert.equal(pinnedHost.httpsRequests.length, 1, "explicit github.com URL stays on github.com HTTPS despite ambient GHE GH_HOST");
+  assert.equal(pinnedHost.cliCalls.length, 2);
+  assert.deepEqual(pinnedHost.cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
 
   // Mutation hitting 401 / exit 4 is NEVER replayed.
   const mutated401 = await runScript(prThreadsScript, ["--repo", "workos/tars", "--resolve", "IC_1"], {
@@ -1125,8 +1152,8 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
     cliResponses: [{ code: 4, stderr: "gh: Bad credentials (HTTP 401)\n", pages: [{ status: 401, body: { message: "Bad credentials" } }] }],
   });
   assert.equal(mutated401.code, 7);
-  assert.equal(mutated401.cliCalls.length, 1, "mutations must never be replayed on 401");
-  assert.equal(mutated401.httpsRequests.length, 0);
+  assert.equal(mutated401.cliCalls.filter((call) => call.argv[0] === "api").length, 1, "mutations must never be replayed on 401");
+  assert.equal(mutated401.httpsRequests.length, 1);
 
   // pr-threads.mjs --list uses direct HTTPS (1 `auth token`, 0 `gh api`).
   prPoll = 0;

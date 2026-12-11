@@ -75,10 +75,11 @@ export const login = (value) => (value ?? "").replace(/\[bot\]$/, "").toLowerCas
  * Strips ambient `GH_TOKEN` and `GITHUB_TOKEN` so account-routing wrappers
  * (`gh-work`, `gh-personal`) always authenticate with their own selected account.
  */
-export function sanitizedEnv(baseEnv = process.env) {
+export function sanitizedEnv(baseEnv = process.env, { host } = {}) {
   const env = { ...baseEnv, NO_COLOR: "1" };
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
+  if (host) env.GH_HOST = host;
   return env;
 }
 
@@ -398,6 +399,7 @@ function formatSamlMessage(sso, fallback) {
  */
 export function createGhClient(executable, {
   env = process.env,
+  host,
   apiBaseUrl,
   agent: providedAgent,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
@@ -405,7 +407,7 @@ export function createGhClient(executable, {
 } = {}) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
-  const ghHost = env.GH_HOST?.trim().toLowerCase();
+  const ghHost = (host ?? env.GH_HOST)?.trim().toLowerCase();
   const httpsEligible = Boolean(apiBaseUrl) || !ghHost || ghHost === "github.com";
   const plainGh = basename(executable) === "gh";
 
@@ -439,7 +441,7 @@ export function createGhClient(executable, {
     return new Promise((resolve, reject) => {
       const child = spawn(executable, args, {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-        env: sanitizedEnv(env),
+        env: sanitizedEnv(env, { host }),
         signal: AbortSignal.timeout(cliTimeoutMs),
       });
       let stdout = "";

@@ -359,7 +359,7 @@ async function main(argv, env) {
   const settingsPath = configPath(env);
   const settings = settingsFor(loadConfig(settingsPath), options.repo.owner, options.repo.repo);
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-  const client = createGhClient(executable, { env });
+  const client = createGhClient(executable, { env, host: options.pr?.host });
   const github = createGitHub(client);
 
   try {
@@ -367,6 +367,10 @@ async function main(argv, env) {
     if (options.edits) {
       const changed = await patchBody(client, options.pr, options.edits);
       process.stdout.write(`${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`);
+    }
+    const singleTargets = [...new Set([options.replyId, options.resolveId].filter(Boolean))];
+    for (const id of singleTargets) {
+      await dispositionTarget(client, id, options);
     }
     if (options.replyId) {
       const comment = await replyToThread(client, options.replyId, body);
@@ -410,6 +414,10 @@ async function main(argv, env) {
     }
     return 0;
   } catch (error) {
+    if (error instanceof DispositionRefusal) {
+      process.stderr.write(`pr-threads: ${error.message}\n`);
+      return EXIT.queryFailed;
+    }
     if (!(error instanceof QueryError)) throw error;
     const reason = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
     process.stderr.write([

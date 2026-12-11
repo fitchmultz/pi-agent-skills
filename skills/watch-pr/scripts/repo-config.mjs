@@ -200,15 +200,19 @@ export async function resolveRepo({ owner, repo, cwd = process.cwd() } = {}) {
   return { owner: resolvedOwner, repo: resolvedRepo };
 }
 
-/** Parses a PR URL or number (`123`, `#123`) into `{ owner, repo, number }`. */
+/** Parses a PR URL or number (`123`, `#123`) into `{ owner, repo, number, host? }`. */
 export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() } = {}) {
   let parsedOwner = owner;
   let parsedRepo = repo;
   let number = String(target).replace(/^#/, "");
+  let host;
   const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(target);
-  if (url) [, parsedOwner, parsedRepo, number] = url;
+  if (url) {
+    [, parsedOwner, parsedRepo, number] = url;
+    host = "github.com";
+  }
   if (!/^[1-9]\d*$/.test(number)) return { error: `not a pull request number or URL: ${target}` };
   const resolved = await resolveRepo({ owner: parsedOwner, repo: parsedRepo, cwd });
   if (!resolved) return { error: "name the repository: --repo OWNER/NAME" };
-  return { pr: { owner: resolved.owner, repo: resolved.repo, number: Number(number) } };
+  return { pr: { owner: resolved.owner, repo: resolved.repo, number: Number(number), ...(host ? { host } : {}) } };
 }
