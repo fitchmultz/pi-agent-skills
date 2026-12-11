@@ -13,10 +13,9 @@ const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
 const DIFF = `headRefOid baseRefName baseRefOid`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
-const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String${workflowRefs ? ",$headRef:String!" : ""}){
+const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles
-    baseRef{compare(headRef:$headRef){behindBy baseTarget{oid} headTarget{oid}}}` : ""}
+    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
     url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
@@ -132,12 +131,10 @@ export function createGitHub(executableOrClient, options) {
     commitCheckRuns,
     /** State of the pull request and its review threads, in one snapshot per page. */
     async pullRequest(pr, { workflowRefs = false } = {}) {
-      const variables = workflowRefs ? { ...pr, headRef: `refs/pull/${pr.number}/head` } : pr;
-      const pages = await client.graphql(pullRequestQuery(workflowRefs), variables, { paginate: true });
+      const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
       const nodes = pages.map((page) => pullRequestNode(page, pr));
       const last = nodes.at(-1);
       const head = last.headRefOid;
-      const comparison = last.baseRef?.compare;
       const prAuthor = last.author?.login ?? null;
       const allThreads = nodes
         .flatMap((node) => node.reviewThreads.nodes)
@@ -170,9 +167,6 @@ export function createGitHub(executableOrClient, options) {
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
         ...await revisions(pages.at(-1), pr, workflowRefs),
-        // CLEAN alone doesn't mean the head includes the base. Bind the comparison to both observed commits.
-        headIncludesBase: last.mergeStateStatus !== "BEHIND" && comparison?.behindBy === 0 &&
-          comparison.baseTarget?.oid === last.baseRefOid && comparison.headTarget?.oid === head,
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -187,6 +181,18 @@ export function createGitHub(executableOrClient, options) {
 
     async head(pr) {
       return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
+    },
+
+    // The immutable comparison's first page includes the full behind_by count.
+    // https://docs.github.com/en/rest/commits/commits#compare-two-commits
+    async headIncludesBase({ owner, repo }, { baseHead, head }) {
+      try {
+        const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
+        return result?.base_commit?.sha === baseHead && result.behind_by === 0;
+      } catch (error) {
+        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return false;
+        throw error;
+      }
     },
 
     /**

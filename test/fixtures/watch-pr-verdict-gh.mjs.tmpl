@@ -56,14 +56,21 @@ const pullRequest = (node, defaultHead = state.defaultHead ?? state.pullRequest.
 if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
 if (argv[1] === "graphql") {
   if (query.includes("reviewThreads")) {
-    print(pullRequest({
+    const response = pullRequest({
       ...state.pullRequest,
       comments: {
         pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
         nodes: state.issueComments ?? [],
       },
       reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
-    }));
+    });
+    // Missing refs/pull/N/head turns a GraphQL comparison into partial data plus an error.
+    if (state.missingHeadRef && query.includes("compare(")) {
+      response.data.repository.pullRequest.baseRef = { compare: null };
+      response.errors = [{ type: "NOT_FOUND", path: ["repository", "pullRequest", "baseRef", "compare"],
+        message: "GitHub could not find the requested resource" }];
+    }
+    print(response);
   } else if (query.includes("comments(first:100")) {
     print(pullRequest({
       comments: {
@@ -143,10 +150,14 @@ if (argv[1] === "graphql") {
   } else throw new Error("Unexpected GraphQL query");
 } else {
   const path = argv[1];
-  if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
   const sha = state.pullRequest.headRefOid;
   const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
-  if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
+  const base = state.pullRequest.baseRefOid;
+  if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
+    if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
+    print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+  } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
+  else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
   else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
   else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
   else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`)) print({ check_runs: state.queueCheckRuns ?? [] });

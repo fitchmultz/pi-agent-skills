@@ -912,6 +912,11 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         return;
       }
     }
+    if (req.url === `/repos/fitchmultz/pi/compare/base...${HEAD}?per_page=1`) {
+      sendJson(res, 200, { base_commit: { sha: "base" }, behind_by: 0 },
+        { Link: `<${server.baseUrl}/compare-page-2>; rel="next"` });
+      return;
+    }
     if (req.url.includes(`/commits/${HEAD}/check-runs`)) {
       if (checkRunsError) {
         sendJson(res, 422, { message: checkRunsError });
@@ -1062,6 +1067,7 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.deepEqual(prWatch.cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
   assert.ok(prWatch.httpsRequests.some((r) => r.url.includes("/status") && r.headers["if-none-match"] === '"status-empty"'),
     "second poll should revalidate unchanged REST endpoint via If-None-Match");
+  assert.equal(prWatch.httpsRequests.filter((r) => r.url.includes("/compare")).length, 1);
 
   // 2. Poll-cadence 401 recovery on watch-pr.mjs:
   //    Poll 1 fails with 401 while `auth token` still returns old token;

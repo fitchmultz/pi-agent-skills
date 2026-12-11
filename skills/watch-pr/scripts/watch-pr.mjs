@@ -154,6 +154,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const needsTexts = textReviewerRules.length > 0;
   const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   const workflowFiles = new Map();
+  const comparisons = new Map();
   const requiredChecks = new Map();
   const prChangedFiles = new Map();
   const headFirstSeenAt = new Map();
@@ -172,6 +173,15 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const elapsed = () => performance.now() / 1000 - started;
   const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
   const timedOut = () => remaining() === 0;
+
+  async function discoverWorkflows(facts) {
+    if (!facts.mergeHead || !facts.defaultHead) return [];
+    const headIncludesBase = facts.mergeState !== "BEHIND" && await cached(
+      comparisons, `${facts.baseHead}...${facts.head}`, () => github.headIncludesBase(pr, facts),
+    );
+    return cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${headIncludesBase}`,
+      () => github.workflowFiles(pr, { ...facts, headIncludesBase }));
+  }
 
   async function observe() {
     const facts = await github.pullRequest(pr, { workflowRefs });
@@ -226,9 +236,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         : ejectedMergeQueue?.headCommit ?? null;
     const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head),
-      facts.mergeHead && facts.defaultHead
-        ? cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${facts.headIncludesBase}`, () => github.workflowFiles(pr, facts))
-        : [],
+      discoverWorkflows(facts),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head

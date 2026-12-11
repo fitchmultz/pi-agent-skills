@@ -19,7 +19,7 @@ const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
 const BASE = "000000000000000000000000000000000000base";
 const merge = (oid, base = BASE, head = HEAD) => ({ oid, parents: { nodes: [{ oid: base }, { oid: head }] } });
-const baseRef = (behindBy, base = BASE, head = HEAD) => ({ compare: { behindBy, baseTarget: { oid: base }, headTarget: { oid: head } } });
+const comparison = (behind_by, sha = BASE) => ({ base_commit: { sha }, behind_by });
 const DURABLE = "Pi Durable Review";
 const CURSOR = "Cursor Automation: PR Bug Review - Maintained Repos";
 const CONFIG = {
@@ -53,7 +53,6 @@ const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418", state: "OPEN", isDraft: false, mergedAt: null,
   mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD,
   baseRefName: "main", baseRefOid: BASE,
-  baseRef: baseRef(0, overrides.baseRefOid, overrides.headRefOid),
   potentialMergeCommit: merge("merge", overrides.baseRefOid, overrides.headRefOid),
   mergeCommit: null, ...overrides,
 });
@@ -898,7 +897,7 @@ test("the verdict block fits a background_command completion notice", () => {
 test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", () => {
   const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
   const state = {
-    pullRequest: open({ changedFiles: 1, baseRefName: "release", baseRef: baseRef(1) }),
+    pullRequest: open({ changedFiles: 1, baseRefName: "release" }), comparison: comparison(1),
     defaultHead: "default",
     checkRuns: reviewersPassed(),
     prFiles: [{ filename: "docs/readme.md" }],
@@ -941,9 +940,11 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }])], checkRuns: reviewersPassed(),
   };
   const newBase = open({
-    baseRefName: "release", baseRefOid: OLD, baseRef: baseRef(1, OLD), potentialMergeCommit: merge("updated", OLD),
+    baseRefName: "release", baseRefOid: OLD, potentialMergeCommit: merge("updated", OLD),
   });
-  for (const [change, name] of [[{ defaultHead: "after" }, "target.yml"], [{ pullRequest: newBase }, "extra.yml"]]) {
+  for (const [change, name] of [
+    [{ defaultHead: "after" }, "target.yml"], [{ pullRequest: newBase, comparison: comparison(1, OLD) }, "extra.yml"],
+  ]) {
     const changed = watch([
       { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
       { ...state, ...change },
@@ -951,10 +952,11 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     assert.equal(changed.code, 9, changed.out);
     assert.ok(verdict(changed)[0].includes(`cannot verify the workflow triggers at dispatch for ${name}`), changed.out);
     assert.equal(changed.sleeps.length, 1);
+    assert.equal(changed.calls.filter(({ argv }) => argv[1].includes("/compare/")).length, change.pullRequest ? 2 : 1);
   }
 
   const registered = watch([{
-    ...state, pullRequest: newBase,
+    ...state, pullRequest: newBase, comparison: comparison(1, OLD),
     runs: [...state.runs, { ...ciRun("workflow_dispatch"), path: ".github/workflows/extra.yml" }],
   }]);
   assert.equal(registered.code, 0, registered.out);
@@ -968,7 +970,7 @@ test("a base deletion and restoration can leave identical head and merge rules b
   const ci = { "ci.yml": "on: pull_request" };
   const restored = { ...ci, "extra.yml": "on: pull_request" };
   const state = {
-    pullRequest: open({ baseRef: baseRef(2), changedFiles: 1 }),
+    pullRequest: open({ changedFiles: 1 }), comparison: comparison(2),
     workflowsByRevision: { [HEAD]: restored, merge: restored },
     checkRuns: reviewersPassed(), runs: [ciRun("pull_request")],
     prFiles: [{ filename: "docs/notes.md" }],
@@ -986,8 +988,8 @@ test("a base deletion and restoration can leave identical head and merge rules b
     assert.equal(unknown.code, 9, unknown.out);
     assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
   }
-  for (const comparison of [null, baseRef(0, OLD), baseRef(0, BASE, OLD)]) {
-    const unknown = watch([{ ...state, pullRequest: open({ baseRef: comparison }) }]);
+  for (const result of [{}, comparison(0, OLD)]) {
+    const unknown = watch([{ ...state, comparison: result }]);
     assert.equal(unknown.code, 9, unknown.out);
   }
   const behind = watch([{ ...state, pullRequest: open({ mergeStateStatus: "BEHIND" }) }]);
@@ -1027,6 +1029,26 @@ test("a stale potential merge falls back only to a merge ref with the current pa
   const unverified = watch([{ ...stale, mergeRef: merge("current", OLD, HEAD) }]);
   assert.equal(unverified.code, 9, unverified.out);
   assert.match(unverified.lines[0], /cannot verify the merge/);
+});
+
+test("a missing PR head ref cannot poison the PR read; only a missing SHA comparison is optional", () => {
+  const state = {
+    pullRequest: open(), missingHeadRef: true, workflows: { "ci.yml": "on: pull_request" },
+    checkRuns: reviewersPassed(),
+  };
+  const missing = { endpoint: "/compare/", status: 404, body: { message: "Not Found" }, stderr: "gh: Not Found (HTTP 404)" };
+  const unknown = watch([{ ...state, fail: missing }]);
+  assert.equal(unknown.code, 9, unknown.out);
+  assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml/);
+  assert.ok(unknown.calls.some(({ argv }) => argv[1].endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
+  const blocked = watch([{ ...state, fail: missing, threads: [thread("src/main.ts", 1, "Please fix")] }]);
+  assert.equal(blocked.code, 3, blocked.out);
+  const failed = watch([{ ...state, fail: missing, checkRuns: [check("lint", "failure")] }]);
+  assert.equal(failed.code, 4, failed.out);
+  for (const status of [401, 403, 429, 502]) {
+    const error = watch([{ ...state, fail: { endpoint: "/compare/", status, stderr: `gh: HTTP ${status}` } }]);
+    assert.equal(error.code, 7, error.out);
+  }
 });
 
 test("an anchored paths-ignore list proves a skip only when every changed file is covered", () => {
@@ -1246,7 +1268,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   const ready = watch([release], options);
   assert.equal(ready.code, 0, ready.out);
   assert.ok(!ready.calls.some(({ argv }) => argv.some((arg) =>
-    /defaultBranchRef|potentialMergeCommit|object\(expression:|\/pulls\/418\/files/.test(arg))));
+    /defaultBranchRef|potentialMergeCommit|object\(expression:|\/compare\/|\/pulls\/418\/files/.test(arg))));
   assert.equal(ready.lines[0], "READY");
   assert.ok(ready.lines.includes(`checks on ${HEAD.slice(0, 7)}: 2 passed, 0 failed, 0 pending, 0 skipped, 2 optional`));
   assert.ok(ready.lines.includes("  optional (ignored): Optional Deploy (waiting), Cancelled Bench (cancelled)"));
