@@ -3,15 +3,43 @@
 // https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#on
 
-import { posix } from "node:path";
-
 const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
 const GLOB = /[*?+[\]!]/;
-const isSimplePathPattern = (pattern) => typeof pattern === "string" && pattern.length > 0 &&
-  !pattern.startsWith("/") && !/[!+{}\\]/.test(pattern);
+const PATH_GLOB_META = /[*?+[\]!{}\\]/;
+
+/**
+ * Evaluates only path patterns whose GitHub Actions semantics are unambiguous:
+ * exact literal paths (`flake.nix`) and literal directory prefixes (`nix/**`).
+ * Returns `null` for any other pattern so callers leave the workflow undetermined.
+ */
+function matchSafePathPattern(file, pattern) {
+  if (typeof pattern !== "string" || !pattern || pattern.startsWith("/")) return null;
+  if (!PATH_GLOB_META.test(pattern)) return file === pattern;
+  if (pattern.endsWith("/**")) {
+    const prefix = pattern.slice(0, -3);
+    if (prefix && !PATH_GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
+  }
+  return null;
+}
+
+function safePatternMatch(files, patterns) {
+  let anyMatched = false;
+  let allMatched = files.length > 0;
+  for (const file of files) {
+    let fileMatched = false;
+    for (const pattern of patterns) {
+      const matched = matchSafePathPattern(file, pattern);
+      if (matched === null) return null;
+      if (matched) fileMatched = true;
+    }
+    if (fileMatched) anyMatched = true;
+    else allMatched = false;
+  }
+  return { anyMatched, allMatched };
+}
 
 class Unreadable extends Error {}
 
@@ -60,17 +88,13 @@ export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
     }
     if ("paths" in filters && Array.isArray(changedFiles)) {
       const patterns = strings(filters.paths, []);
-      if (patterns.length > 0 && patterns.every(isSimplePathPattern) &&
-          !changedFiles.some((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))) {
-        continue;
-      }
+      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
+      if (result && !result.anyMatched) continue;
     }
     if ("paths-ignore" in filters && Array.isArray(changedFiles)) {
       const patterns = strings(filters["paths-ignore"], []);
-      if (patterns.length > 0 && patterns.every(isSimplePathPattern) &&
-          changedFiles.every((file) => patterns.some((pattern) => posix.matchesGlob(file, pattern)))) {
-        continue;
-      }
+      const result = patterns.length > 0 ? safePatternMatch(changedFiles, patterns) : null;
+      if (result && result.allMatched) continue;
     }
     events.push(event);
     if (!filtered) always = true;

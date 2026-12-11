@@ -74,7 +74,11 @@ if (argv[1] === "graphql") {
     print({ data: { repository: { object: { entries: Object.entries(state.workflows ?? {}).sort().map(([name, text]) => (
       { name, type: "blob", object: { text } })) } } } });
   } else if (query.includes("headRefOid")) {
-    print(pullRequest({ headRefOid: state.confirmHead ?? state.pullRequest.headRefOid }));
+    print(pullRequest({
+      headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
+      baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
+      baseRefOid: state.confirmBaseHead ?? state.pullRequest.baseRefOid,
+    }));
   } else if (query.includes("node(id:$id)")) {
     const id = field("id");
     const priorLookups = readFileSync(process.env.WATCH_PR_FIXTURE_LOG, "utf8").trim().split("\n")

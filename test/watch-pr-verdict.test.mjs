@@ -48,7 +48,8 @@ const check = (name, conclusion, suite = nextId, status) => ({
 });
 const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418", state: "OPEN", isDraft: false, mergedAt: null,
-  mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD, baseRefName: "main",
+  mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD,
+  baseRefName: "main", baseRefOid: "000000000000000000000000000000000000base",
   mergeCommit: null, ...overrides,
 });
 const thread = (path, line, body) => ({
@@ -403,6 +404,48 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(unassociatedNoFiles.code, 9);
   assert.equal(unassociatedNoFiles.lines[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started (workflow run lacks PR association)");
+
+  // Non-literal globs like `**.js` stay undetermined instead of relying on Node glob semantics.
+  const forkGlobWorkflow = watch([{
+    ...dispatched("success"),
+    workflows: {
+      "ci.yml": PI_WORKFLOWS["ci.yml"],
+      "js.yml": "name: JS\non:\n  pull_request:\n    branches: [main]\n    paths:\n      - '**.js'\njobs: {}\n",
+    },
+    pullRequest: open({ changedFiles: 1 }),
+    prFiles: [{ filename: "src/index.js" }],
+    runs: [ciRun("pull_request", "success", [])],
+  }]);
+  assert.equal(forkGlobWorkflow.code, 9, forkGlobWorkflow.out);
+  assert.equal(forkGlobWorkflow.lines[0],
+    "UNKNOWN: cannot tell whether js.yml was skipped by filters or has not started (workflow run lacks PR association)");
+
+  // Retargeting a PR without changing head invalidates the cached changed-file list and blocks false READY.
+  const multiBranchWorkflows = {
+    "ci.yml": "name: CI\non:\n  pull_request:\n    branches: [main, release]\njobs: {}\n",
+    "nix.yml": "name: Nix\non:\n  pull_request:\n    branches: [main, release]\n    paths: ['flake.nix']\njobs: {}\n",
+  };
+  const forkRetargeted = watch([
+    {
+      ...dispatched("success"),
+      workflows: multiBranchWorkflows,
+      pullRequest: open({ baseRefName: "main", baseRefOid: "1111111111111111111111111111111111111111", changedFiles: 1 }),
+      confirmBaseRef: "release",
+      confirmBaseHead: "2222222222222222222222222222222222222222",
+      prFiles: [{ filename: "README.md" }],
+      runs: [ciRun("pull_request", "success", [])],
+    },
+    {
+      ...dispatched("success"),
+      workflows: multiBranchWorkflows,
+      pullRequest: open({ baseRefName: "release", baseRefOid: "2222222222222222222222222222222222222222", changedFiles: 1 }),
+      prFiles: [{ filename: "flake.nix" }],
+      runs: [ciRun("pull_request", "success", [])],
+    },
+  ], { args: ["--interval", "0.05"] });
+  assert.equal(forkRetargeted.code, 9, forkRetargeted.out);
+  assert.equal(verdict(forkRetargeted)[0],
+    "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association)");
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
   const registered = watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);

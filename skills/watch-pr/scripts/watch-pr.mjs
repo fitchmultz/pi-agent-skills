@@ -236,9 +236,15 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.queueChecks = queueCheckResult.checks;
     view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
     if (view.expected.undetermined.length > 0 && view.expected.unassociatedUndetermined &&
-        facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
-      const changedFiles = await cached(prChangedFiles, facts.head, () =>
-        github.pullRequestFiles(pr, facts.changedFilesCount).catch(() => null));
+        facts.baseHead && facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
+      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}`;
+      const changedFiles = await cached(prChangedFiles, diffKey, () =>
+        github.pullRequestFiles(pr, {
+          expectedCount: facts.changedFilesCount,
+          head: facts.head,
+          baseRef: facts.baseRef,
+          baseHead: facts.baseHead,
+        }).catch(() => null));
       if (changedFiles !== null) {
         view.expected = expectedChecks({
           files, baseRef: facts.baseRef, prNumber: pr.number, changedFiles, runs, required, checks,
@@ -294,8 +300,15 @@ async function watch(pr, options, { settingsPath, settings, env }) {
           continue;
         }
         outcome = assess(view, { firstLook: !once && !seen.has(view.facts.head) });
-        // A push during the reads would make READY describe a commit that is no longer the head.
-        if (outcome.kind === "ready" && (await github.head(pr)) !== view.facts.head) continue;
+        // A push or base retarget during the reads would make READY describe a stale PR diff.
+        if (outcome.kind === "ready") {
+          const current = await github.diffIdentity(pr);
+          if (current.head !== view.facts.head ||
+              (current.baseRef && current.baseRef !== view.facts.baseRef) ||
+              (current.baseHead && view.facts.baseHead && current.baseHead !== view.facts.baseHead)) {
+            continue;
+          }
+        }
         seen.add(view.facts.head);
         backoff.reset();
       } catch (error) {

@@ -9,7 +9,7 @@ export { QueryError, login, readTogether };
 
 const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
-    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName changedFiles
+    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid changedFiles
     author{__typename login}
     mergeCommit{oid}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
@@ -49,7 +49,7 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
   }}
 }`;
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid baseRefName baseRefOid}}
 }`;
 const WORKFLOWS = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){
@@ -128,6 +128,7 @@ export function createGitHub(executableOrClient, options) {
         author: prAuthor,
         head,
         baseRef: last.baseRefName,
+        baseHead: last.baseRefOid ?? null,
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -136,20 +137,33 @@ export function createGitHub(executableOrClient, options) {
       };
     },
 
+    async diffIdentity(pr) {
+      const node = pullRequestNode(await client.graphql(HEAD, pr), pr);
+      return {
+        head: node.headRefOid,
+        baseRef: node.baseRefName ?? null,
+        baseHead: node.baseRefOid ?? null,
+      };
+    },
+
     async head(pr) {
-      return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
+      return (await this.diffIdentity(pr)).head;
     },
 
     /**
      * Complete changed file paths (including `previous_filename` on renames) for
-     * a pull request, or `null` if the PR exceeds GitHub's 3,000-file REST cap or
-     * the returned list is incomplete.
+     * a pull request bound to `(head, baseRef, baseHead)`, or `null` if the PR
+     * exceeds GitHub's 3,000-file REST cap, the list is incomplete, or either
+     * side of the PR diff moved during the paginated read.
      */
-    async pullRequestFiles(pr, expectedCount) {
+    async pullRequestFiles(pr, { expectedCount, head, baseRef, baseHead }) {
       if (expectedCount == null || expectedCount < 0 || expectedCount > 3000) return null;
+      if (!head || !baseRef || !baseHead) return null;
       const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
       const items = pages.flat();
       if (items.length !== expectedCount) return null;
+      const after = await this.diffIdentity(pr);
+      if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead) return null;
       const paths = new Set();
       for (const item of items) {
         if (typeof item?.filename === "string" && item.filename) paths.add(item.filename);
