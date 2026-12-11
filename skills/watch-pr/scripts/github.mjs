@@ -104,23 +104,26 @@ export function createGitHub(executableOrClient, options) {
     return node;
   }
 
-  async function revisions(page, pr, workflowRefs) {
+  function verifiedMerge(commit, head, baseHead) {
+    const parents = commit?.parents?.nodes;
+    return head && baseHead && parents?.length === 2 && parents[0]?.oid === baseHead && parents[1]?.oid === head
+      ? commit.oid : null;
+  }
+
+  function revisions(page, pr, workflowRefs) {
     const node = pullRequestNode(page, pr);
-    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead } = node;
-    if (!workflowRefs) return { head, baseRef, baseHead };
+    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead, state, mergeable } = node;
+    const identity = { head, baseRef, baseHead, state, mergeable };
+    if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
-    const verifiedMerge = (commit) => {
-      const parents = commit?.parents?.nodes;
-      return head && baseHead && parents?.length === 2 && parents[0]?.oid === baseHead && parents[1]?.oid === head
-        ? commit.oid : null;
-    };
-    let mergeHead = verifiedMerge(node.potentialMergeCommit);
-    if (!mergeHead && head && baseHead && node.state === "OPEN" && node.mergeable === "MERGEABLE") {
-      const { owner, repo, number } = pr;
-      const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
-      mergeHead = verifiedMerge(result.data.repository?.object);
-    }
-    return { head, baseRef, baseHead, mergeHead, defaultHead };
+    const mergeHead = verifiedMerge(node.potentialMergeCommit, head, baseHead);
+    return { ...identity, mergeHead, defaultHead };
+  }
+
+  async function workflowMerge({ owner, repo, number }, { mergeHead, head, baseHead, state, mergeable }) {
+    if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return mergeHead;
+    const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
+    return verifiedMerge(result.data.repository?.object, head, baseHead);
   }
 
   async function commitCheckRuns({ owner, repo }, sha) {
@@ -130,6 +133,7 @@ export function createGitHub(executableOrClient, options) {
 
   return {
     commitCheckRuns,
+    workflowMerge,
     /** State of the pull request and its review threads, in one snapshot per page. */
     async pullRequest(pr, { workflowRefs = false } = {}) {
       const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
@@ -158,16 +162,14 @@ export function createGitHub(executableOrClient, options) {
         : null;
       return {
         url: last.url,
-        state: last.state,
         isDraft: last.isDraft,
         mergedAt: last.mergedAt,
         mergeCommit: last.mergeCommit?.oid ?? null,
         mergeQueue,
-        mergeable: last.mergeable,
         mergeState: last.mergeStateStatus,
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
-        ...await revisions(pages.at(-1), pr, workflowRefs),
+        ...revisions(pages.at(-1), pr, workflowRefs),
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -177,7 +179,9 @@ export function createGitHub(executableOrClient, options) {
     },
 
     async diffIdentity(pr, { workflowRefs = false } = {}) {
-      return revisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
+      const current = revisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
+      if (workflowRefs) current.mergeHead = await workflowMerge(pr, current);
+      return current;
     },
 
     async head(pr) {

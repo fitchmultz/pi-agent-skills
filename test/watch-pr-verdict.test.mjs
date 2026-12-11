@@ -1051,6 +1051,28 @@ test("a missing PR head ref cannot poison the PR read; only a missing SHA compar
   }
 });
 
+test("known blockers win before any lookup for a different workflow's missing run", () => {
+  const state = {
+    pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }],
+    workflows: { "ci.yml": "on: pull_request", "firmware.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
+    fail: { endpoint: "/actions/workflows?", status: 503, body: { message: "Unavailable" }, stderr: "gh: HTTP 503" },
+  };
+  const failed = watch([{
+    ...state, runs: [ciRun("pull_request", "failure")], checkRuns: [...reviewersPassed(), check("build", "failure", CI_SUITE)],
+  }]);
+  assert.equal(failed.code, 4, failed.out);
+  const review = watch([{
+    ...state, pullRequest: open({ potentialMergeCommit: null }), checkRuns: reviewersPassed(),
+    threads: [thread("src/main.c", 1, "Please fix")],
+  }], { args: ["--timeout", "120"] });
+  assert.equal(review.code, 3, review.out);
+  for (const result of [failed, review]) {
+    assert.deepEqual(result.sleeps, []);
+    assert.ok(!result.calls.some(({ argv }) => argv.some((arg) =>
+      /object\(expression:|\/compare\/|\/pulls\/418\/files|\/actions\/workflows\?/.test(arg))));
+  }
+});
+
 test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", () => {
   const path = ".github/workflows/firmware.yml";
   const state = {
