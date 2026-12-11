@@ -78,6 +78,8 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "house-notice-without-ui",
     "house-new-tool-exposure",
     "house-switch-command-and-status",
+    "codemode-late-namespace",
+    "model-switch-prompt-identity",
     "fork-codemode-lookups-and-read-values",
     "fork-background-work-host-lifetime",
     "fork-runtime-record-identity-limits",
