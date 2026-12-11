@@ -135,30 +135,19 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
   };
   for (const file of files) {
     const name = basename(file.path);
-    if (file.event === "pull_request_target") {
-      // Today's branch tips aren't the dispatch revision. They can flag a possible
-      // trigger, but neither prove a skip nor promise a run that hasn't appeared.
-      // Fork runs can omit pull_requests. Accept the exact event and path on
-      // this head, but not a run GitHub explicitly ties to a different PR.
-      const ran = runs.some((run) => run.path === file.path && run.event === file.event &&
-        (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef })));
+    // A manual run on the head still covers PR CI. Target runs are a separate
+    // event; fork runs may omit the PR association but must not contradict it.
+    const ran = runs.some((run) => run.path === file.path && (file.event === "pull_request_target"
+      ? run.event === file.event && (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef }))
+      : run.event !== "pull_request_target"));
+    if (!file.canInfer) {
+      // Without the dispatch rules, neither infer a launch nor prove a path skip.
       if (!ran && !expected.unverified.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
         expected.unverified.push(name);
       }
       continue;
     }
     const kind = classifyWorkflow(file, baseRef, diff);
-    const ran = runs.some((run) => run.path === file.path && run.event !== "pull_request_target");
-    // A base-only push can rewrite the test merge without dispatching another
-    // PR event. Don't infer a launch or a skip from a rule that changed there.
-    if (!ran && file.headText !== file.text) {
-      const atHead = classifyWorkflow({ text: file.headText, event: file.event }, baseRef, diff);
-      if (atHead !== kind) {
-        if (kind === "undetermined" || atHead === "undetermined") expected.needsPathProof = true;
-        expected.unverified.push(name);
-        continue;
-      }
-    }
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);

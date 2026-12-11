@@ -19,6 +19,7 @@ const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
 const BASE = "000000000000000000000000000000000000base";
 const merge = (oid, base = BASE, head = HEAD) => ({ oid, parents: { nodes: [{ oid: base }, { oid: head }] } });
+const baseRef = (behindBy, base = BASE, head = HEAD) => ({ compare: { behindBy, baseTarget: { oid: base }, headTarget: { oid: head } } });
 const DURABLE = "Pi Durable Review";
 const CURSOR = "Cursor Automation: PR Bug Review - Maintained Repos";
 const CONFIG = {
@@ -52,6 +53,7 @@ const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418", state: "OPEN", isDraft: false, mergedAt: null,
   mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD,
   baseRefName: "main", baseRefOid: BASE,
+  baseRef: baseRef(0, overrides.baseRefOid, overrides.headRefOid),
   potentialMergeCommit: merge("merge", overrides.baseRefOid, overrides.headRefOid),
   mergeCommit: null, ...overrides,
 });
@@ -896,7 +898,7 @@ test("the verdict block fits a background_command completion notice", () => {
 test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", () => {
   const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
   const state = {
-    pullRequest: open({ changedFiles: 1, baseRefName: "release" }),
+    pullRequest: open({ changedFiles: 1, baseRefName: "release", baseRef: baseRef(1) }),
     defaultHead: "default",
     checkRuns: reviewersPassed(),
     prFiles: [{ filename: "docs/readme.md" }],
@@ -938,7 +940,9 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     },
     runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }])], checkRuns: reviewersPassed(),
   };
-  const newBase = open({ baseRefName: "release", baseRefOid: OLD, potentialMergeCommit: merge("updated", OLD) });
+  const newBase = open({
+    baseRefName: "release", baseRefOid: OLD, baseRef: baseRef(1, OLD), potentialMergeCommit: merge("updated", OLD),
+  });
   for (const [change, name] of [[{ defaultHead: "after" }, "target.yml"], [{ pullRequest: newBase }, "extra.yml"]]) {
     const changed = watch([
       { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
@@ -958,6 +962,36 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
   const forkRun = { ...ciRun("pull_request_target", "success", []), path: ".github/workflows/target.yml" };
   const fork = watch([{ ...state, defaultHead: "after", runs: [...state.runs, forkRun] }]);
   assert.equal(fork.code, 0, fork.out);
+});
+
+test("a base deletion and restoration can leave identical head and merge rules but no dispatch", () => {
+  const ci = { "ci.yml": "on: pull_request" };
+  const restored = { ...ci, "extra.yml": "on: pull_request" };
+  const state = {
+    pullRequest: open({ baseRef: baseRef(2), changedFiles: 1 }),
+    workflowsByRevision: { [HEAD]: restored, merge: restored },
+    checkRuns: reviewersPassed(), runs: [ciRun("pull_request")],
+    prFiles: [{ filename: "docs/notes.md" }],
+  };
+  // The original dispatch only saw ci.yml. GitHub may still report CLEAN.
+  const observed = watch([state], { args: ["--timeout", "180"] });
+  assert.equal(observed.code, 9, observed.out);
+  assert.match(verdict(observed)[0], /cannot verify the workflow triggers at dispatch for extra.yml/);
+  assert.equal(observed.sleeps.length, 1);
+
+  // Neither a disappearance nor a newly matching ignore proves a historical skip.
+  const ignores = { ...ci, "extra.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" };
+  for (const workflowsByRevision of [{ [HEAD]: restored, merge: ci }, { [HEAD]: ignores, merge: ignores }]) {
+    const unknown = watch([{ ...state, workflowsByRevision }]);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  }
+  for (const comparison of [null, baseRef(0, OLD), baseRef(0, BASE, OLD)]) {
+    const unknown = watch([{ ...state, pullRequest: open({ baseRef: comparison }) }]);
+    assert.equal(unknown.code, 9, unknown.out);
+  }
+  const behind = watch([{ ...state, pullRequest: open({ mergeStateStatus: "BEHIND" }) }]);
+  assert.equal(behind.code, 6, behind.out);
 });
 
 test("an Enterprise target workflow can come from the PR base instead of the default branch", () => {

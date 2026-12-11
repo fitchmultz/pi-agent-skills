@@ -227,7 +227,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head),
       facts.mergeHead && facts.defaultHead
-        ? cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}`, () => github.workflowFiles(pr, facts))
+        ? cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${facts.headIncludesBase}`, () => github.workflowFiles(pr, facts))
         : [],
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],

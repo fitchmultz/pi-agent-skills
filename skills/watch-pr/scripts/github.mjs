@@ -13,9 +13,10 @@ const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
 const DIFF = `headRefOid baseRefName baseRefOid`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
-const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
+const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String${workflowRefs ? ",$headRef:String!" : ""}){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
+    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles
+    baseRef{compare(headRef:$headRef){behindBy baseTarget{oid} headTarget{oid}}}` : ""}
     url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
@@ -66,9 +67,9 @@ const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!){
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!,$headIncludesBase:Boolean!){
   repository(owner:$owner,name:$repo){
-    head:object(expression:$head){...workflows}
+    head:object(expression:$head) @skip(if:$headIncludesBase){...workflows}
     pull_request:object(expression:$merge){...workflows}
     pull_request_target:object(expression:$target){...workflows}
     base:object(expression:$base) @include(if:$checkBase){...workflows}
@@ -131,10 +132,12 @@ export function createGitHub(executableOrClient, options) {
     commitCheckRuns,
     /** State of the pull request and its review threads, in one snapshot per page. */
     async pullRequest(pr, { workflowRefs = false } = {}) {
-      const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
+      const variables = workflowRefs ? { ...pr, headRef: `refs/pull/${pr.number}/head` } : pr;
+      const pages = await client.graphql(pullRequestQuery(workflowRefs), variables, { paginate: true });
       const nodes = pages.map((page) => pullRequestNode(page, pr));
       const last = nodes.at(-1);
       const head = last.headRefOid;
+      const comparison = last.baseRef?.compare;
       const prAuthor = last.author?.login ?? null;
       const allThreads = nodes
         .flatMap((node) => node.reviewThreads.nodes)
@@ -167,6 +170,9 @@ export function createGitHub(executableOrClient, options) {
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
         ...await revisions(pages.at(-1), pr, workflowRefs),
+        // CLEAN alone doesn't mean the head includes the base. Bind the comparison to both observed commits.
+        headIncludesBase: last.mergeStateStatus !== "BEHIND" && comparison?.behindBy === 0 &&
+          comparison.baseTarget?.oid === last.baseRefOid && comparison.headTarget?.oid === head,
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -312,27 +318,25 @@ export function createGitHub(executableOrClient, options) {
      * Enterprise Server releases use the PR base. Inspect both candidates there.
      * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
      */
-    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, url }) {
+    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, headIncludesBase, url }) {
       const result = await client.graphql(WORKFLOWS, {
-        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`,
+        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, headIncludesBase,
         merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
         base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      const files = (tree) => new Map((tree?.entries ?? [])
+      const files = (tree, event, canInfer = false) => (tree?.entries ?? [])
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-        .map((entry) => [`.github/workflows/${entry.name}`, entry.object?.text ?? null]));
-      const atHead = files(repository.head);
-      const merged = files(repository.pull_request);
-      const paths = new Set([...merged.keys(), ...atHead.keys()]);
-      const workflows = [...paths].map((path) => ({
-        path, event: "pull_request", text: merged.get(path), headText: atHead.get(path),
-      }));
-      for (const tree of [repository.pull_request_target, repository.base]) {
-        for (const [path, text] of files(tree)) workflows.push({ path, text, event: "pull_request_target" });
-      }
-      return workflows;
+        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));
+      return [
+        ...files(repository.pull_request, "pull_request", headIncludesBase),
+        // If the base moved, a deleted workflow may only be visible on the head.
+        // Neither tree can establish which triggers applied at dispatch.
+        ...files(repository.head, "pull_request"),
+        ...files(repository.pull_request_target, "pull_request_target"),
+        ...files(repository.base, "pull_request_target"),
+      ];
     },
 
     /**

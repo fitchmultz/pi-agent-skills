@@ -79,7 +79,8 @@ if (argv[1] === "graphql") {
       return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
     };
     print({ data: { repository: {
-      head: tree("head"), pull_request: tree("merge"), pull_request_target: tree("target"),
+      ...(field("headIncludesBase") === "false" ? { head: tree("head") } : {}),
+      pull_request: tree("merge"), pull_request_target: tree("target"),
       ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
     } } });
   } else if (query.includes("object(expression")) {

@@ -70,13 +70,12 @@ function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit 
  * - `never`: a push to this pull request does not start it.
  * - `unreadable`: the `on:` section uses YAML this reader does not support.
  *
- * @param {{ text: string|null|undefined, event: string }} file Absent files are undefined; unreadable blobs are null.
+ * @param {{ text: string|null, event: string }} file The revision and event to examine.
  * @param {string} baseRef Pull request base branch.
  * @param {{ changedFiles?: string[], renamedFrom?: Map<string, string>, pathLimit?: number }} diff Complete PR diff.
  * @returns {"always" | "filtered" | "undetermined" | "never" | "unreadable"}
  */
 export function classifyWorkflow({ text, event }, baseRef, diff = {}) {
-  if (text === undefined) return "never";
   if (text === null) return "unreadable";
   try {
     const on = readOn(text, event);
