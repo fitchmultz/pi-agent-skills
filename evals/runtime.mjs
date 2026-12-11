@@ -26,7 +26,7 @@ export async function skillDigest(root) {
   return digest.digest('hex');
 }
 
-export async function createHost({ index = process.env.PI_HOST_INDEX, provider = 'openai-codex', modelId = 'gpt-6-astra', authPath } = {}) {
+export async function createHost({ index = process.env.PI_HOST_INDEX, provider = 'openai-codex', modelId = 'gpt-6.3-astra', authPath } = {}) {
   const url = index ? pathToFileURL(resolve(index)).href : import.meta.resolve('@earendil-works/pi-coding-agent');
   const root = await realpath(fileURLToPath(new URL('..', url)));
   assert.equal(await realpath(fileURLToPath(url)), join(root, 'dist', 'index.js'), 'Select the native SDK index, not a CLI or another package');

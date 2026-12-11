@@ -18,7 +18,7 @@ const answer = text => ({ content: [{ type: 'text', text }], stopReason: 'stop' 
 async function scriptedHost(t, steps, abortFailure) {
   const dir = await mkdtemp(join(tmpdir(), 'pi-eval-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const host = await createHost({ provider: 'openai', authPath: join(dir, 'auth.json') });
+  const host = await createHost({ provider: 'openai', modelId: 'gpt-6.2-astra', authPath: join(dir, 'auth.json') });
   await host.modelRuntime.setRuntimeApiKey('openai', 'fixture-key-never-sent');
   const aiPackagePath = findPackageJSON('@earendil-works/pi-ai', pathToFileURL(host.identity.sdk));
   const aiPackage = JSON.parse(await readFile(aiPackagePath, 'utf8'));

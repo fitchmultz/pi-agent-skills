@@ -8,7 +8,7 @@ Run the offline validation commands in [maintaining-skills.md](maintaining-skill
 
 ## Model access
 
-Live evaluations use the selected host's `ModelRuntime` and configured Pi credentials. The default is `openai-codex/gpt-6-astra` at `max` thinking. Use `--provider openai` for an API key. The exact model must be available; there is no model or provider fallback. A run records the effective model limits and thinking level rather than assuming the vendor's advertised limits apply to this host.
+Live evaluations use the selected host's `ModelRuntime` and configured Pi credentials. The default is `openai-codex/gpt-6.3-astra` at `max` thinking. Use `--provider openai` for an API key. The exact model must be available; there is no model or provider fallback. A run records the effective model limits and thinking level rather than assuming the vendor's advertised limits apply to this host.
 
 ```bash
 npm run eval:model -- --case clarify-and-continue
