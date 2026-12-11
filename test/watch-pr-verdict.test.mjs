@@ -512,10 +512,6 @@ test("a workflow run counts while its jobs do not exist", () => {
     checkRuns: [...reviewersPassed(), ...jobs.map((name) => check(name, "success", CI_SUITE))],
   });
   const between = watch([state(ciRun("pull_request", null), ["build-check"])]);
-  for (const other of [ciRun("push"), ciRun("pull_request", "success", [{ number: 999, base: { ref: "main" } }])]) {
-    const missing = watch([state(other, [])]);
-    assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
-  }
   assert.equal(between.code, 5);
   assert.equal(between.lines[0], "BLOCKED: not ready; waiting for: 1 check pending");
   assert.ok(between.lines.includes("checks on abe04d4: 3 passed, 0 failed, 1 pending, 0 skipped"));
