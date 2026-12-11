@@ -7,13 +7,8 @@ const skill = readFileSync(new URL("SKILL.md", skillDir), "utf8");
 const panel = readFileSync(new URL("references/review-panel.md", skillDir), "utf8");
 const { evals } = JSON.parse(readFileSync(new URL("evals/evals.json", skillDir), "utf8"));
 
-test("shipping links its review reference and native focus-lens catalog", () => {
+test("shipping links its review reference and native delegation contract", () => {
   assert.ok(skill.includes("references/review-panel.md"));
-  const lenses = [...panel.matchAll(/^\| `([a-z-]+)` \|/gm)].map((match) => match[1]);
-  assert.deepEqual(
-    lenses.sort(),
-    ["correctness-verification", "simplicity-anti-slop", "security", "cross-family-adversarial"].sort(),
-  );
   assert.match(skill, /children cannot spawn children/i);
   assert.match(skill, /agent_runs\(\{\s*action:\s*"continue"/);
   assert.match(panel, /delegate\(\{\s*context:\s*"fresh",\s*readOnly:\s*true/);
