@@ -135,20 +135,19 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
   };
   for (const file of files) {
     const name = basename(file.path);
+    // Fork runs can omit pull_requests. Require the event and path on this
+    // head, and reject a run GitHub explicitly ties to a different PR.
+    const ran = runs.some((run) => run.path === file.path && run.event === file.event &&
+      (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef })));
     if (file.event === "pull_request_target") {
       // Today's branch tips aren't the dispatch revision. They can flag a possible
       // trigger, but neither prove a skip nor promise a run that hasn't appeared.
-      // Fork runs can omit pull_requests. Accept the exact event and path on
-      // this head, but not a run GitHub explicitly ties to a different PR.
-      const ran = runs.some((run) => run.path === file.path && run.event === file.event &&
-        (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef })));
       if (!ran && !expected.unverifiedTargets.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
         expected.unverifiedTargets.push(name);
       }
       continue;
     }
     const kind = classifyWorkflow(file, baseRef, diff);
-    const ran = runs.some((run) => run.path === file.path && run.event !== "pull_request_target");
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
