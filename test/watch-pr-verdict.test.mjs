@@ -405,7 +405,7 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(unassociatedNoFiles.lines[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started (workflow run lacks PR association)");
 
-  // Non-literal globs like `**.js` stay undetermined instead of relying on Node glob semantics.
+  // A matching extension under `paths` cannot prove the workflow was skipped.
   const forkGlobWorkflow = watch([{
     ...dispatched("success"),
     workflows: {
@@ -900,18 +900,34 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   push:
     paths-ignore: *not-firmware
 `;
-  const files = ["companion/native.test.ts", "package.json"];
-  const result = watch([{
+  const files = ["companion/native.test.ts", "package.json", "README.md", "docs/setup.md"];
+  const state = {
     pullRequest: open({ changedFiles: files.length }),
     prFiles: files.map((filename) => ({ filename })),
     checkRuns: reviewersPassed(),
-    workflows: { "firmware.yml": firmware },
-    runs: [ciRun("pull_request", "success", [])],
+    workflows: { "firmware.yml": firmware, "ci.yml": "on:\n  pull_request:\n    types: [labeled]\n" },
+    runs: [ciRun("pull_request")],
+  };
+  for (const run of [ciRun("pull_request", "success", []), ciRun("pull_request")]) {
+    const covered = watch([{ ...state, runs: [run] }]);
+    assert.equal(covered.code, 0, covered.out);
+  }
+  // A label run on this very PR does not prove the firmware workflow was skipped.
+  for (const prFiles of [[{ filename: "src/main.c" }], []]) {
+    const result = watch([{ ...state, pullRequest: open({ changedFiles: 1 }), prFiles }]);
+    assert.equal(result.code, 9, result.out);
+    assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
+  }
+  const launched = watch([{
+    ...state, pullRequest: open(), runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }],
   }]);
-  assert.equal(result.code, 0, result.out);
+  assert.equal(launched.code, 0, launched.out);
   const classify = (text, changedFiles = files) => classifyWorkflow(text, "main", { changedFiles }).kind;
-  assert.equal(classify(firmware, [...files, "README.md"]), "filtered");
-  assert.equal(classify(firmware.replace("**.md", "!package.json")), "filtered");
+  assert.equal(classify(firmware), "never");
+  assert.equal(classify(firmware, [...files, "src/main.c"]), "filtered");
+  assert.equal(classify(firmware.replace("**.md", "**.m?")), "filtered");
+  assert.equal(classify(firmware.replace("**.md", "**.m?"), ["package.json"]), "never");
+  assert.equal(classify(firmware.replace("**.md", "!package.json"), ["package.json"]), "filtered");
   assert.equal(classify(firmware.replace("&not-firmware", "*not-firmware")), "unreadable");
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });

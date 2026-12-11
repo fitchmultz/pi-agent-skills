@@ -240,7 +240,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.checks = checks;
     view.queueChecks = queueCheckResult.checks;
     view.expected = expectedChecks({ files, baseRef: facts.baseRef, prNumber: pr.number, runs, required, checks });
-    if (view.expected.undetermined.length > 0 && view.expected.unassociatedUndetermined &&
+    if ((view.expected.needsPathProof || view.expected.unassociatedUndetermined) &&
         facts.baseHead && facts.changedFilesCount != null && facts.changedFilesCount <= 3000) {
       const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}`;
       const changedFiles = await cached(prChangedFiles, diffKey, () =>

@@ -115,9 +115,9 @@ export function partitionChecks(checks, {
  * - `workflows`: workflows that every push to this pull request starts.
  * - `required`: status checks that GitHub requires before a merge.
  * - `missingWorkflows`, `missingRequired`: those with no run or result on the commit.
- * - `undetermined`: workflows with branch or path filters and no run. They count
- *   as skipped only when another run of the same event exists on the commit,
- *   because GitHub creates the runs of one event together.
+ * - `undetermined`: filtered workflows without a run or evidence of a skip.
+ *   For anchored ignores, require path coverage: another pull_request run
+ *   can be for a different activity (e.g. labeled rather than synchronize).
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
 function runMatchesPrEvent(run, { prNumber, baseRef }) {
@@ -131,20 +131,21 @@ function runMatchesPrEvent(run, { prNumber, baseRef }) {
 export function expectedChecks({ files, baseRef, prNumber = null, changedFiles = null, runs, required, checks }) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],
-    undetermined: [], unreadable: [], unassociatedUndetermined: false,
+    undetermined: [], unreadable: [], unassociatedUndetermined: false, needsPathProof: false,
   };
   for (const file of files) {
     const name = basename(file.path);
     const ran = runs.some((run) => run.path === file.path);
-    const { kind, events } = file.text === null
+    const { kind, events, needsPathProof } = file.text === null
       ? { kind: "unreadable", events: [] }
       : classifyWorkflow(file.text, baseRef, { changedFiles });
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
     else if (kind === "unreadable") expected.unreadable.push(name);
-    else if (!runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
+    else if (needsPathProof || !runs.some((run) => events.includes(run.event) && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
+      if (needsPathProof) expected.needsPathProof = true;
       if (runs.some((run) => events.includes(run.event) &&
           (run.event === "pull_request" || run.event === "pull_request_target") &&
           (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {

@@ -7,17 +7,19 @@ const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
+const ANCHORED_IGNORE = Symbol("anchored paths-ignore");
 const GLOB = /[*?+[\]!]/;
 const PATH_GLOB_META = /[*?+[\]!{}\\]/;
 
 /**
  * Evaluates only path patterns whose GitHub Actions semantics are unambiguous:
- * exact literal paths (`flake.nix`) and literal directory prefixes (`nix/**`).
+ * exact paths (`flake.nix`), directory prefixes (`nix/**`) and extensions (`**.md`).
  * Returns `null` for any other pattern so callers leave the workflow undetermined.
  */
 function matchSafePathPattern(file, pattern) {
   if (typeof pattern !== "string" || !pattern || pattern.startsWith("/")) return null;
   if (!PATH_GLOB_META.test(pattern)) return file === pattern;
+  if (/^\*\*\.[\w-]+$/.test(pattern)) return file.endsWith(pattern.slice(2));
   if (pattern.endsWith("/**")) {
     const prefix = pattern.slice(0, -3);
     if (prefix && !PATH_GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
@@ -39,7 +41,7 @@ class Unreadable extends Error {}
  *
  * @param {string} text Workflow file content.
  * @param {string} baseRef Pull request base branch.
- * @returns {{ kind: "always" | "filtered" | "never" | "unreadable", events: string[] }}
+ * @returns {{ kind: "always" | "filtered" | "never" | "unreadable", events: string[], needsPathProof?: boolean }}
  */
 export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
   let on;
@@ -51,6 +53,7 @@ export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
   }
   const events = [];
   let always = false;
+  let needsPathProof = false;
   for (const event of PR_EVENTS) {
     if (!on.has(event)) continue;
     const filters = on.get(event) ?? {};
@@ -82,9 +85,10 @@ export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
           changedFiles.every((file) => patterns.some((pattern) => matchSafePathPattern(file, pattern) === true))) continue;
     }
     events.push(event);
+    if (filters[ANCHORED_IGNORE]) needsPathProof = true;
     if (!filtered) always = true;
   }
-  return { kind: always ? "always" : events.length ? "filtered" : "never", events };
+  return { kind: always ? "always" : events.length ? "filtered" : "never", events, needsPathProof };
 }
 
 function strings(value, fallback) {
@@ -211,8 +215,11 @@ function block(lines, at) {
       // A list's anchor names it for reuse elsewhere; reading it here needs no alias resolution.
       const anchored = key === "paths-ignore" && /^&[\w-]+$/.test(rest);
       [value, index] = mappingValue(lines, index, anchored ? "" : rest);
-      if (anchored && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) {
-        throw new Unreadable("expected an anchored paths-ignore list");
+      if (anchored) {
+        if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+          throw new Unreadable("expected an anchored paths-ignore list");
+        }
+        result[ANCHORED_IGNORE] = true;
       }
       result[key] = value;
     }
