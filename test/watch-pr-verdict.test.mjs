@@ -922,6 +922,8 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     ...state, pullRequest: open(), runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }],
   }]);
   assert.equal(launched.code, 0, launched.out);
+  const plain = firmware.replace("&not-firmware", "");
+  assert.equal(classifyWorkflow(plain, "main").needsPathProof, true);
   const classify = (text, changedFiles = files) => classifyWorkflow(text, "main", { changedFiles }).kind;
   assert.equal(classify(firmware), "never");
   assert.equal(classify(firmware, [...files, "src/main.c"]), "filtered");

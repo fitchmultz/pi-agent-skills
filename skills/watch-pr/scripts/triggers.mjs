@@ -7,7 +7,6 @@ const PR_EVENTS = ["pull_request", "pull_request_target"];
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
 const FILTER_KEYS = ["branches-ignore", "paths", "paths-ignore"];
-const ANCHORED_IGNORE = Symbol("anchored paths-ignore");
 const GLOB = /[*?+[\]!]/;
 const PATH_GLOB_META = /[*?+[\]!{}\\]/;
 
@@ -85,7 +84,7 @@ export function classifyWorkflow(text, baseRef, { changedFiles = null } = {}) {
           changedFiles.every((file) => patterns.some((pattern) => matchSafePathPattern(file, pattern) === true))) continue;
     }
     events.push(event);
-    if (filters[ANCHORED_IGNORE]) needsPathProof = true;
+    if ("paths-ignore" in filters) needsPathProof = true;
     if (!filtered) always = true;
   }
   return { kind: always ? "always" : events.length ? "filtered" : "never", events, needsPathProof };
@@ -215,11 +214,8 @@ function block(lines, at) {
       // A list's anchor names it for reuse elsewhere; reading it here needs no alias resolution.
       const anchored = key === "paths-ignore" && /^&[\w-]+$/.test(rest);
       [value, index] = mappingValue(lines, index, anchored ? "" : rest);
-      if (anchored) {
-        if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
-          throw new Unreadable("expected an anchored paths-ignore list");
-        }
-        result[ANCHORED_IGNORE] = true;
+      if (anchored && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) {
+        throw new Unreadable("expected an anchored paths-ignore list");
       }
       result[key] = value;
     }

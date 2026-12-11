@@ -116,7 +116,7 @@ export function partitionChecks(checks, {
  * - `required`: status checks that GitHub requires before a merge.
  * - `missingWorkflows`, `missingRequired`: those with no run or result on the commit.
  * - `undetermined`: filtered workflows without a run or evidence of a skip.
- *   For anchored ignores, require path coverage: another pull_request run
+ *   For paths-ignore, require path coverage: another pull_request run
  *   can be for a different activity (e.g. labeled rather than synchronize).
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
