@@ -42,7 +42,7 @@ Fitch Pi's CLI supplies `change_dir` and `/cwd` through `builtin:change-working-
 
 A tool that is missing from the active list can be deferred. Before you call it unavailable or substitute another tool:
 
-- Search with `tool_search`, which loads `deferred` and `codemode` tools. Codemode scripts call them directly.
+- Use `tool_search` for `deferred` and `codemode` tools. It loads matches or, on the fork, can return inline declarations for codemode. Scripts can call registered tools of either exposure directly.
 - For a `connecting` namespace, a named codemode lookup waits for its tools; a broad search can miss them. Check any advertised catalog, such as an MCP gateway.
 - An inactive direct tool cannot be loaded this way. Extensions choose deferred exposure per tool on both hosts. Instruction groups and `discover_tools` no longer exist on either host; see `references/current-version-hazards.md`.
 
