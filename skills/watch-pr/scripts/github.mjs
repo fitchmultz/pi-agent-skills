@@ -10,11 +10,13 @@ export { QueryError, login, readTogether };
 const PR_FILE_LIMIT = 3000;
 
 const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
-const REVISIONS = `state mergeable headRefOid baseRefName baseRefOid potentialMergeCommit{${MERGE_COMMIT}}`;
-const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
-  repository(owner:$owner,name:$repo){defaultBranchRef{target{oid}} pullRequest(number:$number){
-    ${REVISIONS}
-    url isDraft mergedAt mergeStateStatus reviewDecision changedFiles
+const DIFF = `headRefOid baseRefName baseRefOid`;
+const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
+const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
+const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
+  repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
+    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
+    url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
@@ -56,8 +58,10 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
 }`;
-const DIFF_IDENTITY = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){defaultBranchRef{target{oid}} pullRequest(number:$number){${REVISIONS}}}
+const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
+    ${DIFF} ${workflowRefs ? `state mergeable ${POTENTIAL_MERGE}` : ""}
+  }}
 }`;
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
@@ -99,9 +103,10 @@ export function createGitHub(executableOrClient, options) {
     return node;
   }
 
-  async function revisions(page, pr) {
+  async function revisions(page, pr, workflowRefs) {
     const node = pullRequestNode(page, pr);
     const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead } = node;
+    if (!workflowRefs) return { head, baseRef, baseHead };
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
     const verifiedMerge = (commit) => {
       const parents = commit?.parents?.nodes;
@@ -125,8 +130,8 @@ export function createGitHub(executableOrClient, options) {
   return {
     commitCheckRuns,
     /** State of the pull request and its review threads, in one snapshot per page. */
-    async pullRequest(pr) {
-      const pages = await client.graphql(PULL_REQUEST, pr, { paginate: true });
+    async pullRequest(pr, { workflowRefs = false } = {}) {
+      const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
       const nodes = pages.map((page) => pullRequestNode(page, pr));
       const last = nodes.at(-1);
       const head = last.headRefOid;
@@ -161,7 +166,7 @@ export function createGitHub(executableOrClient, options) {
         mergeState: last.mergeStateStatus,
         reviewDecision: last.reviewDecision || null,
         author: prAuthor,
-        ...await revisions(pages.at(-1), pr),
+        ...await revisions(pages.at(-1), pr, workflowRefs),
         changedFilesCount: typeof last.changedFiles === "number" ? last.changedFiles : null,
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
@@ -170,8 +175,8 @@ export function createGitHub(executableOrClient, options) {
       };
     },
 
-    async diffIdentity(pr) {
-      return revisions(await client.graphql(DIFF_IDENTITY, pr), pr);
+    async diffIdentity(pr, { workflowRefs = false } = {}) {
+      return revisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
     },
 
     async head(pr) {

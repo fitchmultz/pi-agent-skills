@@ -1200,12 +1200,28 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
     ],
     comments: [greptilePass],
   };
-  const ready = watch([state], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
+  // Only the PR head and base matter here. An unrelated default-branch push
+  // and an unavailable test merge must not trigger workflow discovery.
+  const release = {
+    ...state,
+    pullRequest: open({ baseRefName: "release", potentialMergeCommit: null, changedFiles: 1 }),
+    defaultHead: "before", confirmDefaultHead: "after", confirmMerge: merge("new"),
+    workflows: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
+  };
+  const options = { repo: "acme/app", args: ["--once", "--required-checks-only"] };
+  const ready = watch([release], options);
   assert.equal(ready.code, 0, ready.out);
+  assert.ok(!ready.calls.some(({ argv }) => argv.some((arg) =>
+    /defaultBranchRef|potentialMergeCommit|object\(expression:|\/pulls\/418\/files/.test(arg))));
   assert.equal(ready.lines[0], "READY");
   assert.ok(ready.lines.includes(`checks on ${HEAD.slice(0, 7)}: 2 passed, 0 failed, 0 pending, 0 skipped, 2 optional`));
   assert.ok(ready.lines.includes("  optional (ignored): Optional Deploy (waiting), Cancelled Bench (cancelled)"));
   assert.ok(ready.lines.includes("expected checks: all required present (1 required check; --required-checks-only)"));
+  for (const move of [{ confirmHead: OLD }, { confirmBaseHead: OLD }, { confirmBaseRef: "main" }]) {
+    const stale = watch([{ ...release, ...move }], options);
+    assert.equal(stale.code, 5, stale.out);
+    assert.match(stale.lines[0], /PR (head|base) changed during the read/);
+  }
 
   // Settles on poll transition as soon as the required check passes, while a manual-approval deploy job stays waiting.
   const poll1 = {

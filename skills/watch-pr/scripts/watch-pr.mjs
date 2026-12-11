@@ -143,6 +143,7 @@ function displayShas(...shas) {
 
 async function watch(pr, options, { settingsPath, settings, env }) {
   const { interval, sha, requiredChecksOnly, once } = options;
+  const workflowRefs = !requiredChecksOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
   const client = createGhClient(executable, { env, host: pr.host });
@@ -173,7 +174,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const timedOut = () => remaining() === 0;
 
   async function observe() {
-    const facts = await github.pullRequest(pr);
+    const facts = await github.pullRequest(pr, { workflowRefs });
     const view = {
       pr,
       startHead,
@@ -300,7 +301,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         outcome = assess(view, { firstLook: !once && !seen.has(view.facts.head) });
         // A push or base retarget during the reads would make READY describe a stale PR diff.
         if (outcome.kind === "ready") {
-          const current = await github.diffIdentity(pr);
+          const current = await github.diffIdentity(pr, { workflowRefs });
           if (current.head !== view.facts.head) {
             if (once || timedOut()) {
               view.confirmedHead = current.head;
@@ -310,7 +311,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             }
           } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
-          } else if (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead) {
+          } else if (workflowRefs && (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead)) {
             outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
           }
         }
