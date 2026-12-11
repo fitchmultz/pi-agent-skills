@@ -303,10 +303,12 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         // A push or base retarget during the reads would make READY describe a stale PR diff.
         if (outcome.kind === "ready") {
           const current = await github.diffIdentity(pr);
-          if (current.head !== view.facts.head ||
-              (current.baseRef && current.baseRef !== view.facts.baseRef) ||
+          if (current.head !== view.facts.head) {
+            if (once || timedOut()) outcome = { kind: "waiting", waiting: ["PR head changed during the read"] };
+            else continue;
+          } else if ((current.baseRef && current.baseRef !== view.facts.baseRef) ||
               (current.baseHead && view.facts.baseHead && current.baseHead !== view.facts.baseHead)) {
-            continue;
+            outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
           }
         }
         seen.add(view.facts.head);

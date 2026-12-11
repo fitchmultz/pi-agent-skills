@@ -447,6 +447,17 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(verdict(forkRetargeted)[0],
     "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association)");
 
+  // Under --once, a base move during READY confirmation exits 5 immediately instead of re-polling.
+  const onceBaseMoved = watch([{
+    ...dispatched("success"),
+    workflows: multiBranchWorkflows,
+    pullRequest: open({ baseRefName: "main", baseRefOid: "1111111111111111111111111111111111111111" }),
+    confirmBaseHead: "2222222222222222222222222222222222222222",
+    runs: [ciRun("pull_request")],
+  }], { args: ["--once"] });
+  assert.equal(onceBaseMoved.code, 5, onceBaseMoved.out);
+  assert.equal(onceBaseMoved.lines[0], "BLOCKED: not ready; waiting for: PR base changed during the read");
+
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
   const registered = watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);
   assert.equal(registered.code, 0);
