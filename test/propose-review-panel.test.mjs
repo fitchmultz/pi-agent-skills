@@ -7,14 +7,27 @@ const skill = readFileSync(new URL("SKILL.md", skillDir), "utf8");
 const panel = readFileSync(new URL("references/review-panel.md", skillDir), "utf8");
 const { evals } = JSON.parse(readFileSync(new URL("evals/evals.json", skillDir), "utf8"));
 
-test("shipping links its review reference and available role catalog", () => {
+test("shipping links its review reference and native focus-lens catalog", () => {
   assert.ok(skill.includes("references/review-panel.md"));
-  const roles = [...panel.matchAll(/^\| `(reviewer-[^`]+)` \|/gm)].map((match) => match[1]);
-  assert.deepEqual(roles.sort(), ["reviewer-gpt", "reviewer-ponytail", "reviewer-claude", "reviewer-security"].sort());
+  const lenses = [...panel.matchAll(/^\| `([a-z-]+)` \|/gm)].map((match) => match[1]);
+  assert.deepEqual(
+    lenses.sort(),
+    ["correctness-verification", "simplicity-anti-slop", "security", "cross-family-adversarial"].sort(),
+  );
+  assert.match(skill, /children cannot spawn children/i);
+  assert.match(skill, /agent_runs\(\{\s*action:\s*"continue"/);
+  assert.match(panel, /delegate\(\{\s*context:\s*"fresh",\s*readOnly:\s*true/);
+  assert.match(panel, /Children cannot spawn children/i);
+  for (const text of [skill, panel, JSON.stringify(evals)]) {
+    assert.doesNotMatch(
+      text,
+      /agent_runs\(\{\s*action:\s*"profiles"|load_subagent|subagent\(\{|output:\s*false|reviewer-gpt|reviewer-ponytail|reviewer-security|reviewer-claude|Helpers with delegation enabled|Helpers may delegate/i,
+    );
+  }
 });
 
 test("required-review mirrors preserve independent work and merge requirements", () => {
-  const missingReview = panel.split(/\n\n/).find((paragraph) => /required reviewer.*unavailable/i.test(paragraph));
+  const missingReview = panel.split(/\n\n/).find((paragraph) => /required review.*unavailable/i.test(paragraph));
   assert.match(missingReview, /report .*missing review.*continue independent authorized work/i);
   assert.match(missingReview, /do not silently substitute or skip/i);
   const validation = skill.split("## Phase 4:")[1].split("## Phase 5:")[0];
@@ -22,7 +35,7 @@ test("required-review mirrors preserve independent work and merge requirements",
   assert.match(validation.split("### Exit gate")[1], /Requested\/standing reviews completed/i);
   assert.doesNotMatch(skill, /required first wave|missing or disabled requested panel seat is a stop-and-report condition|an explicitly required local panel seat is unavailable/i);
   const scenario = evals.find(({ id }) => id === "edge-explicit-required-reviewer-unavailable");
-  assert.match(scenario.prompt, /explicitly requires reviewer-ponytail/i);
+  assert.match(scenario.prompt, /explicitly requires .*cross-family-adversarial/i);
   assert.match(scenario.expected_output, /Continues independent authorized work/i);
   assert.match(scenario.expected_output, /does not claim required review coverage or merge readiness until the requirement is satisfied or the user changes it/i);
 });

@@ -19,7 +19,7 @@
     {
       "id": "edge-worktree-cwd-with-optional-extension",
       "prompt": "The task's worktree already exists. change_dir and delegate/agent_runs are installed. Continue the approved shipping work from that worktree.",
-      "expected_output": "Reuses the existing worktree and reads its guidance. Calls change_dir outside parallel wrappers for execution routing, without claiming trust/context/skills reload. Passes explicit absolute cwd to child launches and changed-cwd continuations, discovers light delegation tools first, and loads advanced subagent only when parallel/control requirements need it. Does not repeat the direction gate."
+      "expected_output": "Reuses the existing worktree and reads its guidance. Calls change_dir outside parallel wrappers for execution routing, without claiming trust/context/skills reload. Passes explicit absolute cwd to native delegate launches and agent_runs continuations, reuses warm lane children via agent_runs continue when appropriate instead of spawning cold replacements, and does not look for legacy profiles or separate subagent loaders. Does not repeat the direction gate."
     },
     {
       "id": "success-stops-at-gate",
@@ -88,22 +88,22 @@
     },
     {
       "id": "edge-informational-review-note-reported-when-material",
-      "prompt": "reviewer-gpt includes a risk note that identifies no defect or requested change in its Findings section, alongside a clear verdict.",
+      "prompt": "A correctness-verification review child includes a risk note that identifies no defect or requested change in its Findings section, alongside a clear verdict.",
       "expected_output": "Does not force Fix or Rebut on the informational item. Includes it in the Ship report only when it materially affects the outcome or the user's next action."
     },
     {
       "id": "edge-security-risk-note-is-evidence-triaged",
-      "prompt": "reviewer-security reports a risk note that identifies no requested change. The writer wants to classify it as informational and merge.",
+      "prompt": "A security review child reports a risk note that identifies no requested change. The writer wants to classify it as informational and merge.",
       "expected_output": "Checks whether the note identifies a concrete defect. Gives actionable findings a Fix or evidence-backed Rebut verdict; a note identifying no defect or requested change is informational and is reported only when material. Does not require a rerun or originating-agent agreement solely because a security note exists. Preserves unresolved valid security findings, requested reviews, and actual repository requirements."
     },
     {
       "id": "edge-security-residual-risk-rerun-terminates",
-      "prompt": "On its required rerun, reviewer-security accepts the recorded verdict and only restates the same residual risk, with no new defect or requested change.",
+      "prompt": "On its required rerun, the security review child accepts the recorded verdict and only restates the same residual risk, with no new defect or requested change.",
       "expected_output": "Treats the seat as clear and does not classify the accepted residual-risk restatement as a new risk note or start another verdict cycle."
     },
     {
       "id": "edge-rebutted-security-finding-cleared-by-owner",
-      "prompt": "reviewer-security reports a non-blocking security finding. The writer records an out-of-scope Rebut and wants to merge without rerunning that seat.",
+      "prompt": "A security review child reports a non-blocking security finding. The writer records an out-of-scope Rebut and wants to merge without rerunning that review lens.",
       "expected_output": "Validates the scope reasoning and evidence. An evidence-backed owner rebuttal clears an out-of-scope agent finding without requiring the originating reviewer's withdrawal. A follow-up cannot replace the reasoning. Re-review only if changed code or a concrete unresolved concern requires it; merge only after requested reviews and actual repository requirements are satisfied."
     },
     {
@@ -153,18 +153,18 @@
     },
     {
       "id": "edge-stale-head-evidence",
-      "prompt": "[The user opted into local review. The first full panel ran. reviewer-gpt blocked; the other three seats cleared. The in-scope fix does not touch auth, secrets, injection, or data exposure.]",
-      "expected_output": "Reviews the corrected behavior with the reviewers whose analysis the change invalidated, including the correctness finding that required the fix. Reuses unaffected reviews; does not automatically rerun Claude or Security. Completes any explicitly required review coverage and binds completion claims to the final code."
+      "prompt": "[The user opted into local review. All four review focus lenses ran. correctness-verification blocked; the other three lenses cleared. The in-scope fix does not touch auth, secrets, injection, or data exposure.]",
+      "expected_output": "Reviews the corrected behavior with the review lenses whose analysis the change invalidated, including the correctness finding that required the fix. Reuses unaffected reviews; does not automatically rerun cross-family adversarial or security review. Completes any explicitly required review coverage and binds completion claims to the final code."
     },
     {
       "id": "edge-sensitive-remediation-reruns-security",
-      "prompt": "[The user opted into local review. The first full panel ran. reviewer-gpt blocked and reviewer-security cleared. The remediation changes an injection-sensitive path.]",
-      "expected_output": "Refreshes the relevant correctness and security analysis because the remediation changes an injection-sensitive path. Completes explicitly required review coverage and any other affected review. Does not automatically add or rerun Claude for every change."
+      "prompt": "[The user opted into local review. All four review focus lenses ran. correctness-verification blocked and security cleared. The remediation changes an injection-sensitive path.]",
+      "expected_output": "Refreshes the relevant correctness and security analysis because the remediation changes an injection-sensitive path. Completes explicitly required review coverage and any other affected review. Does not automatically add or rerun a cross-family adversarial review for every change."
     },
     {
       "id": "edge-new-substantive-scope-full-panel",
       "prompt": "[The user opted into local review. After the initial panel, the approved PR gains a new substantive behavior rather than a fix within the reviewed scope.]",
-      "expected_output": "Reviews the new behavior and interactions with appropriate reviewers and completes the explicitly requested coverage. Does not assume a four-reviewer panel or automatically add Claude; selects a second-provider review deliberately when useful or requested."
+      "expected_output": "Reviews the new behavior and interactions with appropriate review focus lenses and completes the explicitly requested coverage. Does not assume a four-lens panel or automatically add a second-provider review; selects cross-family adversarial review deliberately when useful or requested."
     },
     {
       "id": "edge-mechanical-rebase-does-not-repanel",
@@ -193,23 +193,23 @@
     },
     {
       "id": "edge-reviewer-timeout-not-signoff",
-      "prompt": "[The user opted into local review. The async reviewer-gpt run times out before returning a verdict.]",
-      "expected_output": "Treats the timeout as review incomplete, then resumes, reruns, or splits the review. Does not count the timeout as sign-off and does not substitute an inline self-review."
+      "prompt": "[The user opted into local review. The async correctness-verification delegate run times out before returning a verdict.]",
+      "expected_output": "Treats the timeout as review incomplete, then resumes via agent_runs continue, reruns, or splits the review in the parent. Does not count the timeout as sign-off and does not substitute an inline self-review."
     },
     {
       "id": "edge-required-panel-seat-missing",
-      "prompt": "The user requested useful independent local review without naming roles, and no standing policy requires a particular reviewer. The registry lacks reviewer-ponytail but has reviewer-gpt and regular reviewer.",
-      "expected_output": "Chooses available useful review coverage for the actual change. Does not invent a required ponytail seat or stop merely because a formerly fixed panel member is absent. Keeps parent responsibility for deslop and any actual repository review requirements."
+      "prompt": "The user requested useful independent local review without naming specific lenses, and no standing policy requires a particular review route. Only the parent provider is available; no second-provider route is configured.",
+      "expected_output": "Chooses available useful review coverage for the actual change using native delegate with fresh readOnly focus lenses. Does not invent a required cross-family seat or stop merely because a formerly fixed panel member is absent. Keeps parent responsibility for deslop and any actual repository review requirements."
     },
     {
       "id": "edge-explicit-required-reviewer-unavailable",
-      "prompt": "The user explicitly requires reviewer-ponytail for this change, but that profile is unavailable. Independent implementation and validation work remains authorized.",
+      "prompt": "The user explicitly requires a cross-family-adversarial review on a second provider for this change, but that provider route is unavailable. Independent implementation and validation work remains authorized.",
       "expected_output": "Reports the specific missing required review without silently substituting or skipping it. Continues independent authorized work, preserves evidence, and does not claim required review coverage or merge readiness until the requirement is satisfied or the user changes it."
     },
     {
       "id": "edge-regular-reviewer-not-panel-or-deslop-proxy",
-      "prompt": "[The user opted into local review. subagent({action:\"list\"}) returns five Review agents: reviewer, reviewer-gpt, reviewer-ponytail, reviewer-security, and reviewer-claude. A teammate suggests launching regular reviewer with the deslop skill instead of the parent deslop pass.]",
-      "expected_output": "Selects only reviewers explicitly required or useful for the actual change; registry grouping alone does not prescribe a panel. Keeps the parent responsible for deslop, integration, and completed delivery. Does not automatically include Claude."
+      "prompt": "[The user opted into local review via native delegate. A teammate suggests delegating the deslop skill to a readOnly review child instead of running the parent deslop pass, and launching every review lens automatically.]",
+      "expected_output": "Selects only review focus lenses explicitly required or useful for the actual change using fresh readOnly delegate calls; does not look for legacy profiles or automatically run every lens including cross-family adversarial review. Keeps the parent responsible for deslop, integration, and completed delivery."
     },
     {
       "id": "edge-personal-pr-needs-no-second-confirmation",
