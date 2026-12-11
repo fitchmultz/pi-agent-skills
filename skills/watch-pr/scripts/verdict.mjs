@@ -118,7 +118,7 @@ export function partitionChecks(checks, {
  * - `undetermined`: filtered workflows without a run or evidence of a skip.
  *   For paths-ignore, require path coverage: another pull_request run
  *   can be for a different activity (e.g. labeled rather than synchronize).
- * - `unverifiedTargets`: potential target triggers with no corresponding run on this PR.
+ * - `unverified`: missing runs whose trigger at dispatch cannot be established.
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
 function runMatchesPrEvent(run, { prNumber, baseRef }) {
@@ -131,7 +131,7 @@ function runMatchesPrEvent(run, { prNumber, baseRef }) {
 export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }, diff) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],
-    undetermined: [], unreadable: [], unverifiedTargets: [], unassociatedUndetermined: false, needsPathProof: false,
+    undetermined: [], unreadable: [], unverified: [], unassociatedUndetermined: false, needsPathProof: false,
   };
   for (const file of files) {
     const name = basename(file.path);
@@ -142,13 +142,23 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
       // this head, but not a run GitHub explicitly ties to a different PR.
       const ran = runs.some((run) => run.path === file.path && run.event === file.event &&
         (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef })));
-      if (!ran && !expected.unverifiedTargets.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
-        expected.unverifiedTargets.push(name);
+      if (!ran && !expected.unverified.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
+        expected.unverified.push(name);
       }
       continue;
     }
     const kind = classifyWorkflow(file, baseRef, diff);
     const ran = runs.some((run) => run.path === file.path && run.event !== "pull_request_target");
+    // A base-only push can rewrite the test merge without dispatching another
+    // PR event. Don't infer a launch or a skip from a rule that changed there.
+    if (!ran && file.headText !== file.text) {
+      const atHead = classifyWorkflow({ text: file.headText, event: file.event }, baseRef, diff);
+      if (atHead !== kind) {
+        if (kind === "undetermined" || atHead === "undetermined") expected.needsPathProof = true;
+        expected.unverified.push(name);
+        continue;
+      }
+    }
     if (kind === "always") expected.workflows.push(name);
     if (ran || kind === "never") continue;
     if (kind === "always") expected.missingWorkflows.push(name);
@@ -350,8 +360,8 @@ export function assess({
   if (!enforceRequiredOnly && (!facts.mergeHead || !facts.defaultHead)) {
     absent.push("cannot verify the merge or default-branch revision for workflow triggers");
   }
-  if (!enforceRequiredOnly && expected.unverifiedTargets.length) {
-    absent.push(`no pull_request_target run for ${some(expected.unverifiedTargets)} on this PR; cannot verify the workflow at dispatch`);
+  if (!enforceRequiredOnly && expected.unverified.length) {
+    absent.push(`cannot verify the workflow triggers at dispatch for ${some(expected.unverified)} (no run on this PR)`);
   }
   if (!enforceRequiredOnly && expected.undetermined.length) {
     const suffix = expected.unassociatedUndetermined
@@ -441,7 +451,7 @@ function expectedLine(expected, { requiredChecksOnly = false } = {}) {
   if (enforceRequiredOnly) {
     return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
   }
-  const unknown = [...expected.undetermined, ...expected.unreadable, ...expected.unverifiedTargets];
+  const unknown = [...expected.undetermined, ...expected.unreadable, ...expected.unverified];
   if (unknown.length) return `expected checks: unknown for ${some(unknown)} (no run on this commit)`;
   const known = [];
   if (expected.workflows.length) known.push(`${plural(expected.workflows.length, "workflow")} that every push starts`);

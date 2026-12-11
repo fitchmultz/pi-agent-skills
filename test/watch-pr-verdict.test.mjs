@@ -907,8 +907,8 @@ test("PR workflows use the verified merge tree, target workflows use the default
     },
   };
   const missing = watch([state]);
-  assert.equal(missing.code, 5, missing.out);
-  assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
+  assert.equal(missing.code, 9, missing.out);
+  assert.match(missing.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml, target.yml/);
   const green = {
     ...state,
     runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }]), {
@@ -924,33 +924,36 @@ test("PR workflows use the verified merge tree, target workflows use the default
     assert.equal(changed.code, 5, changed.out);
     assert.match(changed.lines[0], /workflow revision changed/);
   }
-  const delayed = watch([{
-    ...green, confirmMerge: merge("new-merge"),
-  }, {
-    ...green, pullRequest: open({ potentialMergeCommit: merge("new-merge") }),
-    workflowsByRevision: { "new-merge": { "extra.yml": "on: pull_request" } },
-  }], { args: ["--interval", "30", "--timeout", "60"] });
-  assert.equal(delayed.code, 5, delayed.out);
-  assert.match(verdict(delayed)[0], /no run of 1 workflow \(extra.yml\)/);
 });
 
-test("a target workflow added after dispatch cannot create a missing run on the same PR head", () => {
+test("a target workflow or PR workflow added after dispatch cannot create a missing run on the same PR head", () => {
+  const ci = { "ci.yml": "on: pull_request" };
   const state = {
     pullRequest: open({ baseRefName: "release" }),
     defaultHead: "before",
     workflowsByRevision: {
-      merge: { "ci.yml": "on: pull_request" },
+      [HEAD]: ci, merge: ci,
+      updated: { ...ci, "extra.yml": "on: pull_request" },
       after: { "target.yml": "on: pull_request_target" },
     },
     runs: [ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" } }])], checkRuns: reviewersPassed(),
   };
-  const changed = watch([
-    { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
-    { ...state, defaultHead: "after" },
-  ], { args: ["--timeout", "120"] });
-  assert.equal(changed.code, 9, changed.out);
-  assert.match(verdict(changed)[0], /no pull_request_target run for target.yml/);
-  assert.equal(changed.sleeps.length, 1);
+  const newBase = open({ baseRefName: "release", baseRefOid: OLD, potentialMergeCommit: merge("updated", OLD) });
+  for (const [change, name] of [[{ defaultHead: "after" }, "target.yml"], [{ pullRequest: newBase }, "extra.yml"]]) {
+    const changed = watch([
+      { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
+      { ...state, ...change },
+    ], { args: ["--timeout", "120"] });
+    assert.equal(changed.code, 9, changed.out);
+    assert.ok(verdict(changed)[0].includes(`cannot verify the workflow triggers at dispatch for ${name}`), changed.out);
+    assert.equal(changed.sleeps.length, 1);
+  }
+
+  const registered = watch([{
+    ...state, pullRequest: newBase,
+    runs: [...state.runs, { ...ciRun("workflow_dispatch"), path: ".github/workflows/extra.yml" }],
+  }]);
+  assert.equal(registered.code, 0, registered.out);
 
   const forkRun = { ...ciRun("pull_request_target", "success", []), path: ".github/workflows/target.yml" };
   const fork = watch([{ ...state, defaultHead: "after", runs: [...state.runs, forkRun] }]);
@@ -971,7 +974,7 @@ test("an Enterprise target workflow can come from the PR base instead of the def
   const options = { env: { GH_HOST: "git.example.org" } };
   const unknown = watch([state], options);
   assert.equal(unknown.code, 9, unknown.out);
-  assert.match(unknown.lines[0], /no pull_request_target run for ci.yml, release.yml/);
+  assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml, release.yml/);
   assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
   const target = ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]);
   const ready = watch([{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }], options);

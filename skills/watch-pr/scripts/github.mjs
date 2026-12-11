@@ -54,13 +54,17 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
   }}
 }`;
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
+}`;
+const DIFF_IDENTITY = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){defaultBranchRef{target{oid}} pullRequest(number:$number){${REVISIONS}}}
 }`;
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!){
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!){
   repository(owner:$owner,name:$repo){
+    head:object(expression:$head){...workflows}
     pull_request:object(expression:$merge){...workflows}
     pull_request_target:object(expression:$target){...workflows}
     base:object(expression:$base) @include(if:$checkBase){...workflows}
@@ -167,11 +171,11 @@ export function createGitHub(executableOrClient, options) {
     },
 
     async diffIdentity(pr) {
-      return revisions(await client.graphql(HEAD, pr), pr);
+      return revisions(await client.graphql(DIFF_IDENTITY, pr), pr);
     },
 
     async head(pr) {
-      return (await this.diffIdentity(pr)).head;
+      return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
     },
 
     /**
@@ -303,21 +307,27 @@ export function createGitHub(executableOrClient, options) {
      * Enterprise Server releases use the PR base. Inspect both candidates there.
      * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
      */
-    async workflowFiles(pr, { mergeHead, defaultHead, baseHead, url }) {
+    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, url }) {
       const result = await client.graphql(WORKFLOWS, {
-        owner: pr.owner, repo: pr.repo, merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`,
+        merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
         base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      const files = (tree, event) => (tree?.entries ?? [])
+      const files = (tree) => new Map((tree?.entries ?? [])
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event }));
-      return [
-        ...files(repository.pull_request, "pull_request"),
-        ...files(repository.pull_request_target, "pull_request_target"),
-        ...files(repository.base, "pull_request_target"),
-      ];
+        .map((entry) => [`.github/workflows/${entry.name}`, entry.object?.text ?? null]));
+      const atHead = files(repository.head);
+      const merged = files(repository.pull_request);
+      const paths = new Set([...merged.keys(), ...atHead.keys()]);
+      const workflows = [...paths].map((path) => ({
+        path, event: "pull_request", text: merged.get(path), headText: atHead.get(path),
+      }));
+      for (const tree of [repository.pull_request_target, repository.base]) {
+        for (const [path, text] of files(tree)) workflows.push({ path, text, event: "pull_request_target" });
+      }
+      return workflows;
     },
 
     /**
