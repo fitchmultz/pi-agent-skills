@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createGhClient } from "../skills/watch-pr/scripts/gh-client.mjs";
 
 const scripts = new URL("../skills/watch-pr/scripts/", import.meta.url);
-const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs", import.meta.url), "utf8");
+const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs.tmpl", import.meta.url), "utf8");
 const fakeClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
 const sha = "78acb52e0c871e5593e7be549be5c616d1ebbb63";
 const org = "0m123work0";

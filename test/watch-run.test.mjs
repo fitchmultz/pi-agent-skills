@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-run.mjs", import.meta.url));
 const fastClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
-const fixture = readFileSync(new URL("./fixtures/watch-run-gh.mjs", import.meta.url), "utf8");
+const fixture = readFileSync(new URL("./fixtures/watch-run-gh.mjs.tmpl", import.meta.url), "utf8");
 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const RUN_ID = "42858443183";

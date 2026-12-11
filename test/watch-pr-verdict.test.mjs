@@ -13,7 +13,7 @@ import { classifyWorkflow } from "../skills/watch-pr/scripts/triggers.mjs";
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-pr.mjs", import.meta.url));
 const threadsScript = fileURLToPath(new URL("../skills/watch-pr/scripts/pr-threads.mjs", import.meta.url));
 const fastClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
-const fixture = readFileSync(new URL("./fixtures/watch-pr-verdict-gh.mjs", import.meta.url), "utf8");
+const fixture = readFileSync(new URL("./fixtures/watch-pr-verdict-gh.mjs.tmpl", import.meta.url), "utf8");
 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
