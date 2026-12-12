@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.67"
-  last-verified-pi: "1.9.1"
-  fork-source: "4c976cc93e4c615e9d7d255ed6c6e6d414443fb2"
+  version: "5.0.68"
+  last-verified-pi: "1.10.0"
+  fork-source: "bfec6841527943c5dba09391eed4b710bd97dd7b"
 ---
 
 # Pi development
@@ -42,8 +42,8 @@ Fitch Pi's CLI supplies `change_dir` and `/cwd` through `builtin:change-working-
 
 A tool that is missing from the active list can be deferred. Before you call it unavailable or substitute another tool:
 
-- Search with `tool_search`, which loads `deferred` and `codemode` tools. Codemode scripts call them directly.
-- Check any advertised catalog, such as an MCP gateway.
+- Use `tool_search` for `deferred` and `codemode` tools. It loads matches or, on the fork, can return inline declarations for codemode. Scripts can call registered tools of either exposure directly.
+- For a `connecting` namespace, a named codemode lookup waits for its tools; a broad search can miss them. Check any advertised catalog, such as an MCP gateway.
 - An inactive direct tool cannot be loaded this way. Extensions choose deferred exposure per tool on both hosts. Instruction groups and `discover_tools` no longer exist on either host; see `references/current-version-hazards.md`.
 
 Question dialogs need the TUI or an RPC client that services them, not plain print mode. Do not silently replace a workflow's required approval gate with a default answer.
@@ -70,7 +70,7 @@ Record the package root, version, distribution and revision, relevant exports, e
 
 Select the targets before you implement:
 
-1. **Official.** Query the latest stable release with `gh release view --repo earendil-works/pi --json tagName,url`. Use its official package and source, not a fork artifact with the same version.
+1. **Official.** Read `npm view @earendil-works/pi-coding-agent version` and verify the matching `earendil-works/pi` tag. GitHub release binaries can arrive later. Use the official package and source, not a fork artifact with the same version.
 2. **Fork.** Query the latest commit with `gh api repos/fitchmultz/pi/commits/main --jq .sha`, or use the active checkout or release manifest. Record installed and latest revisions separately. Do not update the user's runtime merely to validate a change.
 3. **Launchers.** Resolve each runnable target with `python3 <skill-dir>/scripts/resolve_pi.py --pi /absolute/path/to/target/pi --json` and run that launcher's `--version`. A package-only `PI_PACKAGE_DIR` override proves source identity, not which host runs the tests.
 4. **Evidence.** Keep a small table: distribution, version and revision, launcher and package root, Node executable, affected checks and results. Use separate temporary projects and agent directories so that one host's resources, credentials, or cached state cannot stand in for the other.
