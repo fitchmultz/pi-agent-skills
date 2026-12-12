@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { filesUnder, skillNames } from "./source-files.mjs";
 
 const hostIndex = process.env.PI_HOST_INDEX ? pathToFileURL(process.env.PI_HOST_INDEX).href : import.meta.resolve("@earendil-works/pi-coding-agent");
 const { DefaultResourceLoader, SettingsManager } = await import(hostIndex);
@@ -35,11 +36,11 @@ test("native discovery finds all packed skills and retains their scripts and ref
     const [npm, npmArgs] = npmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args];
     const [packed] = Object.values(JSON.parse(execFileSync(npm, npmArgs, { cwd: root, encoding: "utf8", windowsHide: true })));
     execFileSync("tar", ["-xzf", join(temp, packed.filename), "-C", temp]);
-    const sourceFiles = (dir, prefix = "skills") => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory()
-      ? sourceFiles(join(dir, entry.name), `${prefix}/${entry.name}`)
-      : [`${prefix}/${entry.name}`]);
     const packedPaths = new Set(packed.files.map(({ path }) => path));
-    for (const file of sourceFiles(join(root, "skills"))) {
+    assert.ok(![...packedPaths].some((file) => file.split("/").at(-1) === ".DS_Store"), "Finder metadata in package");
+    const skillsDir = join(root, "skills");
+    for (const source of filesUnder(skillsDir)) {
+      const file = relative(root, source).split(sep).join("/");
       const excluded = /^skills\/[^/]+\/evals\//.test(file);
       assert.equal(packedPaths.has(file), !excluded, `${excluded ? "Unexpected" : "Missing"} packed asset: ${file}`);
     }
@@ -51,7 +52,7 @@ test("native discovery finds all packed skills and retains their scripts and ref
     await loader.reload();
     const { skills, diagnostics } = loader.getSkills();
     assert.deepEqual(diagnostics, []);
-    const expected = readdirSync(join(root, "skills")).sort();
+    const expected = skillNames(skillsDir);
     assert.deepEqual(skills.map(({ name }) => name).sort(), expected);
     for (const skill of skills) {
       assert.equal(realpathSync(skill.filePath), realpathSync(join(temp, "package", "skills", skill.name, "SKILL.md")));
