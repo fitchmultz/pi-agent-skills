@@ -2,8 +2,7 @@
 // Watches a GitHub Actions or Depot CI run and prints a bounded verdict.
 // See ../SKILL.md for flags and exit codes.
 
-import { basename, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { DepotError, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 import {
@@ -646,7 +645,7 @@ async function main(argv, env) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     process.exitCode = await main(process.argv.slice(2), process.env);
   } catch (error) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -33,6 +33,19 @@ import {
 import { matchesReviewerCheckName, partitionChecks, reviewerStates } from "../skills/watch-pr/scripts/verdict.mjs";
 
 const exampleConfig = fileURLToPath(new URL("../skills/watch-pr/config.example.json", import.meta.url));
+
+test("watch-run and pr-threads reject missing arguments through a symlinked package install", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-install-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const installed = join(temp, "pi-agent-skills");
+  symlinkSync(fileURLToPath(new URL("../", import.meta.url)), installed, "junction");
+  for (const name of ["watch-run", "pr-threads"]) {
+    const cli = join(installed, "skills", "watch-pr", "scripts", `${name}.mjs`);
+    const result = spawnSync(process.execPath, [cli], { encoding: "utf8" });
+    assert.equal(result.status, 64, `${name}: ${result.stderr}`);
+    assert.ok(result.stderr.includes(`Usage: ${name}.mjs`));
+  }
+});
 
 test("repo-config resolves gh/approval precedence, merges reviewers/optionalChecks, validates timeoutSeconds, and rejects invalid keys", () => {
   const temp = mkdtempSync(join(tmpdir(), "repo-config-test-"));
