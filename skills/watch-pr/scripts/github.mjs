@@ -255,7 +255,6 @@ export function createGitHub(executableOrClient, options) {
           ? run.pull_requests.map((item) => ({
             number: item?.number ?? null,
             baseRef: item?.base?.ref ?? null,
-            headSha: item?.head?.sha ?? null,
           }))
           : undefined,
       }));
