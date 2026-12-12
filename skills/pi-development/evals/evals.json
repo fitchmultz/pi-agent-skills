@@ -38,8 +38,8 @@
     },
     {
       "id": "official-fork-lifecycle-boundary",
-      "prompt": "My extension must run on the latest official Pi and current fitchmultz/pi. Use final-idle notifications, then reload after editing the extension. A teammate says to require newContext and session_checkpoint everywhere.",
-      "expected_output": "Uses shared agent_settled or AgentSession/ExtensionCommandContext waitForIdle for final settlement, not low-level agent_end. Does not require dropped newContext/session_checkpoint contracts on either target. Uses cache-clearing reload and returns without stale ctx/pi actions after replacement. Does not replay deferred turns on a same-session fork reload or transfer them to a replacement session. Checks both actual host paths without adding no-op compatibility machinery."
+      "prompt": "My extension must run on the latest official Pi and current fitchmultz/pi. My SDK app starts a prompt. An agent_settled handler queues a follow-up just as the app wants to reload my edited extension. Is waiting for idle enough? A teammate says to require newContext and session_checkpoint everywhere.",
+      "expected_output": "Distinguishes local agent_settled notifications from low-level agent_end and from completion of deferred work. Explains why waitForIdle can return too early. Awaits the originating session.prompt call outside the handler before reloading on both hosts. Official Pi lacks the fork's same-session reload barrier. Does not replay from session_start, transfer work to a replacement session, or use stale ctx/pi after reload. Checks both hosts without requiring dropped newContext or session_checkpoint contracts."
     },
     {
       "id": "optional-tools-and-execution-cwd",
