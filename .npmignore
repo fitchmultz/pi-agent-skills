@@ -1,6 +1,7 @@
 .github/
 docs/
 test/
+test-support/
 AGENTS.md
 /evals/
 /.eval-results/

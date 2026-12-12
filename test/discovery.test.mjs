@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { filesUnder, skillNames } from "./source-files.mjs";
+import { filesUnder, skillNames } from "../test-support/source-files.mjs";
 
 const hostIndex = process.env.PI_HOST_INDEX ? pathToFileURL(process.env.PI_HOST_INDEX).href : import.meta.resolve("@earendil-works/pi-coding-agent");
 const { DefaultResourceLoader, SettingsManager } = await import(hostIndex);
@@ -44,7 +44,7 @@ test("native discovery finds all packed skills and retains their scripts and ref
       const excluded = /^skills\/[^/]+\/evals\//.test(file);
       assert.equal(packedPaths.has(file), !excluded, `${excluded ? "Unexpected" : "Missing"} packed asset: ${file}`);
     }
-    assert.ok(![...packedPaths].some((path) => path.startsWith("node_modules/") || path.startsWith(".github/") || path.startsWith("docs/") || path.startsWith("evals/") || path.startsWith("test/")));
+    assert.ok(![...packedPaths].some((path) => /^(?:node_modules|\.github|docs|evals|test|test-support)\//.test(path)));
     process.env.HOME = temp;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const settingsManager = SettingsManager.inMemory({ packages: [join(temp, "package")] });
