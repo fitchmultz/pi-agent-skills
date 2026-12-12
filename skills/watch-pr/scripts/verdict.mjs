@@ -133,11 +133,13 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
   };
   for (const file of files) {
     const name = basename(file.path);
-    // A manual run on the head still covers PR CI. Target runs are a separate
-    // event; fork runs may omit the PR association but must not contradict it.
-    const ran = runs.some((run) => run.path === file.path && (file.event === "pull_request_target"
-      ? run.event === file.event && (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef }))
-      : run.event !== "pull_request_target"));
+    // Only a manual dispatch can substitute for the PR event. Fork runs may
+    // omit the PR association, but an explicit association must match.
+    const ran = runs.some((run) => {
+      if (run.path !== file.path) return false;
+      if (run.event === "workflow_dispatch") return file.event === "pull_request";
+      return run.event === file.event && (!run.pullRequests?.length || runMatchesPrEvent(run, { prNumber, baseRef }));
+    });
     if (!file.canInfer) {
       // Without the dispatch rules, neither infer a launch nor prove a path skip.
       if (!ran && !expected.unverified.includes(name) && classifyWorkflow(file, baseRef) !== "never") {
@@ -153,8 +155,7 @@ export function expectedChecks({ files, baseRef, prNumber = null, runs, required
     else if (kind === "undetermined" || !runs.some((run) => run.event === file.event && runMatchesPrEvent(run, { prNumber, baseRef }))) {
       expected.undetermined.push(name);
       if (kind === "undetermined") expected.needsPathProof = true;
-      if (runs.some((run) => run.event === file.event &&
-          (!Array.isArray(run.pullRequests) || run.pullRequests.length === 0))) {
+      if (runs.some((run) => run.event === file.event && !run.pullRequests?.length)) {
         expected.unassociatedUndetermined = true;
       }
     }

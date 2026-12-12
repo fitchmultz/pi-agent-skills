@@ -384,7 +384,10 @@ test("a commit whose CI has not started is never READY", () => {
   // A pull_request run tied to a different PR cannot prove path-filtered workflows on this PR were skipped.
   const otherPrRun = watch([{
     ...dispatched("success"),
-    runs: [ciRun("pull_request", "success", [{ number: 419, base: { ref: "release" }, head: { sha: HEAD } }])],
+    runs: [ciRun("workflow_dispatch"), {
+      ...ciRun("pull_request", "success", [{ number: 419, base: { ref: "release" }, head: { sha: HEAD } }]),
+      id: 42858443184, check_suite_id: CI_SUITE + 1,
+    }],
   }]);
   assert.equal(otherPrRun.code, 9);
   assert.equal(otherPrRun.lines[0],
@@ -513,6 +516,22 @@ test("a commit whose CI has not started is never READY", () => {
     "unresolved review threads: 0",
     "merge: MERGEABLE; GitHub merge state CLEAN; review decision none",
   ]);
+});
+
+test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", () => {
+  const state = {
+    pullRequest: open(), checkRuns: [...reviewersPassed(), check("lint", "success", CI_SUITE)],
+    workflows: { "ci.yml": "on: [push, pull_request, workflow_dispatch]\n" },
+  };
+  for (const run of [
+    ciRun("push"),
+    ciRun("pull_request", "success", [{ number: 419, base: { ref: "main" }, head: { sha: HEAD } }]),
+    ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" }, head: { sha: HEAD } }]),
+  ]) {
+    const missing = watch([{ ...state, runs: [run] }]);
+    assert.equal(missing.code, 5, missing.out);
+    assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
+  }
 });
 
 test("draft, behind and approval gates are reported only after pending CI settles", () => {
