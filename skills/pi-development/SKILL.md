@@ -5,7 +5,7 @@ compatibility: "Official Pi and the fitchmultz/pi fork, no older than the releas
 metadata:
   version: "5.0.68"
   last-verified-pi: "1.10.0"
-  fork-source: "4c976cc93e4c615e9d7d255ed6c6e6d414443fb2"
+  fork-source: "bfec6841527943c5dba09391eed4b710bd97dd7b"
 ---
 
 # Pi development
