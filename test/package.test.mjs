@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { filesUnder, skillNames } from "../test-support/source-files.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skillsDir = path.join(root, "skills");
@@ -29,12 +31,16 @@ const expectedSkills = [
   "watch-pr",
 ];
 
-function filesUnder(dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const file = path.join(dir, entry.name);
-    return entry.isDirectory() ? filesUnder(file) : [file];
-  });
-}
+test("skill inventory ignores Finder metadata but retains other hidden assets", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "skill-inventory-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "example"));
+  for (const file of [".DS_Store", "example/.DS_Store", "example/.config"]) {
+    writeFileSync(path.join(dir, file), "");
+  }
+  assert.deepEqual(skillNames(dir), ["example"]);
+  assert.deepEqual(filesUnder(dir), [path.join(dir, "example", ".config")]);
+});
 
 test("package exposes the source-managed skills", () => {
   assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
@@ -46,7 +52,7 @@ test("package exposes the source-managed skills", () => {
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[""].version, manifest.version);
   assert.match(manifest.devDependencies["@earendil-works/pi-coding-agent"], /^\d+\.\d+\.\d+$/, "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp");
-  assert.deepEqual(readdirSync(skillsDir).sort(), expectedSkills);
+  assert.deepEqual(skillNames(skillsDir), expectedSkills);
 });
 
 test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
@@ -61,7 +67,6 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
     assert.ok(lineCount < 500, `${skill}/SKILL.md exceeds 500 lines (${lineCount})`);
 
     for (const file of filesUnder(dir)) {
-      assert.notEqual(path.basename(file), ".DS_Store");
       if (file.endsWith(".json")) {
         const data = JSON.parse(readFileSync(file, "utf8"));
         if (path.basename(file) === "evals.json") {
