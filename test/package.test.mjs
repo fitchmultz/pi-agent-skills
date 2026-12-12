@@ -35,7 +35,8 @@ test("skill inventory ignores Finder metadata but retains other hidden assets", 
   const dir = mkdtempSync(path.join(tmpdir(), "skill-inventory-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, "example"));
-  for (const file of [".DS_Store", "example/.DS_Store", "example/.config"]) {
+  mkdirSync(path.join(dir, "example", ".DS_Store"));
+  for (const file of [".DS_Store", "example/.DS_Store/asset.md", "example/.config"]) {
     writeFileSync(path.join(dir, file), "");
   }
   assert.deepEqual(skillNames(dir), ["example"]);
