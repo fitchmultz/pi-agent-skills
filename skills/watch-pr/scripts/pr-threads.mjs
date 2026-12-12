@@ -3,8 +3,6 @@
 // shared watch-pr repository config and gh-client routing.
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { QueryError, createGhClient, formatRateLimit } from "./gh-client.mjs";
 import { createGitHub } from "./github.mjs";
@@ -430,7 +428,7 @@ async function main(argv, env) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try {
     process.exitCode = await main(process.argv.slice(2), process.env);
   } catch (error) {
