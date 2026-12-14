@@ -217,6 +217,8 @@ Let the session choose the clock at dispatch:
 
 **Resume and replay.** Round-trip native branch entries and compaction checkpoints intact. The checkpoint's `systemMessage.hostedPersistentModels` can be the only record of a hosted window. Keep `pi.persistent`, `pi.persistent-budget` and `pi.persistent-renewal`, thinking signatures, assistant `persistentDeadline`<!-- fork-only --> and `openaiResponsesReplay`<!-- fork-only -->. A continuation need not repeat the deadline. With `persistent: true`, `providerThinkingLevel` is `persistent` for hosted or `disabled` for client effort. Rebuilding visible text or normalizing tool arguments loses timing, message structure and exact argument spelling needed for signed replay. Omit provider replay metadata and deadlines for a separate flattened conversation.
 
+On the fork, OpenAI Responses keeps captions beside their images in tool results. Preserve both block order and replay metadata: earlier signed reasoning can depend on a different layout.
+
 **Expiry.** A `length` stop with `rawStopReason` equal to `incomplete.reasoning_deadline_exceeded`<!-- fork-only --> calls for renewal, not a bigger token limit. Pending tool calls get synthetic error results without execution. `agent_before_settle` still commits valid entries but cannot continue that expired request.
 
 **Official Pi:** offer only fixed effort from `getSupportedThinkingLevels(model)`; apply the user's selection with `pi.setThinkingLevel(level)`, `session.setThinkingLevel(level)` or RPC `set_thinking_level` with `level`. Report persistent mode as unavailable rather than mapping it to `max`. Avoid unconditional imports of fork helpers.
