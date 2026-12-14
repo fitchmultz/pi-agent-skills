@@ -59,6 +59,16 @@ Design tools as a routed set, not isolated schemas. For each natural user intent
 - File mutations use `withFileMutationQueue()` on the resolved absolute path and queue the whole read-modify-write window.
 - `tool_call` handlers use `isToolCallEventType()` for typed narrowing; `tool_result` handlers use built-in result guards such as `isBashToolResult()` instead of relying on direct `toolName` comparisons. On both hosts a guard only compares `toolName` with the built-in name: a namespaced tool does not match, and an override that keeps the name does. Those tools need their own verified identity path.
 
+### Local edit targets
+
+On the fork, extension tools and SDK `customTools` that change local files can supply `ToolDefinition.getLocalEditTargets`<!-- fork-only -->. Return `{ paths, preview }` synchronously, with every absolute local file path the call may change, including both ends of a move. Omit remote targets. Native local `edit` and `write` definitions already participate; supplying custom operations removes that default.
+
+- Bind relative paths once to the intended execution directory, for example in `prepareArguments`. Pi validates, runs `tool_call` hooks, then asks for targets on the **post-hook** arguments. Hooks can mutate inputs without revalidation. Report the same bound paths `execute()` will use, including rewrites; do not recompute from raw model input or a later cwd. Keep the method free of I/O and mutation. A thrown error or relative target blocks the call.
+- With [directory discovery](runtime-authoring-guide.md#directory-instructions) enabled, unseen instructions stop the **whole call** before `execute()`, even inside codemode and even if a sibling just read them. Review the delivered instructions before retrying. Use `preview: true` only for a read-only preview: it can proceed and discover instructions like a read.
+- Keep validation, authorization and mutation queues in the actual execution path on both hosts. The fork skips the callback when discovery is disabled. Official Pi has no callback: use the same bound arguments and checks, and start in the target directory for startup instructions. Do not implement a second scanner that bypasses the host's context filters.
+
+Sources: fork `src/core/{extensions/types,agent-session,scoped-instructions,tools/edit,tools/write}.ts`; both hosts `packages/agent/src/agent-loop.ts`.
+
 ## Built-in wrappers and overrides
 
 - Prefer `create*ToolDefinition()` for extension tool overrides.
