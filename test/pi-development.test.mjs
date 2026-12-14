@@ -82,6 +82,7 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "durable-script-replay-boundary",
     "model-switch-prompt-identity",
     "fork-codemode-lookups-and-read-values",
+    "nested-tool-outcomes",
     "fork-background-work-host-lifetime",
     "fork-persistent-reasoning-controls",
     "fork-runtime-record-identity-limits",
