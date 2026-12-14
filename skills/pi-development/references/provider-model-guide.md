@@ -13,6 +13,7 @@ Use for provider registration, auth, dynamic catalogs, model metadata, or SDK mo
 
 ## Full provider extensions
 
+- For a large static catalog, the fork's `createProvider` accepts `models: () => build()` and caches the synchronous result when first needed. Official Pi requires the array itself: use `models: build()` for shared code. Use `fetchModels` for updates, not a callback that expects to run on every read. Source: `packages/ai/src/models.ts`.
 - Import `createProvider`, auth helpers, and types from the `pi-ai` root. Root types do not export concrete API factories, despite the current native-provider docs; import factories such as `openAICompletionsApi` from `@earendil-works/pi-ai/compat`. Native npm supports `/api/*`, but Pi's Jiti aliases can misresolve subpaths. Qualify the real bundled loader and shipped module form; where needed, keep one explicit supported `/compat` factory. Native physical peers are not unconditionally replaced by Jiti mappings; see [Native extension module loading](runtime-authoring-guide.md#native-extension-module-loading). Do not build a custom resolver or rely on root globals masked by Jiti.
 - A complete `Provider` owns `id`, `name`, auth, synchronous `getModels()`, optional `refreshModels`/`filterModels`, and both `stream` and `streamSimple`. Registering it discards any same-id legacy state and replaces any prior native provider; switching back deletes native ownership and starts a fresh legacy config. Only later legacy re-registrations merge defined fields.
 - `createProvider({ models, fetchModels })` restores and persists the dynamic overlay through Pi's `ModelsStore`, preserves the prior list when fetching fails, supersedes/aborts older provider generations, and owns serialized generation-checked publication. Return fetched models; do not add manual publication code. A persistence failure prevents the paired in-memory update, so validate fetch and persistence failures separately. The callback receives the canonical credential/stored/publish/network/force/signal context.
@@ -204,6 +205,25 @@ These fork additions and carried upstream-draft ports are present at the pinned 
   ```
 
   Observe the same raw hook/callback and use an existing guarded UI surface with cleanup, or keep normal working status. Do not require the fork flag/subscription, invent a new event or private session access, or claim actual server progress was qualified by source checks. Sources: `packages/ai/src/api/openai-completions.ts`, `src/core/{sdk,agent-session,prompt-progress}.ts`.
+
+### DeepSeek V4.1 Flash 1214 on Cloudflare
+
+The fork supplies two `openai-completions` chat routes with text and image input. Select the exact provider and model ID:
+
+| Provider | Model ID | Model `baseUrl` |
+| --- | --- | --- |
+| `cloudflare-workers-ai` | `@cf/deepseek-ai/deepseek-v4.1-flash-1214` | `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1` |
+| `cloudflare-ai-gateway` | `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214` | `https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat` |
+
+Both use `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`; the gateway also needs `CLOUDFLARE_GATEWAY_ID`. Use `off`, `low`, `high`, or `max`. The fork normalizes matching catalog entries, including remote overlays, to send `reasoning_effort` (`"none"` for off) and replay assistant `reasoning_content`. Do not use DeepSeek's `thinking` toggle here.
+
+On official Pi, check the effective catalog first. For an existing route with generic thinking defaults, apply the thinking map and compat below through `modelOverrides`. For a missing route, add a `models` entry under that provider in `models.json`:
+
+- Use the row's `id` and **model-level** `baseUrl` (a provider override would reroute other models), `api: "openai-completions"`, `input: ["text", "image"]`, `reasoning: true`, `contextWindow: 1048576` and `maxTokens: 393216`. The fork's baseline `cost` is `{ input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 }`.
+- Set `thinkingLevelMap` to `{ off: "none", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" }`.
+- Set `compat` to `{ thinkingFormat: "openai", supportsReasoningEffort: true, requiresReasoningContentOnAssistantMessages: true, supportsStore: false, supportsLongCacheRetention: false, sendSessionAffinityHeaders: true }`. Add `supportsStrictMode: true` to direct Workers AI compat; for the gateway add `maxTokensField: "max_tokens"` to compat and set `inputLimits.maxRequestBytes` to `33554432`.
+
+Sources: `packages/ai/catalog/providers/cloudflare-{workers-ai,ai-gateway}.ts`, `packages/ai/src/api/{cloudflare,openai-completions}.ts` and `packages/coding-agent/src/core/{remote-catalog-provider,provider-composer}.ts`.
 
 ## Persistent reasoning on the fork
 
