@@ -56,7 +56,9 @@ Design tools as a routed set, not isolated schemas. For each natural user intent
 - Tools stay parallel by default. `tool_call` preflight is sequential, but sibling results are unavailable there; result events may interleave by completion while final tool-result messages use assistant source order.
 - Shared non-file state has an explicit concurrency plan. `executionMode: "sequential"` is batch-wide: one sequential sibling makes Pi execute every call in that assistant response in source order. A fork background run (`ctx.runInBackground`) continues after the response that started it; its `ctx.executeTool()` calls still wait in the nested-call queue when the called tool or the agent's `toolExecution` is sequential.
 - Independent resources use keyed queues instead of batch-wide serialization when possible.
-- File mutations use `withFileMutationQueue()` on the resolved absolute path and queue the whole read-modify-write window.
+- For one file, use `withFileMutationQueue(absolutePath, fn)` around the whole read-modify-write window on both hosts.
+- For several targets or alternate spellings, feature-detect `withFileMutationQueues` on the loaded coding-agent root or `/sdk`, not by version or a static named import. On the fork, pass all absolute paths at once (written spelling first) and do lookup inside the callback. It reserves the deduplicated keys atomically in request order alongside native `edit` and single-key mutations. Disjoint sets can run together; an empty list runs immediately. Do not nest queue calls: a second reservation can wait on your own first one.
+- On official Pi, queue independent changes one file at a time. If the whole set must be exclusive, coordinate all participating writers through one owner; the single-key helper cannot reserve a set against native tools. Neither helper supplies rollback or cross-process exclusion.
 - `tool_call` handlers use `isToolCallEventType()` for typed narrowing; `tool_result` handlers use built-in result guards such as `isBashToolResult()` instead of relying on direct `toolName` comparisons. On both hosts a guard only compares `toolName` with the built-in name: a namespaced tool does not match, and an override that keeps the name does. Those tools need their own verified identity path.
 
 ### Local edit targets
@@ -75,6 +77,7 @@ Sources: fork `src/core/{extensions/types,agent-session,scoped-instructions,tool
 - Prefer `create*Tool()` for SDK custom tools or when adapting an `AgentTool`.
 - Bash overrides that use `createBashToolDefinition`/`createBashTool` inherit session env injection (`PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`) unless `exposeSessionEnvironment: false` disables it or custom operations replace the env entirely; user-entered `!`/`!!` commands never receive these variables. Fork `background_command` bypasses `user_bash` but receives this injection unless `exposeSessionEnvironment: false`.
 - Use built-in operation interfaces (`ReadOperations`, `BashOperations`, etc.) or `spawnHook` for remotes, sandboxes, and wrappers.
+- Test custom path probes with a missing and an inaccessible exact spelling. On the fork, reject with code `ENOENT` for missing `read`/`edit` (`access`) and `grep` (`isDirectory`); return `false` from `exists` for missing `ls`/`find`. A file is a valid `isDirectory: false` answer. Propagate other errors. See [native file paths](runtime-authoring-guide.md#native-file-paths).
 - Use `createLocalBashOperations()` instead of reimplementing local shell/process-tree behavior.
 - Built-in result/details shape is preserved.
 - Prompt metadata is re-declared; it is not inherited.

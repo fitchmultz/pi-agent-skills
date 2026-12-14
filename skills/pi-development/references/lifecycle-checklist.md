@@ -151,6 +151,8 @@ On the fork, a forced quit can interrupt startup, resource discovery or handoff.
 
 On both hosts, clean up owned resources in `session_shutdown`. Official runtime shutdown aborts and awaits the active turn before the handler. A certified working-session exit on the fork also waits without a limit. An ordinary fork quit aborts and waits up to 500 ms while handlers run: tool results and `agent_end` can arrive during or after the handler. Tolerate those events, stop owned work promptly, and do not assume every interrupted call got a saved result if it ignored cancellation. The bound is on turn settlement, not on the shutdown handlers or credential writes. Interactive exit also flushes stdout for up to 1 second (`flushStdout`) so queued terminal-mode resets complete before the shell resumes. Source: `src/core/agent-session-runtime.ts`, `src/utils/flush-stdout.ts`.
 
+Await `AgentSessionRuntime.dispose()` before process exit. An OAuth refresh may have spent the old token; exiting before the new one is saved can lose the login. The fork waits for current and retired runtimes' credential writes. Official Pi waits only for the current one: stop work and await `settleCredentialWrites()` on any others you own.
+
 On the fork, a malformed native working-session restore names the first invalid field, such as `entries[12].message.content[0].type`. Handle the refusal without rewriting the journal or substituting partial state. Official Pi uses its ordinary session persistence; keep the host's own validation and recovery when a native working-session capability is absent.
 
 ## Runtime mutation
@@ -163,6 +165,7 @@ On the fork, a malformed native working-session restore names the first invalid 
 ## Replacement footguns
 
 - On the fork, startup, replacement and reload are exclusive through rebind and `withSession`. A competing replacement returns `{ cancelled: true }` before hooks run. During a transition or exit the TUI ignores a competing reload; SDK, print and RPC reject it. Neither request is queued. On both hosts, serialize your own changes, check cancellation and start new work only on the incoming context.
+- **Model runtime:** test both same-instance reuse and fresh instances. On the fork, installing a different instance retires the previous one via `ModelRuntime.dispose()`; never return it again. Sharing one instance across replacements keeps it live. Test exit during a refresh begun before the switch. For browser login cancellation, select defaults, availability checks and switching Radius gateways, see [auth and model-runtime rules](provider-model-guide.md#auth-and-model-runtime-rules).
 - **Outgoing dialogs:** when the fork TUI reloads, replaces the session, or quits, pending `confirm()` resolves to `false` and `select()`, `input()` and `editor()` resolve to `undefined`. A pending `custom()` rejects with an abort error. Clean up in `finally` or the component's `dispose()`; never write late results to the new editor. On official Pi, own cancellation and cleanup rather than relying on teardown to settle a dialog.
 - **Queue-only continuation:** on the fork, `Agent.continue("queued")` drains steering before follow-ups even with no history and does nothing if both queues are empty. Official Pi accepts only `Agent.continue()` and can resume the transcript instead. For portable queue-only delivery, keep pending input in the caller and pass it to `Agent.prompt()` once idle; do not enqueue it twice.
 - Code after `await ctx.reload()` returns immediately and does not use stale state.
@@ -192,6 +195,6 @@ On the fork, a malformed native working-session restore names the first invalid 
 
 - Sibling tool calls may run concurrently.
 - `tool_call` does not rely on sibling tool results from the same assistant response.
-- Same-file mutations use `withFileMutationQueue()` across the whole mutation window; it is process-local, not a multi-file transaction or cross-process lock. Preserve missing-path/symlink safeguards.
+- Queue the entire read-modify-write window. Use `withFileMutationQueue()` for one file, or the fork’s `withFileMutationQueues()` to reserve a set atomically. These are process-local, not transactions. Preserve missing-path/symlink safeguards. See [execution behavior](tool-design-checklist.md#execution-behavior) for the official path.
 - `executionMode: "sequential"` serializes the entire sibling-call batch in source order when any sibling is sequential; use it only for a truly shared state machine. Detached extension jobs still need explicit ownership and cancellation.
 - Independent resources use keyed queues where finer-grained concurrency matters.
