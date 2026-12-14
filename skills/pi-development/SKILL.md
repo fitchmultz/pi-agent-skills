@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.83"
+  version: "5.0.84"
   last-verified-pi: "1.10.0"
-  fork-source: "1573f9aaa8fc46071a7b3aa2b0748bbdb72e6d00"
+  fork-source: "147f8edb9977f320f1e483c61ff27b7e8df1d36b"
 ---
 
 # Pi development
@@ -124,7 +124,7 @@ For scrollable or selectable terminal UI, apply the [fullscreen wheel and row-ta
 
 1. **Define the work.** State the user-visible outcome, runtime surface, authority, modes, and state boundaries. Inspect the existing package and its canonical validation.
 2. **Design only what applies:** startup, reload and restart, resume, fork, tree, compaction, cancellation, concurrency, and non-UI behavior. Reconstruct durable state and dispose owned resources. Use shared native APIs from the latest release; a fork addition must not become a requirement for official-host users, including Posthorse.
-3. **Implement the smallest complete change.** Tools run in parallel by default, so queue the entire file read-modify-write window with `withFileMutationQueue()`. One `executionMode: "sequential"` sibling serializes the whole native batch. The file queue is process-local and same-file only; it gives no cross-process ownership and no multi-file transaction.
+3. **Implement the smallest complete change.** Tools run in parallel by default; one `executionMode: "sequential"` sibling serializes the whole native batch. Queue the whole read-modify-write window with `withFileMutationQueue()` for one path. For overlapping path sets, feature-detect the fork’s `withFileMutationQueues()`<!-- fork-only --> on the loaded SDK for atomic reservation. Official Pi has only the single-key helper. Neither gives cross-process locking or transactional writes. See [execution behavior](references/tool-design-checklist.md#execution-behavior).
 4. **Guard the UI.** Terminal-only UI needs `ctx.mode === "tui"`; dialog flows need `ctx.hasUI`. Give non-interactive workflows an explicit policy; do not assume that dialogs exist. Visually inspect new and changed TUI controls and their native click and key paths in every state that the task or a shared root cause affects. Report unrelated existing omissions separately.
 5. **Type-check, lint, and format.**
    - Type-check with the repository command or `tsc --noEmit`, and record which target supplies the types. An extension that imports from `@earendil-works/pi-ai` type-checks against Pi's extension view (`compilerOptions.paths`; see `references/current-version-hazards.md`), not the published pi-ai types.

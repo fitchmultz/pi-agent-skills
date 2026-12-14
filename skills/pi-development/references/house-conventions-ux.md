@@ -62,6 +62,8 @@ Choose the surface by who must read the text:
 - The default card and every export show `customType` as `[customType]`. The naming rule is in [State](house-conventions-tool-contract.md#state).
 - Register a message renderer when a visible message can be longer than about 10 rows.
 - A message renderer returns one `Box` with `options.outputPad` as horizontal padding and `customMessageBg` as background. The heading is `customMessageLabel` bold. Collapsed: at most 5 rows and the hint row. Expanded: everything. Do not add a blank row above the box.
+- Keep the box between frames. If its background depends on changing state, invalidate it and request a redraw; the fork no longer samples the color on each render. Treat child rows as read-only, even spacer rows. See [TUI component rules](tui-authoring-guide.md#tui-component-rules).
+- Show an unusable link as text with its target. On the fork, `markdown.showLinkUrls` controls visible targets for clickable links (off by default); use [inline hyperlinks](tui-authoring-guide.md#visible-markdown-urls) when the remote terminal should handle clicks.
 - A click on a card toggles that card only. Do not call `ctx.ui.setToolsExpanded` from a click.
 - On the fork, Pi can toggle a message card itself when the renderer leaves a left click unhandled, and passes the state as `options.expanded`. Draw from `options.expanded` and do not handle that click a second time.
 - `display: false` hides a message in the terminal only. The model still reads it, and an export shows it with the label "Hidden in terminal".

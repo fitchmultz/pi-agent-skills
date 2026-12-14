@@ -15,7 +15,7 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
 - Every extension supports both distributions. A matching version string does not make them the same artifact.
 - Do not write code, shims, or fallbacks for anything older than a floor.
-- Official Pi `1.10.0` is Upstream `23b38e60d3506a7fefc2b31db65e680f4d7a8350`. Read `FORK.md` at the stamped fork commit for its merged upstream baseline and retained differences.
+- Official Pi `1.10.0` is Upstream `23b38e60d3506a7fefc2b31db65e680f4d7a8350`. See [changes after the release](#after-official-pi-1100) and the stamped fork’s `FORK.md` for the merged baseline and retained differences.
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
@@ -39,6 +39,7 @@ Read the fork's revision-matched `FORK.md`, package changelogs (`packages/ai/CHA
 
 The fork-native session-summary/index and deferred historical-image contracts extend beyond `FORK.md`'s current inventory (fork #630 / eab79c23 and #632 / 3616bc17); retained inventory prose about full prefix scans and an idle background polling interval is stale. Read those implementations and docs together rather than inventing an Upstream origin or repeating the stale timing claims.
 
+- **Atomic file reservations:** only the fork exports `withFileMutationQueues()` from the coding-agent root and `/sdk`. Reserve all targets together, including candidate spellings, rather than nesting single-key calls. Official Pi has `withFileMutationQueue()` for one file. See [execution behavior](tool-design-checklist.md#execution-behavior).
 - **Prompt and JSON Pointer utilities:** the fork exposes effective prompt inputs on sessions and extension contexts, coding-agent root prompt builders and pi-schema root pointer helpers. See [System-prompt construction](runtime-authoring-guide.md#system-prompt-construction) and [Schema and prompt metadata](tool-design-checklist.md#schema-and-prompt-metadata) for package/export boundaries and complete official paths.
 - **Bundled standalone SDK and startup/loader fast paths:** the fork's public `/sdk` export shares the root API and declarations. Its CLI launcher runs pure `--version`/`-v` directly and short-lived non-session commands (`--build-info`, `--help`, `--list-models`, `auth`, `install`, `remove`, `uninstall`, `update`, `list`, `config`, `mcp`) in-process, with supervised workers for session, `--mode`, `-p`, `--export`, and `--working-session` runs. See [Native extension module loading](runtime-authoring-guide.md#native-extension-module-loading) for host-module identity, serial factory initialization, native ESM/CommonJS reload, and the official SDK path.
 - **Directory instructions:** a trusted fork session can add context for local targets and stop edits before a first write. See [directory instructions](runtime-authoring-guide.md#directory-instructions) for trust, SDK filters and branch lifetime, and [local edit targets](tool-design-checklist.md#local-edit-targets) for previews and post-hook paths. Official Pi discovers context at startup only.
@@ -118,6 +119,21 @@ Detect a fork seam structurally at the call site, as `pi-subagents` does:
 
 Give official Pi a complete path for the same capability, such as running the tool in the foreground. Reach fork-only exports through the loaded module object, because official types reject a named import of them (`TS2305`).
 
+## After official Pi 1.10.0
+
+Fitch Pi `main` includes Upstream `036562183b`. These changes come from that sync, separate from the fork's own multi-path export and inline hyperlink mode.
+
+| Surface | Official Pi `1.10.0` or published companion | Synced fork |
+| --- | --- | --- |
+| [File paths](runtime-authoring-guide.md#native-file-paths) | Strips a leading `@` and normalizes Unicode spaces. | Literal writes; read, edit and search try alternate spellings only on absence. Preserve `@` and distinguish missing from inaccessible. |
+| [Completion](tui-authoring-guide.md#editor-shortcuts-autocomplete-and-raw-input) | Native `@` stays in the prompt. | Preserve `AutocompleteItem.trigger`: only the search prefix disappears. |
+| [Markdown links](tui-authoring-guide.md#visible-markdown-urls) | Supply visible targets in owned content. | `MarkdownTheme.resolveLink` maps destinations; unresolved links render as text. `markdown.showLinkUrls` defaults to `false` and does not control activation. |
+| [Render caches](tui-authoring-guide.md#tui-component-rules) | Mutable concrete spacer result; boxes sample backgrounds. | Read-only reused spacer rows, flattened plain containers, explicit background invalidation and adaptive content frames. |
+| [Runtime replacement](lifecycle-checklist.md#shutdown-ordering) | Exit waits for the current runtime’s credential writes. | A different runtime retires the old one via `ModelRuntime.dispose()`; exit waits for both. Reusing one instance keeps it live. |
+| [Auth and catalogs](provider-model-guide.md#auth-and-model-runtime-rules) | Provider-owned redirects; isolate Radius stores by origin. A check can race a credential change. | Optional redirect capture and select defaults; Radius credentials and catalogs carry gateway origin. `Models.checkAuth()` and `getAvailable()` do not refresh OAuth. |
+| [Durable](runtime-authoring-guide.md#optional-durable-integration) | No nested subject or script parking. | Nested results can keep subjects. Codemode can suspend the VM while all nested calls are parked. |
+| [Chord](runtime-authoring-guide.md#chord-remote-contracts) | Member and derive watches reject on initial failure. | Without a first value they wait through failures until a value, end or abort. |
+
 ## Shared contracts
 
 Both distributions implement these at their floors. Source paths without a package prefix are under `packages/coding-agent/`.
@@ -188,7 +204,7 @@ Both distributions implement these at their floors. Source paths without a packa
 - Cancellation during lazy provider loading or authentication ends the stream with `stopReason: "aborted"`, not `"error"`. Source: `packages/ai/src/api/lazy.ts`.
 - `Provider.refreshModelsAuth: "configured"` marks a catalog that needs no provider credential: the refresh still skips unconfigured providers, never refreshes OAuth first, and gets `context.credential` undefined.
 - `@earendil-works/pi-mcp` root exports `mcpServerSummary`, `createMcpToolName`, `mcpNamespace`, `createMcpResultSchema`, `isMcpInputSchemaDeclarable`, and `toMcpModelContent`. Use `createMcpResultSchema()` for script result types (it names the content block `McpContent`), and `toMcpModelContent()` for model-facing content.
-- Both distributions use the same [codemode discovery](runtime-authoring-guide.md#native-tools-and-deferred-tool-discovery), [model ranking](provider-model-guide.md#shared-provider-contracts), and [Durable and Chord companion contracts](runtime-authoring-guide.md#optional-durable-integration).
+- Both distributions share [codemode discovery](runtime-authoring-guide.md#native-tools-and-deferred-tool-discovery) and [model ranking](provider-model-guide.md#shared-provider-contracts). Check [Durable and Chord](runtime-authoring-guide.md#optional-durable-integration) separately: the published companions differ from the fork’s copies.
 
 These are source-contract checks, not claims of live provider qualification.
 
