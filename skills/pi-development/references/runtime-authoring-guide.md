@@ -79,6 +79,8 @@ Factory-safe operations are:
 
 Read `pi.getFlag()` from `session_start`, commands, tools, or events when runtime behavior depends on CLI-provided values.
 
+On the fork, `/new` after a restart or working-session restore preserves a saved boolean `false`. SDK hosts can pass that value in `extensionFlagValues`. Official Pi treats the presence of a boolean flag in this map as enabling it. For a portable opt-in switch, register it with `default: false` and omit it from the map when disabled. A CLI string such as `--flag=false` is not a boolean `false`.
+
 Session-bound action methods are not initialized during factory load and should run from `session_start`, commands, tools, or events:
 
 - `sendMessage`, `sendUserMessage`, `appendEntry`
