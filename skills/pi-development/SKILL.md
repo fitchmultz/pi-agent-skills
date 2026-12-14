@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.81"
+  version: "5.0.82"
   last-verified-pi: "1.10.0"
-  fork-source: "ed2888ff361c33601910c7a4ea2ae62368185304"
+  fork-source: "a034b1899d4f8927ca9a8aff01322992c4ca0f60"
 ---
 
 # Pi development
