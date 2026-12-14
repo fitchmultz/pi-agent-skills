@@ -32,6 +32,8 @@ const notHostNames = new Map([
       "Session", "Storage"] },
   { why: "a function inside Pi's MCP extension, which no declaration carries",
     names: ["ensureDiscoveryActive"] },
+  { why: "repo-only virtual terminal test harness in packages/tui/test/virtual-terminal.ts, not exported by published pi-tui",
+    names: ["VirtualTerminal", "waitForRender"] },
   { why: "fields of package.json, tsconfig.json, and the fleet.json of fitchmultz/.github",
     names: ["devDependencies", "peerDependencies", "peerDependenciesMeta", "bundledDependencies", "publishConfig",
       "compilerOptions", "noEmit", "NodeNext", "npmRelease", "npmPackage"] },
