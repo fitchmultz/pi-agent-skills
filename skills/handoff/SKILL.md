@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: "Write a paste-ready continuation or bounded delegation prompt (/handoff continue, /handoff delegate). Does not launch another agent."
+description: "Write a paste-ready continuation or bounded delegation prompt with /skill:handoff. Use continue or delegate as a mode, not a separate slash command. Does not launch another agent."
 ---
 
 # Handoff
