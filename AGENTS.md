@@ -1,11 +1,34 @@
-# Project instructions
+# pi-agent-skills
+
+## Overview
+
+Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.10.0 own discovery and execution. This repo supplies instructions and helpers, not extension tools or standalone slash commands.
+
+- Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
+
+## Architecture and code map
+
+- `package.json#pi.skills` → `skills/<name>/SKILL.md`. Pi uses frontmatter for discovery; `disable-model-invocation: true` leaves explicit `/skill:<name>` invocation available.
+- Load a skill's `references/`, `scripts/`, `assets/`, and `templates/` only as directed. Keep task state in the calling session, not in the installed package.
+- `test/discovery.test.mjs` exercises host discovery. `evals/run.mjs` runs model evaluations against skill fixtures; it is separate from offline tests.
+
+## Documentation map
+
+- Human: [README.md](README.md) for installation and first use. [docs/evaluation-results.md](docs/evaluation-results.md) records a historical comparison.
+- Agent (runtime): `skills/*/SKILL.md` and their linked helpers.
+- Agent (contributor/explorer): `docs/maintaining-skills.md`, `docs/refreshing-pi-development.md`, `docs/evaluations.md` for authoring, host facts, and paid evaluations.
+
+## Invariants and gotchas
 
 - This repository is the canonical source for the bundled Pi skills.
-- Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 - Do not publish this package to npm.
 - Deliver each update as one complete pull request with the guidance, evaluations, tests, documentation, and dependency changes it requires, such as a Pi floor raise across every skill.
 - Preserve bundled scripts and references when changing a skill.
 - `metadata.last-verified-pi` and `metadata.fork-source` in `skills/pi-development/SKILL.md` are the single stamp for the supported official Pi release and `fitchmultz/pi` commit, and fork-only code spans carry `<!-- fork-only -->`; move the stamp or resolve `test/pi-development-facts.test.mjs` failures only via [`docs/refreshing-pi-development.md`](docs/refreshing-pi-development.md#facts-that-npm-test-checks).
 - `.npmrc` enforces `min-release-age=2` (exempting `@earendil-works/*` and `@fitchmultz/*`); pass `--min-release-age=0` on a one-off install for urgent third-party fixes rather than weakening `.npmrc`.
 - Follow [`docs/maintaining-skills.md`](docs/maintaining-skills.md).
-- Run `npm test`, `npm run smoke`, and `npm run pack:check` before shipping.
+
+## Verification
+
+- Docs: `node --test test/package.test.mjs` checks Markdown links, skill structure, and packaging.
+- Before shipping: `npm test`, `npm run smoke`, and `npm run pack:check`. These need no model credentials.

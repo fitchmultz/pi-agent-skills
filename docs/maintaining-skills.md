@@ -25,6 +25,8 @@ The house conventions of `pi-development` (`references/house-conventions-ux.md`,
 
 ## Validation
 
+The package’s Node.js minimums include the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases).
+
 Use Node 24 (at least 24.22.3) and install the development dependencies before running the checks:
 
 ```bash
