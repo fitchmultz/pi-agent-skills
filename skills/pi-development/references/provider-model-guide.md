@@ -309,6 +309,7 @@ The native composer merges individual cost fields. Do not replace the whole cata
 ## Validation and safety
 
 - Validate registration with `--list-models`, auth configured/unconfigured states, thinking-level enumeration, and one real or stubbed stream for each custom request path.
+- For provider-specific modes or options, switch providers A → B → A in one session. Inspect the outbound request options at each step: B must not inherit A's settings, and returning to A must apply its intended settings without leaking B's.
 - For dynamic catalogs, test cached/offline startup, successful refresh, fetch-failure retention, persistence-failure non-publication, abort, stale-generation suppression, forced refresh, and the actual mode that should trigger network work.
 - For llama.cpp, validate unloaded, loaded, server-down, abort/timeout, and reload states without publishing images or copying credentials into artifacts. Treat download and load/unload as explicit local mutations; do not perform them during read-only inspection.
 - For remote model smokes, inject only the needed credential into the model-only process, avoid package/lifecycle scripts, use `-p` with `--no-session`, set a verified thinking level, and save separate non-secret artifacts.
