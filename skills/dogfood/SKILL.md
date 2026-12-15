@@ -59,12 +59,15 @@ Every recording start must have one successful recording stop before close. Neve
 
 3. **Explore**
    - Exercise meaningful flows end to end before peripheral polish.
+   - Before clicking, check what looks clickable and predict where its label, icon, and placement will take you. Compare that prediction with what actually happens.
    - Check controls, forms, navigation, persistence, auth boundaries, keyboard/focus basics, responsive layout, and state transitions.
+   - For slow actions, compare two delays from the same input: time to the first visible acknowledgement and time to a usable result. A spinner acknowledges a click; it does not mean the next step works.
+   - If a background refresh fails, check whether it wipes out still-usable content.
    - Check console, page errors, and failed requests after suspicious actions.
 
 4. **Capture findings immediately**
    - Retry a possible issue once when safe.
-   - One inspected screenshot is enough for a static issue. Reuse existing evidence only when its build, session state, viewport, and tested flow still match; do not rerun unaffected flows merely to refresh timestamps.
+   - One inspected screenshot is enough for a static issue. Reuse existing screenshots and motion evidence only when the build, session state, viewport, and tested flow still match; do not rerun unaffected flows merely to refresh timestamps.
    - Use Visual Flight Recorder mode for flicker, streaming, animation, loading, redraw, or other transient behavior.
 
 5. **Report and clean up**
