@@ -2,7 +2,7 @@
 
 Give [Pi](https://pi.dev) 18 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
 
-![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](.github/readme/skill-workflow.png)
+![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
 ## Install and try it
 
@@ -48,10 +48,10 @@ Apple Silicon macOS and Linux are tested. Windows support is best-effort; please
 
 ## More docs
 
-- [Maintaining skills](docs/maintaining-skills.md) and [updating Pi compatibility](docs/refreshing-pi-development.md)
-- [How evaluations work](docs/evaluations.md) and [0.7.0 comparison results](docs/evaluation-results.md)
+- [Maintaining skills](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/maintaining-skills.md) and [updating Pi compatibility](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/refreshing-pi-development.md)
+- [How evaluations work](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/evaluations.md) and [0.7.0 comparison results](https://github.com/fitchmultz/pi-agent-skills/blob/main/docs/evaluation-results.md)
 - [Changelog](CHANGELOG.md)
-- **For AI agents:** see [AGENTS.md](AGENTS.md) for the architecture map, invariants, and verification commands. See [skills/](skills/) for installed instructions.
+- **For AI agents:** see [AGENTS.md](https://github.com/fitchmultz/pi-agent-skills/blob/main/AGENTS.md) for the architecture map, invariants, and verification commands. See [skills/](skills/) for installed instructions.
 
 ## License
 
