@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { RUNTIME_TESTS, allTestFiles, laneFiles } from "../test-support/run-lane.mjs";
 import { filesUnder, skillNames } from "../test-support/source-files.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,7 +44,7 @@ test("skill inventory ignores Finder metadata but retains other hidden assets", 
   assert.deepEqual(filesUnder(dir), [path.join(dir, "example", ".config")]);
 });
 
-test("package exposes the source-managed skills", () => {
+test("package exposes the source-managed skills and disjoint static/runtime test lanes", () => {
   assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
   assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -54,6 +55,14 @@ test("package exposes the source-managed skills", () => {
   assert.equal(lock.packages[""].version, manifest.version);
   assert.match(manifest.devDependencies["@earendil-works/pi-coding-agent"], /^\d+\.\d+\.\d+$/, "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp");
   assert.deepEqual(skillNames(skillsDir), expectedSkills);
+
+  const allTests = allTestFiles().map((name) => path.join("test", name));
+  const staticLane = laneFiles("static");
+  const runtimeLane = laneFiles("runtime");
+  assert.equal(runtimeLane.length, RUNTIME_TESTS.length);
+  assert.ok(runtimeLane.every((file) => existsSync(path.join(root, file))), "every runtime lane test file must exist");
+  assert.deepEqual(staticLane.filter((file) => runtimeLane.includes(file)), [], "static and runtime lanes must not overlap");
+  assert.deepEqual([...staticLane, ...runtimeLane].sort(), allTests, "static and runtime lanes must cover all test/*.test.mjs files");
 });
 
 test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
@@ -71,10 +80,12 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
       if (file.endsWith(".json")) {
         const data = JSON.parse(readFileSync(file, "utf8"));
         if (path.basename(file) === "evals.json") {
+          assert.ok(Array.isArray(data.evals) && data.evals.length > 0, `${file}: expected non-empty evals array`);
           assert.equal(new Set(data.evals.map(({ id }) => id)).size, data.evals.length, `${file}: duplicate eval IDs`);
           for (const entry of data.evals) {
-            assert.ok(entry.prompt.trim(), `${file}: missing prompt: ${entry.id}`);
-            assert.ok(entry.expected_output.trim(), `${file}: missing expectation: ${entry.id}`);
+            assert.ok(entry.id?.trim(), `${file}: missing eval id`);
+            assert.ok(entry.prompt?.trim(), `${file}: missing prompt: ${entry.id}`);
+            assert.ok(entry.expected_output?.trim(), `${file}: missing expectation: ${entry.id}`);
           }
         }
         if (path.basename(file) === "trigger-evals.json") {
@@ -86,6 +97,8 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
             assert.equal(typeof entry.reason, "string", `${file}[${index}]: reason must be a string`);
             assert.ok(entry.reason.trim(), `${file}[${index}]: missing reason`);
           }
+          assert.ok(data.some((entry) => entry.should_trigger === true), `${file}: expected positive routing triggers`);
+          assert.ok(data.some((entry) => entry.should_trigger === false), `${file}: expected negative routing triggers`);
         }
       }
       if (/\.(?:py|sh)$/.test(file)) assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);

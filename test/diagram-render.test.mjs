@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ const script = path.join(root, "skills/diagram-creation/scripts/render_diagram.s
 const toolsAvailable = process.platform !== "win32" && ["d2", "rsvg-convert"].every((command) =>
   spawnSync("sh", ["-c", `command -v ${command}`]).status === 0,
 );
+const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 function pngDimensions(file) {
   const bytes = readFileSync(file);
@@ -21,6 +22,48 @@ function pngDimensions(file) {
 
 function render(args, env = {}) {
   return spawnSync(script, args, { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", ...env } });
+}
+
+function renderAsync(args, env = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(script, args, { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", ...env } }, (error, stdout, stderr) => {
+      if (error && typeof error.code !== "number" && !error.signal) {
+        reject(error);
+        return;
+      }
+      resolve({
+        status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        signal: error?.signal ?? null,
+        stdout: stdout ?? "",
+        stderr: stderr ?? "",
+      });
+    });
+  });
+}
+
+// Fast valid SVG/PNG shims for filesystem-allocation, signal, locking, and rollback tests.
+// Real D2 + rsvg-convert + verify_png.mjs rendering is exercised end-to-end in the first two tests.
+function installFastRenderTools(binDir) {
+  const pngFile = path.join(binDir, "tiny.png");
+  writeFileSync(pngFile, Buffer.from(TINY_PNG_BASE64, "base64"));
+  writeFileSync(path.join(binDir, "d2"), `#!/bin/sh
+case "$1" in
+  --version) printf '0.9.0\\n'; exit 0 ;;
+  validate) exit 0 ;;
+esac
+for last do :; done
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\\n' >"$last"
+`, { mode: 0o755 });
+  writeFileSync(path.join(binDir, "rsvg-convert"), `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    cp ${JSON.stringify(pngFile)} "$2"
+    exit 0
+  fi
+  shift
+done
+exit 1
+`, { mode: 0o755 });
 }
 
 test("renderer creates a 980px preview and overlapping native crops", { skip: !toolsAvailable }, () => {
@@ -151,11 +194,12 @@ test("renderer rejects unsafe destinations before replacing outputs", { skip: !t
   }
 });
 
-test("temporary allocation failures stop cleanly at every site", { skip: !toolsAvailable }, () => {
+test("temporary allocation failures stop cleanly at every site", { skip: !toolsAvailable }, async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-allocation-failure-test-"));
   try {
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeMktemp = path.join(fakeBin, "mktemp");
     writeFileSync(fakeMktemp, `#!/bin/sh
 case "$*" in
@@ -177,7 +221,7 @@ exec /usr/bin/mktemp "$@"
       /output backup directory/,
     ];
 
-    for (const boundary of [1, 2, 3, 4]) {
+    await Promise.all([1, 2, 3, 4].map(async (boundary) => {
       const scenario = path.join(tmp, `failure-${boundary}`);
       mkdirSync(scenario);
       const input = path.join(scenario, "flow.d2");
@@ -185,7 +229,7 @@ exec /usr/bin/mktemp "$@"
       writeFileSync(input, "a -> b\n");
       writeFileSync(`${output}.svg`, `old svg ${boundary}`);
       writeFileSync(`${output}.png`, `old png ${boundary}`);
-      const result = render(
+      const result = await renderAsync(
         [input, output],
         {
           PATH: `${fakeBin}:${process.env.PATH}`,
@@ -203,7 +247,7 @@ exec /usr/bin/mktemp "$@"
           file.startsWith(".diagram-") || file.startsWith("diagram-review.") || file.startsWith("diagram-render.")),
         [],
       );
-    }
+    }));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -220,6 +264,7 @@ test("custom review allocation never claims a raced root", { skip: !toolsAvailab
 
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeMkdir = path.join(fakeBin, "mkdir");
     writeFileSync(fakeMkdir, `#!/bin/sh
 last=''
@@ -259,6 +304,7 @@ test("a final-output race during backup allocation preserves outsider data", { s
 
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeMktemp = path.join(fakeBin, "mktemp");
     writeFileSync(fakeMktemp, `#!/bin/sh
 case "$*" in
@@ -288,11 +334,12 @@ exec /usr/bin/mktemp "$@"
   }
 });
 
-test("allocation signals cannot strand temporary or review directories", { skip: !toolsAvailable }, () => {
+test("allocation signals cannot strand temporary or review directories", { skip: !toolsAvailable }, async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-allocation-test-"));
   try {
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const findParent = `find_renderer_parent() {
   pid=$PPID
   while [ "$pid" -gt 1 ]; do
@@ -320,81 +367,85 @@ case "$*" in
       : >"$ALLOC_INTERRUPT_MARKER"
       target=$(find_renderer_parent) || exit 90
       /bin/kill -TERM "$target"
-      sleep 0.1
+      sleep 0.05
     fi
     ;;
 esac
 `);
     chmodSync(fakeMktemp, 0o755);
-
-    for (const boundary of [1, 2, 3, 4]) {
-      const scenario = path.join(tmp, `temp-boundary-${boundary}`);
-      mkdirSync(scenario);
-      const input = path.join(scenario, "flow.d2");
-      const output = path.join(scenario, "flow");
-      writeFileSync(input, "a -> b\n");
-      const result = render(
-        [input, output],
-        {
-          PATH: `${fakeBin}:${process.env.PATH}`,
-          TMPDIR: scenario,
-          INTERRUPT_AT: String(boundary),
-          ALLOC_COUNT_FILE: path.join(scenario, "allocation-count"),
-          ALLOC_INTERRUPT_MARKER: path.join(scenario, "interrupted"),
-        },
-      );
-      assert.equal(result.status, 0, `boundary ${boundary}: ${result.stdout}\n${result.stderr}`);
-      assert.equal(existsSync(path.join(scenario, "interrupted")), true);
-      const review = result.stdout.match(/^Review directory: (.+)$/m)?.[1];
-      assert.ok(review);
-      rmSync(review, { recursive: true, force: true });
-      assert.deepEqual(
-        readdirSync(scenario).filter((file) => file.startsWith(".diagram-") || file.startsWith("diagram-render.")),
-        [],
-      );
-    }
-
-    const custom = path.join(tmp, "custom-review");
-    mkdirSync(custom);
-    const customInput = path.join(custom, "flow.d2");
-    const customOutput = path.join(custom, "flow");
-    const customReview = path.join(custom, "nested", "review");
-    writeFileSync(customInput, "a -> b\n");
     const fakeMkdir = path.join(fakeBin, "mkdir");
     writeFileSync(fakeMkdir, `#!/bin/sh
 ${findParent}
 /bin/mkdir "$@"
 status=$?
-if [ "$status" -eq 0 ] && [ "$#" -eq 1 ] && [ "$1" = "$ALLOC_REVIEW_DIR" ]; then
+if [ "$status" -eq 0 ] && [ "$#" -eq 1 ] && [ -n "$ALLOC_REVIEW_DIR" ] && [ "$1" = "$ALLOC_REVIEW_DIR" ]; then
   : >"$ALLOC_INTERRUPT_MARKER"
   target=$(find_renderer_parent) || exit 90
   /bin/kill -TERM "$target"
-  sleep 0.1
+  sleep 0.05
 fi
 exit "$status"
 `);
     chmodSync(fakeMkdir, 0o755);
-    const customResult = render(
-      ["--review-dir", customReview, customInput, customOutput],
-      {
-        PATH: `${fakeBin}:${process.env.PATH}`,
-        ALLOC_REVIEW_DIR: customReview,
-        ALLOC_INTERRUPT_MARKER: path.join(custom, "interrupted"),
-      },
-    );
-    assert.equal(customResult.status, 0, `${customResult.stdout}\n${customResult.stderr}`);
-    assert.equal(existsSync(path.join(custom, "interrupted")), true);
-    assert.equal(existsSync(customReview), true);
+
+    await Promise.all([
+      ...[1, 2, 3, 4].map(async (boundary) => {
+        const scenario = path.join(tmp, `temp-boundary-${boundary}`);
+        mkdirSync(scenario);
+        const input = path.join(scenario, "flow.d2");
+        const output = path.join(scenario, "flow");
+        writeFileSync(input, "a -> b\n");
+        const result = await renderAsync(
+          [input, output],
+          {
+            PATH: `${fakeBin}:${process.env.PATH}`,
+            TMPDIR: scenario,
+            INTERRUPT_AT: String(boundary),
+            ALLOC_COUNT_FILE: path.join(scenario, "allocation-count"),
+            ALLOC_INTERRUPT_MARKER: path.join(scenario, "interrupted"),
+          },
+        );
+        assert.equal(result.status, 0, `boundary ${boundary}: ${result.stdout}\n${result.stderr}`);
+        assert.equal(existsSync(path.join(scenario, "interrupted")), true);
+        const review = result.stdout.match(/^Review directory: (.+)$/m)?.[1];
+        assert.ok(review);
+        rmSync(review, { recursive: true, force: true });
+        assert.deepEqual(
+          readdirSync(scenario).filter((file) => file.startsWith(".diagram-") || file.startsWith("diagram-render.")),
+          [],
+        );
+      }),
+      (async () => {
+        const custom = path.join(tmp, "custom-review");
+        mkdirSync(custom);
+        const customInput = path.join(custom, "flow.d2");
+        const customOutput = path.join(custom, "flow");
+        const customReview = path.join(custom, "nested", "review");
+        writeFileSync(customInput, "a -> b\n");
+        const customResult = await renderAsync(
+          ["--review-dir", customReview, customInput, customOutput],
+          {
+            PATH: `${fakeBin}:${process.env.PATH}`,
+            ALLOC_REVIEW_DIR: customReview,
+            ALLOC_INTERRUPT_MARKER: path.join(custom, "interrupted"),
+          },
+        );
+        assert.equal(customResult.status, 0, `${customResult.stdout}\n${customResult.stderr}`);
+        assert.equal(existsSync(path.join(custom, "interrupted")), true);
+        assert.equal(existsSync(customReview), true);
+      })(),
+    ]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("atomic publication preserves raced FIFOs and directories", { skip: !toolsAvailable }, () => {
+test("atomic publication preserves raced FIFOs and directories", { skip: !toolsAvailable }, async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-foreign-target-test-"));
   try {
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
     writeFileSync(fakeNode, `#!/bin/sh
 case "$2:$4" in
@@ -414,7 +465,7 @@ exec "$REAL_NODE" "$@"
 `);
     chmodSync(fakeNode, 0o755);
 
-    for (const foreignType of ["fifo", "directory"]) {
+    await Promise.all(["fifo", "directory"].map(async (foreignType) => {
       const scenario = path.join(tmp, foreignType);
       mkdirSync(scenario);
       const input = path.join(scenario, "flow.d2");
@@ -423,11 +474,10 @@ exec "$REAL_NODE" "$@"
       writeFileSync(input, "a -> b\n");
       writeFileSync(`${output}.svg`, "old svg");
       writeFileSync(`${output}.png`, "old png");
-      const result = render(
+      const result = await renderAsync(
         ["--review-dir", review, input, output],
         {
           PATH: `${fakeBin}:${process.env.PATH}`,
-          BASH_ENV: "/dev/null",
           REAL_NODE: process.execPath,
           FOREIGN_TYPE: foreignType,
           FOREIGN_MARKER: path.join(scenario, "foreign-created"),
@@ -445,17 +495,18 @@ exec "$REAL_NODE" "$@"
       assert.equal(readFileSync(path.join(scenario, backupName, "render.svg"), "utf8"), "old svg");
       assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
       assert.equal(existsSync(review), false);
-    }
+    }));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("publication interruptions retain every old and new artifact", { skip: !toolsAvailable }, () => {
+test("publication interruptions retain every old and new artifact", { skip: !toolsAvailable }, async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-interrupt-test-"));
   try {
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
     writeFileSync(fakeNode, `#!/bin/sh
 case "$2" in
@@ -463,13 +514,13 @@ case "$2" in
     count=0
     [ ! -f "$OP_COUNT_FILE" ] || count=$(cat "$OP_COUNT_FILE")
     count=$((count + 1))
-    printf '%s\n' "$count" >"$OP_COUNT_FILE"
+    printf '%s\\n' "$count" >"$OP_COUNT_FILE"
     "$REAL_NODE" "$@"
     status=$?
     if [ "$status" -eq 0 ] && [ "$count" = "$INTERRUPT_AT" ] && [ ! -e "$OP_INTERRUPT_MARKER" ]; then
       : >"$OP_INTERRUPT_MARKER"
       kill -TERM "$PPID"
-      sleep 0.1
+      sleep 0.05
     fi
     exit "$status"
     ;;
@@ -478,7 +529,7 @@ exec "$REAL_NODE" "$@"
 `);
     chmodSync(fakeNode, 0o755);
 
-    for (const boundary of [1, 2, 3, 4]) {
+    await Promise.all([1, 2, 3, 4].map(async (boundary) => {
       const scenario = path.join(tmp, `boundary-${boundary}`);
       mkdirSync(scenario);
       const input = path.join(scenario, "flow.d2");
@@ -487,11 +538,10 @@ exec "$REAL_NODE" "$@"
       writeFileSync(input, "a -> b\n");
       writeFileSync(`${output}.svg`, `old svg ${boundary}`);
       writeFileSync(`${output}.png`, `old png ${boundary}`);
-      const result = render(
+      const result = await renderAsync(
         ["--review-dir", review, input, output],
         {
           PATH: `${fakeBin}:${process.env.PATH}`,
-          BASH_ENV: "/dev/null",
           REAL_NODE: process.execPath,
           INTERRUPT_AT: String(boundary),
           OP_COUNT_FILE: path.join(scenario, "operation-count"),
@@ -518,16 +568,16 @@ exec "$REAL_NODE" "$@"
         assert.ok(contents.includes(oldContent), `${extension} boundary ${boundary}`);
         assert.equal(existsSync(path.join(publish, `render.${extension}`)), true);
       }
-    }
+    }));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-// Gate real renderers only at their filesystem operations, not at rendering stubs.
 function publicationRace(tmp) {
   const bin = path.join(tmp, "bin");
   mkdirSync(bin);
+  installFastRenderTools(bin);
   const wrapper = path.join(bin, "node");
   writeFileSync(wrapper, `#!${process.execPath}
 const fs = require("node:fs");
@@ -535,7 +585,7 @@ const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const role = process.env.RACE_ROLE;
 const mark = (name) => process.env.RACE_MARKS + "/" + role + "-" + name;
-if (args[0] === "-e" && /renameSync|linkSync/.test(args[1])) {
+if (role && process.env.RACE_MARKS && args[0] === "-e" && /renameSync|linkSync/.test(args[1])) {
   fs.appendFileSync(mark("operations"), JSON.stringify(args.slice(1)) + "\\n");
   if (args[1].includes("linkSync") && args[2].includes(".diagram-publish.")) {
     if ((role === "A" && args[3].endsWith(".svg")) || (role === "B" && args[3].endsWith(".png"))) {
@@ -558,6 +608,7 @@ process.exit(result.status ?? 1);
   const processes = [];
   return {
     input,
+    bin,
     mark: (name) => path.join(tmp, name),
     start(role, output) {
       const child = spawn(script, ["--no-review-images", input, output], {
@@ -594,9 +645,9 @@ async function waitForPublication(predicate, description) {
   }
 }
 
-test("competing live publishers preserve originals through rollback and path aliases", { skip: !toolsAvailable }, async (t) => {
-  for (const alias of ["absolute", "relative", "symlink"]) {
-    await t.test(alias, async (t) => {
+test("competing live publishers preserve originals through rollback and path aliases", { skip: !toolsAvailable, concurrency: 3 }, async (t) => {
+  await Promise.all(["absolute", "relative", "symlink"].map((alias) =>
+    t.test(alias, async (t) => {
       const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-live-race-"));
       const race = publicationRace(tmp);
       try {
@@ -611,8 +662,8 @@ test("competing live publishers preserve originals through rollback and path ali
         assert.equal(existsSync(`${output}.svg`), false);
         assert.equal(existsSync(`${output}.png`), false);
 
-        // Another output base must remain usable while A holds its transaction.
-        const independent = render(["--no-review-images", race.input, path.join(tmp, "independent")]);
+        const independent = render(["--no-review-images", race.input, path.join(tmp, "independent")],
+          { PATH: `${race.bin}:${process.env.PATH}`, REAL_NODE: process.execPath });
         assert.equal(independent.status, 0, independent.stderr);
 
         const b = race.start("B", otherOutput);
@@ -624,8 +675,6 @@ test("competing live publishers preserve originals through rollback and path ali
         }
         writeFileSync(race.mark("A-resume"), "");
         await a.closed;
-        // On the broken renderer this completes the exact data-loss interleaving:
-        // A restores the old PNG beside B's SVG, then B fails and removes its SVG.
         if (bEnteredPublication) assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
         writeFileSync(race.mark("B-resume"), "");
         await b.closed;
@@ -641,8 +690,8 @@ test("competing live publishers preserve originals through rollback and path ali
       } finally {
         await race.cleanup();
       }
-    });
-  }
+    }),
+  ));
 });
 
 test("publication lock survives a killed shell until its live child exits, then releases", { skip: !toolsAvailable }, async () => {
@@ -668,7 +717,8 @@ test("publication lock survives a killed shell until its live child exits, then 
     writeFileSync(race.mark("A-resume"), "");
     await a.closed;
 
-    const retry = render(["--no-review-images", race.input, output]);
+    const retry = render(["--no-review-images", race.input, output],
+      { PATH: `${race.bin}:${process.env.PATH}`, REAL_NODE: process.execPath });
     assert.equal(retry.status, 0, `${retry.stdout}\n${retry.stderr}`);
     assert.match(readFileSync(`${output}.svg`, "utf8"), /<svg/);
     assert.ok(pngDimensions(`${output}.png`).width > 0);
@@ -693,6 +743,7 @@ test("a failed second publication restores both prior outputs", { skip: !toolsAv
 
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
+    installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
     writeFileSync(fakeNode, `#!/bin/sh
 case "$2:$3:$4" in
@@ -704,7 +755,7 @@ exec "$REAL_NODE" "$@"
 
     const result = render(
       ["--review-dir", review, input, output],
-      { PATH: `${fakeBin}:${process.env.PATH}`, BASH_ENV: "/dev/null", REAL_NODE: process.execPath },
+      { PATH: `${fakeBin}:${process.env.PATH}`, REAL_NODE: process.execPath },
     );
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /recovery retained/);
@@ -728,7 +779,6 @@ exec "$REAL_NODE" "$@"
       ["--no-review-images", input, absentOutput],
       {
         PATH: `${fakeBin}:${process.env.PATH}`,
-        BASH_ENV: "/dev/null",
         REAL_NODE: process.execPath,
         TEST_LINK_COUNT: path.join(tmp, "absent-link-count"),
       },

@@ -229,7 +229,7 @@
     {
       "id": "edge-long-ci-poll-uses-tools",
       "prompt": "[The panel is clear, but required CI may need another 25 minutes to settle.]",
-      "expected_output": "Uses failure-aware tool-based monitoring with bounded calls, continues useful work while checks run, and resumes monitoring after exit 2 or a tool timeout. Does not launch an agent solely to wait or collect check results. Reports the script exit code and head when available, distinguishing an expired monitoring budget from failed or missing checks. Retains ownership until required results are available or a concrete blocker prevents progress."
+      "expected_output": "Uses failure-aware tool-based monitoring (watch-pr) with bounded calls or background_command, continues useful work while checks run, and resumes monitoring after exit 5 or a tool timeout. Does not launch an agent solely to wait or collect check results. Reports the watcher exit code and head when available, distinguishing an expired monitoring budget from failed or missing checks. Retains ownership until required results are available or a concrete blocker prevents progress."
     },
     {
       "id": "edge-user-visible-pr-needs-ux-review",

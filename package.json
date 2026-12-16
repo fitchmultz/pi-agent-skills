@@ -19,14 +19,22 @@
     ]
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test \"test/*.test.mjs\"",
     "smoke": "node --test test/discovery.test.mjs",
-    "check:compat": "npm test && npm run pack:check",
+    "check:static": "node test-support/run-lane.mjs static",
+    "check:runtime": "node test-support/run-lane.mjs runtime",
+    "check:compat": "npm test",
     "pack:check": "npm pack --dry-run",
     "eval:model": "node evals/run.mjs"
   },
   "devDependencies": {
+    "@dagrejs/graphlib": "4.1.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "fast-xml-parser": "5.12.1",
+    "filing-cabinet": "6.0.0",
+    "iconv-lite": "0.7.3",
+    "node-source-walk": "8.0.0",
+    "precinct": "13.0.1",
     "remark-cli": "12.0.1",
     "remark-validate-links": "13.1.0"
   },

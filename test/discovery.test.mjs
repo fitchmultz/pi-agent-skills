@@ -41,7 +41,9 @@ test("native discovery finds all packed skills and retains their scripts and ref
     const skillsDir = join(root, "skills");
     for (const source of filesUnder(skillsDir)) {
       const file = relative(root, source).split(sep).join("/");
-      const excluded = /^skills\/[^/]+\/evals\//.test(file);
+      const excluded =
+        /^skills\/[^/]+\/(?:evals|tests)\//.test(file) ||
+        /^skills\/[^/]+\/scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(file);
       assert.equal(packedPaths.has(file), !excluded, `${excluded ? "Unexpected" : "Missing"} packed asset: ${file}`);
     }
     assert.ok(![...packedPaths].some((path) => /^(?:node_modules|\.github|docs|evals|test|test-support)\//.test(path)));

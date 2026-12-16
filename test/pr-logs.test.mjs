@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createGhClient } from "../skills/watch-pr/scripts/gh-client.mjs";
+import { realDelay, runWithHarness } from "../test-support/watch-pr-harness.mjs";
+const { createGhClient } = await import("../skills/watch-pr/scripts/gh-client.mjs");
+const { runPrLogs } = await import("../skills/watch-pr/scripts/pr-logs.mjs");
+const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs");
 
 const scripts = new URL("../skills/watch-pr/scripts/", import.meta.url);
 const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs.tmpl", import.meta.url), "utf8");
@@ -101,35 +104,95 @@ function fixture() {
   return { "gh-work": gh, "gh-personal": gh, depot };
 }
 
-function run(t, script, args, responses = fixture(), { clock = false, env = {},
+async function run(t, script, args, responses = fixture(), { clock = false, subprocess = false, env = {},
   settings = { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const cli of Object.keys(responses)) {
-    writeFileSync(join(dir, cli), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
-  }
   const config = join(dir, "watch-pr.json");
   writeFileSync(config, JSON.stringify(settings));
-  const responsesPath = join(dir, "fixture.json");
-  writeFileSync(responsesPath, JSON.stringify(responses));
-  const log = join(dir, "calls.ndjson");
-  const sleepLog = join(dir, "sleeps.txt");
-  writeFileSync(log, "");
-  writeFileSync(sleepLog, "");
-  const flags = clock ? ["--import", fakeClock] : [];
-  const result = spawnSync(process.execPath, [...flags, fileURLToPath(new URL(script, scripts)), ...args], {
-    encoding: "utf8", timeout: 15_000,
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, WATCH_PR_CONFIG: config, WATCH_PR_GH: "",
-      PR_LOGS_FIXTURE: responsesPath, PR_LOGS_FIXTURE_LOG: log, GH_TOKEN: "ambient", GITHUB_TOKEN: "ambient",
-      ...(clock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}), ...env },
+
+  if (subprocess) {
+    for (const cli of Object.keys(responses)) {
+      writeFileSync(join(dir, cli), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
+    }
+    const responsesPath = join(dir, "fixture.json");
+    writeFileSync(responsesPath, JSON.stringify(responses));
+    const log = join(dir, "calls.ndjson");
+    const sleepLog = join(dir, "sleeps.txt");
+    writeFileSync(log, "");
+    writeFileSync(sleepLog, "");
+    const flags = clock ? ["--import", fakeClock] : [];
+    const result = spawnSync(process.execPath, [...flags, fileURLToPath(new URL(script, scripts)), ...args], {
+      encoding: "utf8", timeout: 15_000,
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, WATCH_PR_CONFIG: config, WATCH_PR_GH: "",
+        PR_LOGS_FIXTURE: responsesPath, PR_LOGS_FIXTURE_LOG: log, GH_TOKEN: "ambient", GITHUB_TOKEN: "ambient",
+        ...(clock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}), ...env },
+    });
+    assert.ifError(result.error);
+    return { ...result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse),
+      sleeps: readFileSync(sleepLog, "utf8").split("\n").filter(Boolean).map(Number) };
+  }
+
+  const calls = [];
+  const allowedClis = new Set(Object.keys(responses));
+  const cliHandler = {
+    accept(command) {
+      const cli = command.split("/").at(-1);
+      return allowedClis.has(cli);
+    },
+    async invoke(command, argv, options) {
+      const cli = command.split("/").at(-1);
+      if (argv[0] === "auth") return { code: 1, stdout: "", stderr: "" };
+      const childEnv = options?.env ?? {};
+      if (cli !== "depot" && ("GH_TOKEN" in childEnv || "GITHUB_TOKEN" in childEnv)) {
+        throw new Error("Unexpected ambient GitHub credentials");
+      }
+      const key = cli === "depot" ? argv.join(" ") : argv[0] === "api"
+        ? argv[argv[1] === "--allow-escape-sequences" ? 2 : 1] : argv.join(" ");
+      const call = { cli, key, argv };
+      const prior = calls.filter((entry) => entry.cli === cli && entry.key === key && !entry.finished).length;
+      calls.push(call);
+      const response = responses[cli]?.[key];
+      if (!response) {
+        return { code: 1, stdout: "", stderr: `Unexpected ${cli} invocation: ${key}\n` };
+      }
+      const outcome = response.sequence?.[prior] ?? response;
+      if (outcome.delayMs) {
+        await realDelay(outcome.delayMs);
+        calls.push({ ...call, finished: true });
+      }
+      const stderr = outcome.stderr ? `${outcome.stderr}\n` : "";
+      if (outcome.code) return { code: outcome.code, stdout: "", stderr };
+      let stdout = "";
+      if (argv.includes("--include")) {
+        for (const page of outcome.pages ?? [outcome.data]) {
+          stdout += `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(page)}\n`;
+        }
+      } else {
+        stdout = outcome.text ?? JSON.stringify(outcome.data);
+      }
+      return { code: 0, stdout, stderr };
+    },
+  };
+
+  const runEnv = {
+    ...process.env,
+    WATCH_PR_CONFIG: config,
+    WATCH_PR_GH: "",
+    GH_TOKEN: "ambient",
+    GITHUB_TOKEN: "ambient",
+    ...env,
+  };
+  const entry = script === "pr-logs.mjs" ? runPrLogs : runWatchRun;
+  const { code, stdout, stderr, sleeps } = await runWithHarness(() => entry(args, runEnv), {
+    fastClock: clock,
+    cliHandler,
   });
-  assert.ifError(result.error);
-  return { ...result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse),
-    sleeps: readFileSync(sleepLog, "utf8").split("\n").filter(Boolean).map(Number) };
+  return { status: code, stdout, stderr, calls, sleeps };
 }
 
-test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", (t) => {
-  const { status, stdout, stderr, calls } = run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--max-lines", "2", "--json"]);
+test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", async (t) => {
+  const { status, stdout, stderr, calls } = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--max-lines", "2", "--json"], fixture(), { subprocess: true });
   assert.equal(status, 0, `${stderr}\n${stdout}`);
   const payload = JSON.parse(stdout);
   assert.equal(payload.head, sha);
@@ -158,10 +221,10 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
 });
 
-test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", (t) => {
+test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", async (t) => {
   const responses = fixture();
   responses["gh-personal"][ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
-  const { status, stdout, calls } = run(t, "pr-logs.mjs", [actionsUrl, `${browser}/runs/${checkId}`, depotRunUrl],
+  const { status, stdout, calls } = await run(t, "pr-logs.mjs", [actionsUrl, `${browser}/runs/${checkId}`, depotRunUrl],
     responses, { env: { WATCH_PR_GH: "gh-personal" } });
   assert.equal(status, 7);
   assert.match(stdout, /Failed step: Run tests/);
@@ -176,7 +239,7 @@ test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other re
     [depotCommand("diagnose", "--attempt", attemptId), depotCommand("diagnose", "--run", runId)].sort());
 });
 
-test("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", (t) => {
+test("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
   const responses = fixture();
   const depot = responses.depot;
   const diagnosis = depot[depotCommand("diagnose", "--run", runId)].data;
@@ -185,7 +248,7 @@ test("pr-logs reads attempt details for an ungrouped Depot job absent from run d
   depot[depotCommand("diagnose", "--attempt", attemptId2)].data.representative_attempts[0].relevant_lines =
     [{ content: "Verify failed after a dependency failed" }];
 
-  const result = run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
+  const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
   const verify = JSON.parse(result.stdout).results[0].jobs.find(({ id }) => id === jobId2);
   assert.equal(verify.name, "verify");
@@ -196,7 +259,7 @@ test("pr-logs reads attempt details for an ungrouped Depot job absent from run d
     [depotCommand("diagnose", "--run", runId), depotCommand("diagnose", "--attempt", attemptId2)]);
 });
 
-test("pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps", (t) => {
+test("pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps", async (t) => {
   const responses = fixture();
   const otherId = "0workflow2";
   const otherUrl = `https://depot.dev/orgs/${org}/workflows/${otherId}`;
@@ -223,7 +286,7 @@ test("pr-logs calls Depot once for grouped jobs across workflows and reads only 
   diagnosis.representative_attempts = diagnosis.representative_attempts.slice(0, 1);
   diagnosis.failure_groups[0].omitted_representative_count = shards.length;
 
-  const grouped = run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
+  const grouped = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
   assert.equal(grouped.status, 0, grouped.stdout);
   const results = JSON.parse(grouped.stdout).results;
   assert.deepEqual(results.map((report) => report.name), [depotCheck.name, ...shardChecks.map((item) => item.name)]);
@@ -234,14 +297,14 @@ test("pr-logs calls Depot once for grouped jobs across workflows and reads only 
     [depotCommand("diagnose", "--run", runId), depotCommand("steps", attemptId)]);
 
   github[checkPath].data.check_runs = [{ ...secondCheck, conclusion: "cancelled" }];
-  const onlyCancelled = run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
+  const onlyCancelled = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
   assert.equal(onlyCancelled.status, 0, onlyCancelled.stdout);
   const [report] = JSON.parse(onlyCancelled.stdout).results;
   assert.equal(report.jobs[0].status, "cancelled");
   assert.ok(!onlyCancelled.calls.some(({ argv }) => ["diagnose", "steps"].includes(argv[1])));
 });
 
-test("pr-logs falls back to numbered step logs or the job log while a run is in progress", (t) => {
+test("pr-logs falls back to numbered step logs or the job log while a run is in progress", async (t) => {
   const responses = fixture();
   const github = responses["gh-work"];
   const jobPath = `${base}/actions/jobs/${actionsJobId}`;
@@ -251,7 +314,7 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[`${jobPath}/steps/2/logs`] = { text: "first line\nsecond line\n" };
   github[`${jobPath}/steps/3/logs`] = { text: "third line\n" };
   const args = [actionsJobUrl, "--max-lines", "2", "--json"];
-  const numbered = run(t, "pr-logs.mjs", args, responses);
+  const numbered = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(numbered.status, 0, numbered.stdout);
   assert.deepEqual(JSON.parse(numbered.stdout).results[0].jobs[0].logTail, ["second line", "third line"]);
   assert.deepEqual(numbered.calls.filter(({ argv }) => argv[1] === "--allow-escape-sequences").map(({ key }) => key).sort(),
@@ -259,14 +322,14 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
 
   github[jobPath] = { data: { ...actionsJob, steps: [{ ...steps[1], number: null }] } };
   github[`${jobPath}/logs`] = { text: "setup\nfailure\nfinal line\n" };
-  const unnumbered = run(t, "pr-logs.mjs", args, responses);
+  const unnumbered = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(unnumbered.status, 0, unnumbered.stdout);
   assert.deepEqual(JSON.parse(unnumbered.stdout).results[0].jobs[0].logTail, ["failure", "final line"]);
   assert.deepEqual(unnumbered.calls.filter(({ argv }) => argv[1] === "--allow-escape-sequences").map(({ key }) => key),
     [`${jobPath}/logs`]);
 });
 
-test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", (t) => {
+test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
   const responses = fixture();
   const github = responses["gh-work"];
   const runIds = [actionsRun.id, actionsRun.id + 1];
@@ -279,11 +342,11 @@ test("pr-logs shares the job concurrency bound across two run URLs and preserves
     github[`${path}/jobs?per_page=100`] = { data: { jobs } };
     for (const [i, job] of jobs.entries()) {
       github[anno(job.id)] = { data: [] };
-      github[ghLogs.replace(String(actionsJobId), String(job.id))] = { text: job.name, delayMs: 400 - 20 * i };
+      github[ghLogs.replace(String(actionsJobId), String(job.id))] = { text: job.name, delayMs: 60 - 3 * i };
     }
     return jobs.map(({ name }) => [name, name]);
   });
-  const result = run(t, "pr-logs.mjs", [...runIds.map((id) => `${browser}/actions/runs/${id}`), "--json"], responses);
+  const result = await run(t, "pr-logs.mjs", [...runIds.map((id) => `${browser}/actions/runs/${id}`), "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
   assert.deepEqual(JSON.parse(result.stdout).results.map(({ jobs }) => jobs.map(({ name, logTail }) => [name, logTail[0]])), names);
   let active = 0;
@@ -310,8 +373,8 @@ process.exitCode = 1;
   await assert.rejects(client.text(`${base}/actions/jobs/${actionsJobId}/logs`), { status: 404, retryable: false });
 });
 
-test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", (t) => {
-  const failed = run(t, "watch-run.mjs", ["--once", `${depotUrl}?job=${jobId}&attempt=${attemptId}`]);
+test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", async (t) => {
+  const failed = await run(t, "watch-run.mjs", ["--once", `${depotUrl}?job=${jobId}&attempt=${attemptId}`]);
   assert.equal(failed.status, 4, failed.stdout);
   assert.match(failed.stdout, /test \(shard=6\)/);
   assert.doesNotMatch(failed.stdout, /failed: verify/);
@@ -323,23 +386,23 @@ test("watch-run uses Depot's parent run ID and keeps the native watcher exit cod
   const running = { ...depotStatus, status: "running", workflows: [] };
   const finished = { ...depotStatus, status: "finished", workflows: [] };
   responses.depot[depotCommand("status", runId)] = { sequence: [{ data: running }, { data: finished }] };
-  const pending = run(t, "watch-run.mjs", ["--once", depotRunUrl], responses);
+  const pending = await run(t, "watch-run.mjs", ["--once", depotRunUrl], responses);
   assert.equal(pending.status, 8, pending.stdout);
   assert.match(pending.stdout, /^PENDING:/);
-  const polled = run(t, "watch-run.mjs", [depotRunUrl, "--interval", "1"], responses, { clock: true });
+  const polled = await run(t, "watch-run.mjs", [depotRunUrl, "--interval", "1"], responses, { clock: true });
   assert.equal(polled.status, 0, polled.stdout);
   assert.match(polled.stdout, /^PASSED$/m);
   assert.deepEqual(polled.sleeps, [30_000]);
   assert.equal(polled.calls.filter(({ key }) => key === depotCommand("run", "show", runId)).length, 1);
 });
 
-test("watch-run matches Workflow / Job targets on a Depot run URL", (t) => {
+test("watch-run matches Workflow / Job targets on a Depot run URL", async (t) => {
   const responses = fixture();
   const key = depotCommand("status", runId);
   const finished = { ...workflow, status: "finished", jobs: [{ ...jobs[0], status: "finished" }] };
   const args = ["--once", depotRunUrl, "--until-job", "Depot CI / test (shard=6)"];
   responses.depot[key] = { data: { ...depotStatus, status: "finished", workflows: [finished] } };
-  const passed = run(t, "watch-run.mjs", args, responses);
+  const passed = await run(t, "watch-run.mjs", args, responses);
   assert.equal(passed.status, 0, passed.stdout);
   assert.match(passed.stdout, /^PASSED\n/);
   assert.match(passed.stdout, /^workflow: Depot CI \(completed\/success\)$/m);
@@ -347,20 +410,20 @@ test("watch-run matches Workflow / Job targets on a Depot run URL", (t) => {
   const downstream = { workflow_id: "0deploy000", name: "Deploy", status: "running",
     jobs: [{ ...jobs[0], job_id: "0deployjob", status: "waiting" }] };
   responses.depot[key] = { data: { ...depotStatus, status: "running", workflows: [finished, downstream] } };
-  const settled = run(t, "watch-run.mjs", args, responses);
+  const settled = await run(t, "watch-run.mjs", args, responses);
   assert.equal(settled.status, 0, settled.stdout);
   assert.match(settled.stdout, /^SETTLED: 1 target job passed/);
 });
 
-test("watch-run uses the global Depot timeout until the run identifies a repository", (t) => {
+test("watch-run uses the global Depot timeout until the run identifies a repository", async (t) => {
   const responses = fixture();
   responses.depot[depotCommand("status", runId)] = { data: { ...depotStatus, status: "running", workflows: [] } };
   const settings = { "*": { timeoutSeconds: 110 }, "acme/app": { timeoutSeconds: 47 } };
-  const scoped = run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
+  const scoped = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(scoped.status, 8, scoped.stdout);
   assert.match(scoped.stdout, /^TIMEOUT: timed out after 47 s/m);
   delete responses.depot[depotCommand("run", "show", runId)].data.repo;
-  const global = run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
+  const global = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(global.status, 8, global.stdout);
   assert.match(global.stdout, /^TIMEOUT: timed out after 110 s/m);
 });

@@ -386,10 +386,16 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   }
 }
 
-try {
-  process.exitCode = await main(process.argv.slice(2), process.env);
-} catch (error) {
-  if (!(error instanceof UsageError) && !(error instanceof ConfigError)) throw error;
-  process.stderr.write(`watch-pr: ${error.message}\n${error instanceof UsageError ? USAGE : ""}`);
-  process.exitCode = EXIT.usage;
+export async function runWatchPr(argv, env = process.env) {
+  try {
+    return await main(argv, env);
+  } catch (error) {
+    if (!(error instanceof UsageError) && !(error instanceof ConfigError)) throw error;
+    process.stderr.write(`watch-pr: ${error.message}\n${error instanceof UsageError ? USAGE : ""}`);
+    return EXIT.usage;
+  }
+}
+
+if (import.meta.main) {
+  process.exitCode = await runWatchPr(process.argv.slice(2), process.env);
 }

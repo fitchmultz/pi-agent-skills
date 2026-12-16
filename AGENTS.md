@@ -31,4 +31,4 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.10.0 
 ## Verification
 
 - Docs: `node --test test/package.test.mjs` checks Markdown links, skill structure, and packaging.
-- Before shipping: `npm test`, `npm run smoke`, and `npm run pack:check`. These need no model credentials.
+- Before shipping: `npm test` (already includes `test/discovery.test.mjs` and its real `npm pack` asset check; `npm run check:static` and `npm run check:runtime` split host-independent and Pi-host-coupled suites). These need no model credentials.

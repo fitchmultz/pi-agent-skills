@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
+const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs");
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-run.mjs", import.meta.url));
 const fastClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
@@ -51,50 +53,144 @@ function makeRun(overrides = {}) {
   };
 }
 
-function watchRun(polls, {
+async function watchRun(polls, {
   args = [RUN_URL, "--once"],
   config = CONFIG,
   env = {},
   fail,
   cwd,
   fastClock: useFastClock = true,
+  subprocess = Boolean(cwd),
 } = {}) {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-test-"));
   try {
-    for (const name of ["gh", "gh-personal", "gh-work", "gh-custom"]) {
-      writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
-    }
-    const scenario = join(temp, "scenario.json");
-    const log = join(temp, "calls.ndjson");
-    const sleepLog = join(temp, "sleeps.txt");
     const configFile = join(temp, "watch-pr.json");
-    writeFileSync(scenario, JSON.stringify({ polls, fail }));
-    writeFileSync(log, "");
-    writeFileSync(sleepLog, "");
     if (config !== null) {
       writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
     }
-    const nodeArgs = useFastClock ? ["--import", fastClock, script, ...args] : [script, ...args];
-    const result = spawnSync(process.execPath, nodeArgs, {
-      cwd,
-      encoding: "utf8",
-      env: {
-        PATH: `${temp}:${process.env.PATH}`,
-        WATCH_PR_CONFIG: configFile,
-        WATCH_RUN_ID: RUN_ID,
-        WATCH_RUN_SCENARIO: scenario,
-        WATCH_RUN_FIXTURE_LOG: log,
-        ...(useFastClock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}),
-        ...env,
+
+    if (subprocess) {
+      for (const name of ["gh", "gh-personal", "gh-work", "gh-custom"]) {
+        writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
+      }
+      const scenario = join(temp, "scenario.json");
+      const log = join(temp, "calls.ndjson");
+      const sleepLog = join(temp, "sleeps.txt");
+      writeFileSync(scenario, JSON.stringify({ polls, fail }));
+      writeFileSync(log, "");
+      writeFileSync(sleepLog, "");
+      const nodeArgs = useFastClock ? ["--import", fastClock, script, ...args] : [script, ...args];
+      const result = spawnSync(process.execPath, nodeArgs, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          PATH: `${temp}:${process.env.PATH}`,
+          WATCH_PR_CONFIG: configFile,
+          WATCH_RUN_ID: RUN_ID,
+          WATCH_RUN_SCENARIO: scenario,
+          WATCH_RUN_FIXTURE_LOG: log,
+          ...(useFastClock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}),
+          ...env,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
+      const lines = result.stdout ? result.stdout.trimEnd().split("\n") : [];
+      return {
+        code: result.status,
+        out: result.stdout,
+        err: result.stderr,
+        lines,
+        verdict: lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line)),
+        gh: [...new Set(calls.map((call) => basename(call.program)))],
+        calls,
+        sleeps,
+      };
+    }
+
+    const calls = [];
+    const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-custom"]);
+    let poll = -1;
+    const cliHandler = {
+      accept(command) {
+        return allowedClis.has(basename(command));
       },
+      invoke(command, argv, options) {
+        const program = basename(command);
+        if (argv[0] === "auth" && argv[1] === "token") {
+          return { code: 1, stdout: "", stderr: "" };
+        }
+        const childEnv = options?.env ?? {};
+        calls.push({
+          program,
+          argv,
+          at: Date.now(),
+          env: {
+            hasGhToken: "GH_TOKEN" in childEnv,
+            hasGithubToken: "GITHUB_TOKEN" in childEnv,
+          },
+        });
+        if (!argv.some((arg, index) => arg === "--jq" && argv[index + 1] === ".") || argv[0] !== "api") {
+          throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+        }
+        let stdout = "";
+        const printPage = (value, status = 200, headers = {}) => {
+          if (argv.includes("--include")) {
+            stdout += `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}\n`;
+            for (const [name, headerValue] of Object.entries(headers)) {
+              stdout += `${name}: ${headerValue}\r\n`;
+            }
+            stdout += "\r\n";
+          }
+          if (value !== undefined) stdout += `${JSON.stringify(value)}\n`;
+        };
+        const failWith = ({ stderr = "gh: HTTP error", body, status, headers, exitCode = 1 }) => {
+          if (status || body) printPage(body, status ?? 500, headers ?? {});
+          return { code: exitCode, stdout, stderr: `${stderr}\n` };
+        };
+        if (fail) return failWith(fail);
+
+        const path = argv[1];
+        const endpoint = path.split("/actions/")[1];
+        const runPath = `runs/${RUN_ID}`;
+        const isJobs = endpoint === `${runPath}/jobs?per_page=100`;
+        const isRun = endpoint === runPath;
+        if (argv.includes("--paginate") !== (isJobs || endpoint === `${runPath}/concurrency_groups?per_page=100`)) {
+          throw new Error(`Unexpected pagination for ${path}`);
+        }
+        if (isRun) poll += 1;
+        const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
+        if (state.fail && (!state.fail.endpoint || path.includes(state.fail.endpoint))) {
+          return failWith(state.fail);
+        }
+        if (isRun) {
+          printPage(state.run);
+        } else if (isJobs) {
+          const pages = state.jobPages ?? [{ total_count: (state.jobs ?? []).length, jobs: state.jobs ?? [] }];
+          for (const page of pages) printPage(page);
+        } else if (endpoint in (state.diagnostics ?? {})) {
+          printPage(state.diagnostics[endpoint]);
+        } else {
+          throw new Error(`Unexpected REST path: ${path}`);
+        }
+        return { code: 0, stdout, stderr: "" };
+      },
+    };
+
+    const runEnv = {
+      ...process.env,
+      WATCH_PR_CONFIG: configFile,
+      ...env,
+    };
+    const { code, stdout, stderr, sleeps } = await runWithHarness(() => runWatchRun(args, runEnv), {
+      fastClock: useFastClock,
+      cliHandler,
     });
-    const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
-    const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
-    const lines = result.stdout ? result.stdout.trimEnd().split("\n") : [];
+    const lines = stdout ? stdout.trimEnd().split("\n") : [];
     return {
-      code: result.status,
-      out: result.stdout,
-      err: result.stderr,
+      code,
+      out: stdout,
+      err: stderr,
       lines,
       verdict: lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line)),
       gh: [...new Set(calls.map((call) => basename(call.program)))],
@@ -106,14 +202,14 @@ function watchRun(polls, {
   }
 }
 
-test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens", () => {
+test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens", async () => {
   const okPoll = {
     run: makeRun(),
     jobs: [makeJob("Build", "completed", "success")],
   };
 
   // Run URL (including /job/<id> suffix) routes workos/tars through gh-work and strips ambient tokens.
-  const viaUrl = watchRun([okPoll], {
+  const viaUrl = await watchRun([okPoll], {
     args: [`${RUN_URL}/job/9999`, "--once"],
     env: { GH_TOKEN: "ambient-1", GITHUB_TOKEN: "ambient-2" },
   });
@@ -124,7 +220,7 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   assert.equal(viaUrl.calls[1].argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
 
   // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
-  const viaRepo = watchRun([{
+  const viaRepo = await watchRun([{
     run: makeRun({ repo: "fitchmultz/pi" }),
     jobs: [makeJob("Test", "completed", "success", "fitchmultz/pi")],
   }], {
@@ -135,7 +231,7 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   assert.equal(viaRepo.calls[0].argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
 
   // WATCH_PR_GH overrides watch-pr.json.
-  const viaEnv = watchRun([okPoll], {
+  const viaEnv = await watchRun([okPoll], {
     args: [RUN_URL, "--once"],
     env: { WATCH_PR_GH: "gh-custom" },
   });
@@ -147,7 +243,7 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   try {
     execFileSync("git", ["init", "--quiet", repoDir]);
     execFileSync("git", ["-C", repoDir, "remote", "add", "origin", "git@github.com:workos/tars.git"]);
-    const viaOrigin = watchRun([okPoll], {
+    const viaOrigin = await watchRun([okPoll], {
       args: [RUN_ID, "--once"],
       cwd: repoDir,
     });
@@ -159,22 +255,22 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   }
 
   // Usage and configuration errors exit 64.
-  const badUrl = watchRun([], { args: ["https://github.com/workos/tars/pull/123"] });
+  const badUrl = await watchRun([], { args: ["https://github.com/workos/tars/pull/123"] });
   assert.equal(badUrl.code, 64);
   assert.match(badUrl.err, /not a workflow run ID or URL/);
 
-  const badInterval = watchRun([], { args: [RUN_URL, "--interval", "0"] });
+  const badInterval = await watchRun([], { args: [RUN_URL, "--interval", "0"] });
   assert.equal(badInterval.code, 64);
   assert.match(badInterval.err, /--interval must be a number greater than 0/);
 
-  const badConfig = watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
+  const badConfig = await watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
   assert.equal(badConfig.code, 64);
   assert.match(badConfig.err, /unknown key "unknownKey"/);
 });
 
-test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", () => {
+test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
   // Multi-poll run transitioning queued -> in_progress -> completed/success with paginated jobs.
-  const watched = watchRun([
+  const watched = await watchRun([
     {
       run: makeRun({ status: "queued", conclusion: null }),
       jobs: [],
@@ -208,7 +304,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
 
   // Completed failure exits 4 and includes failed job name and URL.
   const failedJob = makeJob("Test Suite", "completed", "failure");
-  const failed = watchRun([{
+  const failed = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "failure" }),
     jobs: [makeJob("Lint", "completed", "success"), failedJob],
   }]);
@@ -219,7 +315,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
 
   // Completed cancelled run exits 4 with CANCELLED headline.
   const cancelledJob = makeJob("Deploy", "completed", "cancelled");
-  const cancelled = watchRun([{
+  const cancelled = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "cancelled" }),
     jobs: [cancelledJob],
   }]);
@@ -229,7 +325,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
 
   // In-progress run with a failed job fails fast on the first poll without waiting for slower jobs.
   const earlyFail = makeJob("Unit Tests", "completed", "failure");
-  const failFast = watchRun([
+  const failFast = await watchRun([
     {
       run: makeRun({ status: "in_progress", conclusion: null }),
       jobs: [earlyFail, makeJob("Slow E2E", "in_progress", null)],
@@ -244,7 +340,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
   assert.equal(failFast.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // Completed skipped run fails closed with UNKNOWN (exit 7).
-  const skippedRun = watchRun([{
+  const skippedRun = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "skipped" }),
     jobs: [makeJob("Build", "completed", "skipped")],
   }]);
@@ -252,11 +348,11 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
   assert.equal(skippedRun.verdict[0], "UNKNOWN: workflow run completed as skipped");
 });
 
-test("--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing", () => {
+test("--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing", async () => {
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Settles cleanly once both repeatable target jobs (bare name + "Workflow / Job") succeed.
-  const settled = watchRun([
+  const settled = await watchRun([
     {
       run: makeRun({ status: "in_progress", conclusion: null }),
       jobs: [
@@ -283,7 +379,7 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
 
   // Target job failure exits 4 immediately even while other jobs are still running.
   const failedStaging = makeJob("Deploy Staging", "completed", "timed_out");
-  const targetFailed = watchRun([{
+  const targetFailed = await watchRun([{
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [
       makeJob("Build", "completed", "success"),
@@ -297,7 +393,7 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
 
   // Target job cancelled exits 4 with CANCELLED.
   const cancelledStaging = makeJob("Deploy Staging", "completed", "cancelled");
-  const targetCancelled = watchRun([{
+  const targetCancelled = await watchRun([{
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [cancelledStaging],
   }], { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] });
@@ -306,7 +402,7 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
 
   // Target job skipped (e.g. upstream build failed) fails closed immediately with exit 4.
   const buildFailed = makeJob("Build", "completed", "failure");
-  const targetSkipped = watchRun([{
+  const targetSkipped = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "failure" }),
     jobs: [buildFailed, makeJob("Deploy Staging", "completed", "skipped")],
   }], { args: [RUN_URL, "--until-job", "Deploy Staging"] });
@@ -315,7 +411,7 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
   assert.ok(targetSkipped.verdict.includes(`  failed: Build (failure) ${buildFailed.html_url}`));
 
   // Missing target job on a completed success run returns UNKNOWN (exit 7).
-  const missingTarget = watchRun([{
+  const missingTarget = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "success" }),
     jobs: [makeJob("Build", "completed", "success")],
   }], { args: [RUN_URL, "--until-job", "Nonexistent Job"] });
@@ -347,7 +443,7 @@ function finishedPoll() {
   };
 }
 
-test("reports the run's manual deployment approval before sleeping, including for a waiting target", () => {
+test("reports the run's manual deployment approval before sleeping, including for a waiting target", async () => {
   const alongsideActive = waitingPoll();
   alongsideActive.run.status = "in_progress";
   alongsideActive.jobs.push(makeJob("Other Job", "in_progress"));
@@ -357,7 +453,7 @@ test("reports the run's manual deployment approval before sleeping, including fo
       ["--until-job", "Deploy to Production"]],
     [alongsideActive, ["--until-job", "Deploy to Production", "--stop-at-waiting"]],
   ]) {
-    const blocked = watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
+    const blocked = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(blocked.code, 6, blocked.out + blocked.err);
     assert.deepEqual(blocked.sleeps, []);
     assert.equal(blocked.verdict[0], "BLOCKED: deployment approval required");
@@ -366,12 +462,12 @@ test("reports the run's manual deployment approval before sleeping, including fo
   }
 });
 
-test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", () => {
+test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
   const timer = waitingPoll({
     ...PRODUCTION_GATE, reviewers: [], wait_timer: 30, wait_timer_started_at: new Date().toISOString(),
   });
   for (const [waiting, flags] of [[timer, []], [timer, ["--stop-at-waiting"]], [waitingPoll(), ["--wait-for-approval"]]]) {
-    const result = watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
+    const result = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
     assert.equal(result.sleeps.length, 1);
@@ -404,14 +500,14 @@ function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
   };
 }
 
-test("reports the exact concurrency holder awaiting approval in default, settle, and target modes", () => {
+test("reports the exact concurrency holder awaiting approval in default, settle, and target modes", async () => {
   for (const [pending, flags] of [
     [concurrencyPoll("waiting"), []],
     [concurrencyPoll("waiting"), ["--stop-at-waiting"]],
     [concurrencyPoll("waiting"), ["--until-job", "Deploy to Production"]],
     [concurrencyPoll("waiting", { workflowLevel: true }), ["--until-job", "Deploy to Production"]],
   ]) {
-    const blocked = watchRun([pending, finishedPoll()], { args: [RUN_URL, ...flags] });
+    const blocked = await watchRun([pending, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(blocked.code, 6, blocked.out + blocked.err);
     assert.deepEqual(blocked.sleeps, []);
     assert.equal(blocked.verdict[0], "BLOCKED: concurrency is held by a run awaiting deployment approval");
@@ -421,25 +517,25 @@ test("reports the exact concurrency holder awaiting approval in default, settle,
   }
 });
 
-test("keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval", () => {
+test("keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval", async () => {
   const pending = concurrencyPoll("in_progress");
   const active = {
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("Deploy to Production", "in_progress"), makeJob("Another deploy", "pending")],
   };
-  const result = watchRun([pending, active, finishedPoll()], { args: [RUN_URL] });
+  const result = await watchRun([pending, active, finishedPoll()], { args: [RUN_URL] });
   assert.equal(result.code, 0, result.out + result.err);
   assert.equal(result.verdict[0], "PASSED");
   assert.equal(result.sleeps.length, 2);
   assert.equal(result.calls.filter(({ argv }) => argv[1].endsWith(DEPLOYMENTS)).length, 1);
 });
 
-test("keeps polling when concurrency groups or holder job details cannot be read", () => {
+test("keeps polling when concurrency groups or holder job details cannot be read", async () => {
   for (const endpoint of [`runs/${RUN_ID}/concurrency_groups`, "/actions/jobs/"]) {
     for (const status of [403, 404]) {
       const pending = concurrencyPoll("waiting");
       pending.fail = { endpoint, status, body: { message: "Resource not available" } };
-      const result = watchRun([pending, finishedPoll()], { args: [RUN_URL] });
+      const result = await watchRun([pending, finishedPoll()], { args: [RUN_URL] });
       assert.equal(result.code, 0, result.out + result.err);
       assert.equal(result.verdict[0], "PASSED");
       assert.equal(result.sleeps.length, 1);
@@ -448,7 +544,7 @@ test("keeps polling when concurrency groups or holder job details cannot be read
   }
 });
 
-test("uses waiting job status when the pending deployments endpoint denies access", () => {
+test("uses waiting job status when the pending deployments endpoint denies access", async () => {
   const waiting = waitingPoll();
   waiting.run.status = "in_progress";
   waiting.fail = {
@@ -457,30 +553,30 @@ test("uses waiting job status when the pending deployments endpoint denies acces
     body: { message: "Resource not accessible by integration" },
     stderr: "gh: Resource not accessible by integration (HTTP 403)",
   };
-  const result = watchRun([waiting, finishedPoll()], { args: [RUN_URL] });
+  const result = await watchRun([waiting, finishedPoll()], { args: [RUN_URL] });
   assert.equal(result.code, 6, result.out + result.err);
   assert.deepEqual(result.sleeps, []);
   assert.equal(result.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
   assert.ok(result.verdict.includes(`  waiting: Deploy to Production ${waiting.jobs[1].html_url}`));
 });
 
-test("keeps polling when waiting status lags after GitHub clears the pending deployment", () => {
+test("keeps polling when waiting status lags after GitHub clears the pending deployment", async () => {
   const waiting = waitingPoll();
   waiting.diagnostics[DEPLOYMENTS] = [];
   for (const flags of [[], ["--stop-at-waiting"]]) {
-    const result = watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
+    const result = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
     assert.equal(result.sleeps.length, 1);
   }
 });
 
-test("checks the pending target's concurrency queue and ignores unrelated queues", () => {
+test("checks the pending target's concurrency queue and ignores unrelated queues", async () => {
   const pending = concurrencyPoll("waiting");
   pending.run.status = "in_progress";
   pending.jobs.push(makeJob("Other Job", "in_progress"));
   const target = ["--until-job", "Deploy to Production"];
-  const blocked = watchRun([pending, finishedPoll()], { args: [RUN_URL, ...target] });
+  const blocked = await watchRun([pending, finishedPoll()], { args: [RUN_URL, ...target] });
   assert.equal(blocked.code, 6, blocked.out + blocked.err);
   assert.deepEqual(blocked.sleeps, []);
   assert.ok(blocked.verdict.some((line) => line.includes(`blocking run: ${pending.holder.html_url}`)));
@@ -490,7 +586,7 @@ test("checks the pending target's concurrency queue and ignores unrelated queues
     unrelated.run.status = "in_progress";
     unrelated.jobs[1].name = "Unrelated Deploy";
     unrelated.jobs.push(makeJob("Deploy to Production", "pending"), makeJob("Other Job", otherJobStatus));
-    const result = watchRun([unrelated, finishedPoll()], { args: [RUN_URL, ...target] });
+    const result = await watchRun([unrelated, finishedPoll()], { args: [RUN_URL, ...target] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
     assert.equal(result.sleeps.length, 1);
@@ -498,11 +594,11 @@ test("checks the pending target's concurrency queue and ignores unrelated queues
   }
 });
 
-test("--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure", () => {
+test("--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure", async () => {
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Does not settle while another non-waiting job is still pending; settles once only waiting remains.
-  const settled = watchRun([
+  const settled = await watchRun([
     {
       run: makeRun({ status: "in_progress", conclusion: null }),
       jobs: [
@@ -531,7 +627,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
 
   // Fails closed immediately if any job failed before/alongside the waiting gate.
   const brokenSmoke = makeJob("Smoke Test", "completed", "failure");
-  const failedBeforeGate = watchRun([{
+  const failedBeforeGate = await watchRun([{
     run: makeRun({ status: "waiting", conclusion: null }),
     jobs: [
       makeJob("Build", "completed", "success"),
@@ -545,7 +641,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   assert.ok(failedBeforeGate.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
 
   // Combining --until-job with --stop-at-waiting still fails closed when another job failed even if the target passed.
-  const combinedFailed = watchRun([{
+  const combinedFailed = await watchRun([{
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [
       makeJob("Deploy Staging", "completed", "success"),
@@ -559,7 +655,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
 
   // --stop-at-waiting never reports SETTLED when pending_deployments is unreadable (403/404):
   // a waiting job could be on an automatic timer rather than awaiting manual approval.
-  const deniedStopAtWaiting = watchRun([{
+  const deniedStopAtWaiting = await watchRun([{
     run: makeRun({ status: "waiting", conclusion: null }),
     jobs: [
       makeJob("Build", "completed", "success"),
@@ -576,7 +672,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
 });
 
-test("reuses GitHub rate-limit backoff for primary and secondary limits", () => {
+test("reuses GitHub rate-limit backoff for primary and secondary limits", async () => {
   const futureReset = Math.floor(Date.now() / 1000) + 90;
   const primaryLimited = {
     fail: {
@@ -588,7 +684,7 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", () => 
   };
 
   // Primary rate limit past timeout waits for timeout without polling again, exiting 8.
-  const timedOut = watchRun([primaryLimited], {
+  const timedOut = await watchRun([primaryLimited], {
     args: [RUN_URL, "--timeout", "0.3", "--interval", "0.02"],
   });
   assert.equal(timedOut.code, 8, timedOut.out + timedOut.err);
@@ -597,7 +693,7 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", () => 
   assert.equal(timedOut.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // With --once, a rate limit aborts immediately with exit 7.
-  const onceLimited = watchRun([primaryLimited], { args: [RUN_URL, "--once"] });
+  const onceLimited = await watchRun([primaryLimited], { args: [RUN_URL, "--once"] });
   assert.equal(onceLimited.code, 7, onceLimited.out);
   assert.match(onceLimited.verdict[0], /^UNKNOWN: GitHub query failed: GitHub primary rate limit/);
 
@@ -610,10 +706,10 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", () => 
       body: { message: "You have exceeded a secondary rate limit." },
     },
   };
-  const recovered = watchRun([
+  const recovered = await watchRun([
     secondaryLimited,
     { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
-  ], { args: [RUN_URL, "--timeout", "5", "--interval", "30"], fastClock: false });
+  ], { args: [RUN_URL, "--timeout", "5", "--interval", "30"] });
   assert.equal(recovered.code, 0, recovered.out + recovered.err);
   assert.equal(recovered.verdict[0], "PASSED");
   const runCalls = recovered.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1]));
@@ -621,11 +717,11 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", () => 
   assert.ok(runCalls[1].at - runCalls[0].at >= 950, `expected Retry-After wait, got ${runCalls[1].at - runCalls[0].at}ms`);
 });
 
-test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", () => {
+test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
   const active = { run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("build", "in_progress")] };
   const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
-  const timer = watchRun([active], { config, args: [RUN_URL] });
+  const timer = await watchRun([active], { config, args: [RUN_URL] });
   assert.equal(timer.code, 8, timer.out);
   assert.match(timer.verdict[0], /^TIMEOUT: timed out after 370 s/);
   const progress = timer.lines.filter((line) => line.includes("waiting on"));
@@ -634,14 +730,14 @@ test("watch-run uses the repository timeout and repeats an unchanged wait after 
   const seconds = Number(/1 job active \(build\) \((\d+) s elapsed\)$/.exec(progress[1])?.[1]);
   assert.ok(seconds >= 300 && seconds < 360, progress[1]);
   const complete = { run: makeRun(), jobs: [makeJob("build", "completed", "success")] };
-  const unlimited = watchRun([...Array(7).fill(active), complete], {
+  const unlimited = await watchRun([...Array(7).fill(active), complete], {
     config, args: [RUN_URL, "--timeout", "0"],
   });
   assert.equal(unlimited.code, 0, unlimited.out);
   assert.equal(unlimited.sleeps.length, 7);
 });
 
-test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", () => {
+test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", async () => {
   // 5 consecutive HTTP 502 responses exhaust retries and exit 7.
   const fail502 = {
     fail: {
@@ -650,7 +746,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
       body: { message: "Bad Gateway" },
     },
   };
-  const queryFailed = watchRun([fail502], { args: [RUN_URL, "--interval", "0.02"] });
+  const queryFailed = await watchRun([fail502], { args: [RUN_URL, "--interval", "0.02"] });
   assert.equal(queryFailed.code, 7, queryFailed.out);
   assert.match(queryFailed.verdict[0], /^UNKNOWN: GitHub query failed 5 times in a row:/);
   assert.ok(queryFailed.verdict.includes(`run: ${RUN_URL}`));
@@ -666,7 +762,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
       body: { message: "Bad credentials" },
     },
   };
-  const recoveredAuth = watchRun([
+  const recoveredAuth = await watchRun([
     fail401,
     { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
   ], { args: [RUN_URL, "--interval", "0.02"] });
@@ -674,18 +770,18 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.equal(recoveredAuth.verdict[0], "PASSED");
   assert.equal(recoveredAuth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
 
-  const unauth = watchRun([fail401], { args: [RUN_URL, "--interval", "0.02"] });
+  const unauth = await watchRun([fail401], { args: [RUN_URL, "--interval", "0.02"] });
   assert.equal(unauth.code, 7, unauth.out);
   assert.match(unauth.verdict[0], /^UNKNOWN: GitHub query failed:/);
   assert.equal(unauth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
 
-  const unauthOnce = watchRun([fail401], { args: [RUN_URL, "--once"] });
+  const unauthOnce = await watchRun([fail401], { args: [RUN_URL, "--once"] });
   assert.equal(unauthOnce.code, 7, unauthOnce.out);
   assert.match(unauthOnce.verdict[0], /^UNKNOWN: GitHub query failed:/);
   assert.equal(unauthOnce.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // Transient error followed by success recovers cleanly.
-  const transient = watchRun([
+  const transient = await watchRun([
     fail502,
     { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
   ], { args: [RUN_URL, "--interval", "0.02"] });
@@ -693,7 +789,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.equal(transient.verdict[0], "PASSED");
 
   // --timeout while run stays in progress exits 8.
-  const timed = watchRun([{
+  const timed = await watchRun([{
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("Long Job", "in_progress", null)],
   }], { args: [RUN_URL, "--timeout", "0.15", "--interval", "0.03"] });
@@ -702,7 +798,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.ok(timed.verdict.includes("  active: Long Job"));
 
   // --once while run is in progress exits 8 without polling again.
-  const glance = watchRun([{
+  const glance = await watchRun([{
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("Long Job", "in_progress", null)],
   }], { args: [RUN_URL, "--once"] });
@@ -714,7 +810,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
     makeJob(`matrix-job-with-a-very-long-name-${i}-${"x".repeat(40)}`, "completed", "failure"));
   const manyWaiting = Array.from({ length: 12 }, (_, i) =>
     makeJob(`deploy-env-${i}`, "waiting", null));
-  const bounded = watchRun([{
+  const bounded = await watchRun([{
     run: makeRun({ status: "completed", conclusion: "failure" }),
     jobs: [...manyFailed, ...manyWaiting],
   }]);
@@ -727,13 +823,13 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   // Positive intervals below 30s silently clamp to 30s without error; default is 60s.
   const inProgress = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("Build", "in_progress", null)] };
   const finished = { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] };
-  const clamped = watchRun([inProgress, finished], { args: [RUN_URL, "--interval", "5"] });
+  const clamped = await watchRun([inProgress, finished], { args: [RUN_URL, "--interval", "5"] });
   assert.equal(clamped.code, 0, clamped.out + clamped.err);
   assert.equal(clamped.err, "");
   assert.equal(clamped.sleeps.length, 1);
   assert.ok(clamped.sleeps[0] >= 29_900 && clamped.sleeps[0] <= 30_000, `expected 30s clamped sleep, got ${clamped.sleeps[0]}ms`);
 
-  const defaultWait = watchRun([inProgress, finished], { args: [RUN_URL] });
+  const defaultWait = await watchRun([inProgress, finished], { args: [RUN_URL] });
   assert.equal(defaultWait.code, 0, defaultWait.out + defaultWait.err);
   assert.equal(defaultWait.sleeps.length, 1);
   assert.ok(defaultWait.sleeps[0] >= 59_900 && defaultWait.sleeps[0] <= 60_000, `expected 60s default sleep, got ${defaultWait.sleeps[0]}ms`);

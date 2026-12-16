@@ -8,7 +8,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { classifyWorkflow } from "../skills/watch-pr/scripts/triggers.mjs";
+import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
+const { classifyWorkflow } = await import("../skills/watch-pr/scripts/triggers.mjs");
+const { runWatchPr } = await import("../skills/watch-pr/scripts/watch-pr.mjs");
+const { runPrThreads } = await import("../skills/watch-pr/scripts/pr-threads.mjs");
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-pr.mjs", import.meta.url));
 const threadsScript = fileURLToPath(new URL("../skills/watch-pr/scripts/pr-threads.mjs", import.meta.url));
@@ -98,38 +101,248 @@ const ciRun = (event, conclusion = "success", pullRequests) => ({
       : {}),
 });
 
+function createVerdictCliHandler(polls = [], fail) {
+  const calls = [];
+  const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-other"]);
+  let poll = -1;
+  return {
+    calls,
+    handler: {
+      accept(command) {
+        return allowedClis.has(basename(command));
+      },
+      invoke(command, argv, options, stdinText) {
+        const program = basename(command);
+        if (argv[0] === "auth" && argv[1] === "token") {
+          return { code: 1, stdout: "", stderr: "" };
+        }
+        const input = argv.includes("--input") && stdinText ? JSON.parse(stdinText) : null;
+        const childEnv = options?.env ?? {};
+        calls.push({
+          program,
+          argv,
+          at: Date.now(),
+          input,
+          env: {
+            hasGhToken: "GH_TOKEN" in childEnv,
+            hasGithubToken: "GITHUB_TOKEN" in childEnv,
+          },
+        });
+        if (!argv.some((arg, index) => arg === "--jq" && argv[index + 1] === ".")) {
+          throw new Error("The fixture only supports gh api --jq . output.");
+        }
+        let stdout = "";
+        const print = (value, status = 200, headers = {}) => {
+          if (argv.includes("--include")) {
+            stdout += `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}\n`;
+            for (const [name, headerVal] of Object.entries(headers)) stdout += `${name}: ${headerVal}\r\n`;
+            stdout += "\r\n";
+          }
+          if (value !== undefined) stdout += `${JSON.stringify(value)}\n`;
+        };
+        const failure = ({ stderr, body, status, headers }) => {
+          if (status || body) print(body, status, headers);
+          return { code: 1, stdout, stderr: `${stderr}\n` };
+        };
+        if (fail) return failure(fail);
+        const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+        const query = input?.query ?? field("query") ?? "";
+        if (query.includes("reviewThreads")) poll += 1;
+        const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
+        if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint))) {
+          if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
+          return failure(state.fail);
+        }
+        const pullRequest = (node, defaultHead = state.defaultHead ?? state.pullRequest.baseRefOid) => ({
+          data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
+        });
+        if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+        if (argv[1] === "graphql") {
+          if (query.includes("reviewThreads")) {
+            const response = pullRequest({
+              ...state.pullRequest,
+              comments: {
+                pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
+                nodes: state.issueComments ?? [],
+              },
+              reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
+            });
+            if (state.missingHeadRef && query.includes("compare(")) {
+              response.data.repository.pullRequest.baseRef = { compare: null };
+              response.errors = [{ type: "NOT_FOUND", path: ["repository", "pullRequest", "baseRef", "compare"],
+                message: "GitHub could not find the requested resource" }];
+            }
+            print(response);
+          } else if (query.includes("comments(first:100")) {
+            print(pullRequest({
+              comments: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: state.allIssueComments ?? state.issueComments ?? [],
+              },
+            }));
+          } else if (query.includes("pull_request:object(expression")) {
+            const tree = (key) => {
+              const sha = field(key).split(":")[0];
+              const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
+              return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
+            };
+            print({ data: { repository: {
+              ...(field("headIncludesBase") === "false" ? { head: tree("head") } : {}),
+              pull_request: tree("merge"), pull_request_target: tree("target"),
+              ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
+            } } });
+          } else if (query.includes("object(expression")) {
+            print({ data: { repository: { object: state.mergeRef ?? null } } });
+          } else if (query.includes("headRefOid")) {
+            print(pullRequest({
+              state: state.pullRequest.state,
+              mergeable: state.pullRequest.mergeable,
+              potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
+              headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
+              baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
+              baseRefOid: state.confirmBaseHead ?? state.pullRequest.baseRefOid,
+            }, state.confirmDefaultHead));
+          } else if (query.includes("node(id:$id)")) {
+            const id = field("id");
+            const priorLookups = calls.filter(
+              (call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")),
+            ).length;
+            print({ data: { node: state.dispositions[id]?.[priorLookups - 1] ?? null } });
+          } else if (query.includes("updatePullRequest")) {
+            if (!input || input.variables.id !== state.pullRequest.id) throw new Error("Expected the PR ID and updated body on stdin");
+            print({ data: { updatePullRequest: { pullRequest: input.variables } } });
+          } else if (query.includes("{id body}")) {
+            print(pullRequest(state.pullRequest));
+          } else if (query.includes("addPullRequestReviewThreadReply")) {
+            const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";
+            const body = argv.find((arg) => arg.startsWith("body="))?.slice("body=".length) ?? "";
+            print({
+              data: {
+                addPullRequestReviewThreadReply: {
+                  comment: state.replyComment ?? {
+                    id: "PRRC_reply_1",
+                    fullDatabaseId: "999001",
+                    url: "https://github.com/example/repo/pull/418#discussion_r999001",
+                    createdAt: "2026-11-20T00:00:00Z",
+                    author: { login: "author" },
+                    threadId,
+                    body,
+                  },
+                },
+              },
+            });
+          } else if (query.includes("resolveReviewThread")) {
+            const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";
+            print({
+              data: {
+                resolveReviewThread: {
+                  thread: { id: threadId, isResolved: state.resolveConfirmed ?? true },
+                },
+              },
+            });
+          } else if (query.includes("minimizeComment")) {
+            print({
+              data: {
+                minimizeComment: {
+                  minimizedComment: { isMinimized: state.resolveConfirmed ?? true },
+                },
+              },
+            });
+          } else throw new Error("Unexpected GraphQL query");
+        } else {
+          const path = argv[1];
+          const sha = state.pullRequest.headRefOid;
+          const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
+          const base = state.pullRequest.baseRefOid;
+          if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
+            if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
+            print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+          } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
+          else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
+          else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
+          else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
+          else if (path.endsWith("/actions/workflows?per_page=100")) {
+            for (const workflows of state.workflowPages ?? [[]]) print({ workflows });
+          }
+          else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`)) print({ check_runs: state.queueCheckRuns ?? [] });
+          else if (queueSha && path.includes(`/commits/${queueSha}/status`)) print({ statuses: state.queueStatuses ?? [] });
+          else if (queueSha && path.includes(`/actions/runs?head_sha=${queueSha}`)) print({ workflow_runs: state.queueRuns ?? [] });
+          else if (path.includes("/rules/branches/")) print(state.rules ?? []);
+          else if (path.includes("/branches/")) print(state.branch ?? { protection: { enabled: false } });
+          else if (/\/issues\/\d+\/comments/.test(path)) print(state.comments ?? []);
+          else if (/\/pulls\/\d+\/reviews/.test(path)) print(state.reviews ?? []);
+          else if (/\/pulls\/\d+\/files/.test(path)) print(state.prFiles ?? []);
+          else throw new Error(`Unexpected REST path: ${path}`);
+        }
+        return { code: 0, stdout, stderr: "" };
+      },
+    },
+  };
+}
+
 /** Runs the watcher against a scenario. `gh` records which executable ran each read. */
-function watch(polls, { args = ["--once"], repo = "fitchmultz/pi", config = CONFIG, env = {}, fail, fastClock: useFastClock = true } = {}) {
+async function watch(polls, {
+  args = ["--once"],
+  repo = "fitchmultz/pi",
+  config = CONFIG,
+  env = {},
+  fail,
+  fastClock: useFastClock = true,
+  subprocess = false,
+} = {}) {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-verdict-"));
   try {
-    for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
-      writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
-    }
-    const scenario = join(temp, "scenario.json");
-    const log = join(temp, "calls.ndjson");
-    const sleepLog = join(temp, "sleeps.txt");
     const configFile = join(temp, "watch-pr.json");
-    writeFileSync(scenario, JSON.stringify({ polls, fail }));
-    writeFileSync(log, "");
-    writeFileSync(sleepLog, "");
     if (config !== null) writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
-    const nodeArgs = useFastClock ? ["--import", fastClock, script, "418", "--repo", repo, ...args] : [script, "418", "--repo", repo, ...args];
-    const result = spawnSync(process.execPath, nodeArgs, {
-      encoding: "utf8",
-      env: {
-        PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
-        WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log,
-        ...(useFastClock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}),
-        ...env,
-      },
-    });
-    const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
-    const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
+
+    if (subprocess) {
+      for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
+        writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
+      }
+      const scenario = join(temp, "scenario.json");
+      const log = join(temp, "calls.ndjson");
+      const sleepLog = join(temp, "sleeps.txt");
+      writeFileSync(scenario, JSON.stringify({ polls, fail }));
+      writeFileSync(log, "");
+      writeFileSync(sleepLog, "");
+      const nodeArgs = useFastClock ? ["--import", fastClock, script, "418", "--repo", repo, ...args] : [script, "418", "--repo", repo, ...args];
+      const result = spawnSync(process.execPath, nodeArgs, {
+        encoding: "utf8",
+        env: {
+          PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
+          WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log,
+          ...(useFastClock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}),
+          ...env,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
+      return {
+        code: result.status,
+        out: result.stdout,
+        err: result.stderr,
+        lines: result.stdout.trimEnd().split("\n"),
+        gh: [...new Set(calls.map((call) => basename(call.program)))],
+        calls,
+        sleeps,
+      };
+    }
+
+    const { calls, handler } = createVerdictCliHandler(polls, fail);
+    const runEnv = {
+      ...process.env,
+      WATCH_PR_CONFIG: configFile,
+      ...env,
+    };
+    const { code, stdout, stderr, sleeps } = await runWithHarness(
+      () => runWatchPr(["418", "--repo", repo, ...args], runEnv),
+      { fastClock: useFastClock, cliHandler: handler },
+    );
     return {
-      code: result.status,
-      out: result.stdout,
-      err: result.stderr,
-      lines: result.stdout.trimEnd().split("\n"),
+      code,
+      out: stdout,
+      err: stderr,
+      lines: stdout.trimEnd().split("\n"),
       gh: [...new Set(calls.map((call) => basename(call.program)))],
       calls,
       sleeps,
@@ -140,17 +353,19 @@ function watch(polls, { args = ["--once"], repo = "fitchmultz/pi", config = CONF
 }
 
 /** Runs `pr-threads.mjs` against the offline GitHub CLI fixture. */
-function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFileContent, input, inputFile } = {}) {
+async function runThreads(polls, {
+  args = [],
+  config = CONFIG,
+  env = {},
+  fail,
+  bodyFileContent,
+  input,
+  inputFile,
+  subprocess = false,
+} = {}) {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-threads-"));
   try {
-    for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
-      writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
-    }
-    const scenario = join(temp, "scenario.json");
-    const log = join(temp, "calls.ndjson");
     const configFile = join(temp, "watch-pr.json");
-    writeFileSync(scenario, JSON.stringify({ polls, fail }));
-    writeFileSync(log, "");
     if (config !== null) writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
     let resolvedArgs = args;
     if (bodyFileContent !== undefined) {
@@ -163,20 +378,59 @@ function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFil
       writeFileSync(file, JSON.stringify(inputFile).replaceAll("$BODY_FILE", join(temp, "reply.md")));
       resolvedArgs = resolvedArgs.map((arg) => (arg === "$INPUT_FILE" ? file : arg));
     }
-    const result = spawnSync(process.execPath, [threadsScript, ...resolvedArgs], {
-      encoding: "utf8",
-      input: input === undefined ? undefined : JSON.stringify(input),
-      env: {
-        PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
-        WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log, ...env,
-      },
-    });
-    const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+
+    if (subprocess) {
+      for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
+        writeFileSync(join(temp, name), `#!${process.execPath}\n${fixture}`, { mode: 0o755 });
+      }
+      const scenario = join(temp, "scenario.json");
+      const log = join(temp, "calls.ndjson");
+      writeFileSync(scenario, JSON.stringify({ polls, fail }));
+      writeFileSync(log, "");
+      const result = spawnSync(process.execPath, [threadsScript, ...resolvedArgs], {
+        encoding: "utf8",
+        input: input === undefined ? undefined : JSON.stringify(input),
+        env: {
+          PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
+          WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log, ...env,
+        },
+      });
+      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      return {
+        code: result.status,
+        out: result.stdout,
+        err: result.stderr,
+        lines: result.stdout.trimEnd().split("\n"),
+        gh: [...new Set(calls.map((call) => basename(call.program)))],
+        calls,
+      };
+    }
+
+    if (input !== undefined) {
+      const stdinFile = join(temp, "stdin-input.json");
+      writeFileSync(stdinFile, JSON.stringify(input));
+      resolvedArgs = resolvedArgs.map((arg, index) =>
+        arg === "-" && ["--batch", "--patch-body", "--body-file"].includes(resolvedArgs[index - 1])
+          ? stdinFile
+          : arg
+      );
+    }
+
+    const { calls, handler } = createVerdictCliHandler(polls, fail);
+    const runEnv = {
+      ...process.env,
+      WATCH_PR_CONFIG: configFile,
+      ...env,
+    };
+    const { code, stdout, stderr } = await runWithHarness(
+      () => runPrThreads(resolvedArgs, runEnv),
+      { fastClock: true, cliHandler: handler },
+    );
     return {
-      code: result.status,
-      out: result.stdout,
-      err: result.stderr,
-      lines: result.stdout.trimEnd().split("\n"),
+      code,
+      out: stdout,
+      err: stderr,
+      lines: stdout.trimEnd().split("\n"),
       gh: [...new Set(calls.map((call) => basename(call.program)))],
       calls,
     };
@@ -187,20 +441,20 @@ function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFil
 /** The verdict block: everything after the timestamped progress lines. */
 const verdict = (result) => result.lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line));
 
-test("--once reports each PR through its own GitHub CLI and returns the highest blocking code", () => {
+test("--once reports each PR through its own GitHub CLI and returns the highest blocking code", async () => {
   const first = { pullRequest: open(), checkRuns: [...reviewersPassed(), ...ciJobs("failure")] };
   const secondUrl = "https://github.com/acme/app/pull/197";
   const second = { pullRequest: open({ url: secondUrl, state: "MERGED", mergedAt: "2026-12-03T18:00:00Z" }) };
   const thirdUrl = "https://github.com/acme/app/pull/198";
   const third = { pullRequest: open({ url: thirdUrl, state: "CLOSED" }) };
   const targets = ["--once", secondUrl, thirdUrl];
-  const text = watch([first, second, third], { args: targets });
+  const text = await watch([first, second, third], { args: targets, subprocess: true });
   assert.equal(text.code, 6);
   assert.deepEqual(text.gh, ["gh-personal", "gh-work"]);
   assert.equal(text.lines.length, 3);
   assert.match(text.lines[0], /\/pull\/418 +BLOCKED: 1 check failed/);
   assert.match(text.lines[1], /\/pull\/197 +MERGED/);
-  const json = watch([first, second, third], { args: [...targets, "--json"] });
+  const json = await watch([first, second, third], { args: [...targets, "--json"] });
   assert.equal(json.code, text.code, json.err);
   const [failed, merged, closed] = JSON.parse(json.out);
   assert.equal(failed.head, HEAD);
@@ -209,17 +463,17 @@ test("--once reports each PR through its own GitHub CLI and returns the highest 
   assert.equal(failed.merge.mergeState, "CLEAN");
   assert.equal(merged.mergedAt, second.pullRequest.mergedAt);
   assert.equal(closed.exitCode, 6);
-  const single = watch([first], { args: ["--once", "--json"] });
-  assert.equal(JSON.parse(single.out).verdict, watch([first]).lines[0]);
-  const bothMerged = watch([
+  const single = await watch([first], { args: ["--once", "--json"] });
+  assert.equal(JSON.parse(single.out).verdict, (await watch([first])).lines[0]);
+  const bothMerged = await watch([
     { pullRequest: open({ state: "MERGED" }) }, second,
   ], { args: ["--once", secondUrl] });
   assert.equal(bothMerged.code, 0, bothMerged.err);
-  assert.equal(watch([], { args: [secondUrl] }).code, 64);
-  assert.equal(watch([], { args: ["--json"] }).code, 64);
+  assert.equal((await watch([], { args: [secondUrl] })).code, 64);
+  assert.equal((await watch([], { args: ["--json"] })).code, 64);
 });
 
-test("pr-threads --batch preserves order and refuses a reply that arrived during disposition", () => {
+test("pr-threads --batch preserves order and refuses a reply that arrived during disposition", async () => {
   const target = (ids, repo = "acme/app") => ({
     pullRequest: { number: 418, repository: { nameWithOwner: repo } },
     root: { nodes: [{ id: "PRRC_root" }] },
@@ -233,7 +487,7 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
     IC_flag: [target([])],
   } };
   const body = "Fixed `foo` without expanding $(whoami).\n";
-  const result = runThreads([poll], {
+  const result = await runThreads([poll], {
     args: ["--pr", "418", "--repo", "acme/app", "--batch", "$INPUT_FILE"],
     inputFile: { items: [
       { id: "PRRT_fixed", bodyFile: "$BODY_FILE", resolve: true, expectedLatestCommentId: "PRRC_root" },
@@ -263,7 +517,7 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
   ]);
   assert.ok(mutations[0].argv.includes(`body=${body}`));
 
-  const uncertain = runThreads([{ ...poll, resolveConfirmed: false }], {
+  const uncertain = await runThreads([{ ...poll, resolveConfirmed: false }], {
     args: ["--repo", "acme/app", "--batch", "-"],
     input: [{ id: "PRRT_fixed", resolve: true }, { id: "IC_flag", resolve: true }],
   });
@@ -274,13 +528,13 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
   assert.equal(uncertain.calls.length, 2);
 });
 
-test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", () => {
+test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", async () => {
   const target = (ids) => ({
     pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" } },
     root: { nodes: [{ id: "PRRC_root" }] },
     latest: { nodes: ids.map((id) => ({ id })) },
   });
-  const result = runThreads([{
+  const result = await runThreads([{
     pullRequest: open(),
     dispositions: { PRRT_fixed: [target(["PRRC_root"]), target(["PRRC_root", "PRRC_reply_1"])] },
     resolveConfirmed: false,
@@ -302,11 +556,11 @@ test("pr-threads --batch reports a confirmed reply when resolution is unconfirme
   assert.match(mutations[1], /resolveReviewThread/);
 });
 
-test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", () => {
+test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", async () => {
   const body = "## Plan\r\n\r\nUse `old`.\r\nKeep keep.\r\nTail 😀\r\n";
   const pullRequest = open({ id: "PR_example", body });
   const args = ["--pr", "418", "--repo", "acme/app", "--patch-body", "-"];
-  const result = runThreads([{ pullRequest }], {
+  const result = await runThreads([{ pullRequest }], {
     args,
     input: [
       { oldText: "`old`", newText: "`$(whoami)`" },
@@ -321,7 +575,7 @@ test("pr-threads --patch-body sends one literal ordered update only after every 
     id: pullRequest.id, body: "## Plan\r\n\r\nRun `$(whoami)`.\r\nKeep keep $&.\r\nTail 😀\r\n",
   });
   for (const oldText of ["missing", "\r\n"]) {
-    const refused = runThreads([{ pullRequest }], {
+    const refused = await runThreads([{ pullRequest }], {
       args,
       input: [{ oldText: "`old`", newText: "`new`" }, { oldText, newText: "" }],
     });
@@ -331,9 +585,9 @@ test("pr-threads --patch-body sends one literal ordered update only after every 
   }
 });
 
-test("pr-threads --patch-body treats null and empty PR descriptions as having no anchors", () => {
+test("pr-threads --patch-body treats null and empty PR descriptions as having no anchors", async () => {
   for (const body of [null, ""]) {
-    const result = runThreads([{ pullRequest: open({ id: "PR_example", body }) }], {
+    const result = await runThreads([{ pullRequest: open({ id: "PR_example", body }) }], {
       args: ["https://github.com/acme/app/pull/418", "--patch-body", "-"],
       input: [{ oldText: "null", newText: "This must not be written." }],
     });
@@ -346,9 +600,9 @@ test("pr-threads --patch-body treats null and empty PR descriptions as having no
 // fitchmultz/pi#418 on 2026-11-10: GitHub had not created the pull_request run
 // of CI. The pull request showed two passed reviewer checks and merge state
 // CLEAN for 14 minutes, and a hand-made watcher reported it green.
-test("a commit whose CI has not started is never READY", () => {
+test("a commit whose CI has not started is never READY", async () => {
   const unregistered = { pullRequest: open(), workflows: PI_WORKFLOWS, checkRuns: reviewersPassed() };
-  const once = watch([unregistered]);
+  const once = await watch([unregistered]);
   assert.equal(once.code, 5);
   assert.equal(once.lines[0], "BLOCKED: not ready; waiting for: no run of 1 workflow (ci.yml)");
   assert.ok(once.lines.includes(`checks on ${HEAD.slice(0, 7)}: 2 passed, 0 failed, 0 pending, 0 skipped`));
@@ -356,7 +610,7 @@ test("a commit whose CI has not started is never READY", () => {
 
   // An approval gate must not end the watch before CI registers and reports a failure.
   const needsApproval = { ...unregistered, pullRequest: open({ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }) };
-  const failed = watch([needsApproval, {
+  const failed = await watch([needsApproval, {
     ...needsApproval, runs: [ciRun("pull_request", "failure")],
     checkRuns: [...reviewersPassed(), check("build", "failure", CI_SUITE)],
   }], { args: ["--timeout", "180"] });
@@ -366,13 +620,13 @@ test("a commit whose CI has not started is never READY", () => {
 
   // CI then ran through workflow_dispatch, which the pull request's own check list does not show.
   const dispatched = (last) => ({ ...unregistered, checkRuns: [...reviewersPassed(), ...ciJobs(last)], runs: [ciRun("workflow_dispatch", last)] });
-  const running = watch([dispatched(null)]);
+  const running = await watch([dispatched(null)]);
   assert.equal(running.code, 5);
   assert.equal(running.lines[0], "BLOCKED: not ready; waiting for: 1 check pending");
   assert.ok(running.lines.includes("  pending: macos-restart-background"));
 
   // No pull_request run exists, so nothing shows whether the path-filtered workflows were skipped.
-  const watched = watch([unregistered, dispatched(null), dispatched("success")], { args: ["--interval", "0.05"] });
+  const watched = await watch([unregistered, dispatched(null), dispatched("success")], { args: ["--interval", "0.05"] });
   assert.equal(watched.code, 9);
   assert.deepEqual(watched.lines.slice(0, 2).map((line) => line.replace(/^\S+ /, "")), [
     `waiting on ${HEAD.slice(0, 7)}: no run of 1 workflow (ci.yml)`,
@@ -382,7 +636,7 @@ test("a commit whose CI has not started is never READY", () => {
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started");
 
   // A pull_request run tied to a different PR cannot prove path-filtered workflows on this PR were skipped.
-  const otherPrRun = watch([{
+  const otherPrRun = await watch([{
     ...dispatched("success"),
     runs: [ciRun("workflow_dispatch"), {
       ...ciRun("pull_request", "success", [{ number: 419, base: { ref: "release" }, head: { sha: HEAD } }]),
@@ -395,7 +649,7 @@ test("a commit whose CI has not started is never READY", () => {
 
   // A fork PR run with empty pull_requests: [] is ruled out cleanly when the complete changed-file list
   // proves path-filtered workflows did not match.
-  const forkDocsOnly = watch([{
+  const forkDocsOnly = await watch([{
     ...dispatched("success"),
     pullRequest: open({ changedFiles: 1 }),
     prFiles: [{ filename: "README.md" }],
@@ -406,7 +660,7 @@ test("a commit whose CI has not started is never READY", () => {
 
   // If the fork PR touched a matching path (or changed-file list is unavailable), stay UNKNOWN and name
   // the missing PR association (plus --required-checks-only when required checks exist).
-  const forkMatchedPath = watch([{
+  const forkMatchedPath = await watch([{
     ...dispatched("success"),
     pullRequest: open({ changedFiles: 1 }),
     prFiles: [{ filename: "flake.nix" }],
@@ -417,13 +671,13 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(forkMatchedPath.lines[0],
     "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association; pass --required-checks-only to gate on required checks)");
 
-  const unassociatedNoFiles = watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
+  const unassociatedNoFiles = await watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
   assert.equal(unassociatedNoFiles.code, 9);
   assert.equal(unassociatedNoFiles.lines[0],
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started (workflow run lacks PR association)");
 
   // A matching extension under `paths` cannot prove the workflow was skipped.
-  const forkGlobWorkflow = watch([{
+  const forkGlobWorkflow = await watch([{
     ...dispatched("success"),
     workflows: {
       "ci.yml": PI_WORKFLOWS["ci.yml"],
@@ -442,7 +696,7 @@ test("a commit whose CI has not started is never READY", () => {
     "ci.yml": "name: CI\non:\n  pull_request:\n    branches: [main, release]\njobs: {}\n",
     "nix.yml": "name: Nix\non:\n  pull_request:\n    branches: [main, release]\n    paths: ['flake.nix']\njobs: {}\n",
   };
-  const forkRetargeted = watch([
+  const forkRetargeted = await watch([
     {
       ...dispatched("success"),
       workflows: multiBranchWorkflows,
@@ -472,7 +726,7 @@ test("a commit whose CI has not started is never READY", () => {
     pullRequest: open({ baseRefName: "main", baseRefOid: "2222222222222222222222222222222222222222" }),
     runs: [ciRun("pull_request")],
   };
-  const onceBaseMoved = watch([
+  const onceBaseMoved = await watch([
     {
       ...dispatched("success"),
       workflows: multiBranchWorkflows,
@@ -486,7 +740,7 @@ test("a commit whose CI has not started is never READY", () => {
   assert.equal(onceBaseMoved.lines[0], "BLOCKED: not ready; waiting for: PR base changed during the read");
 
   // Under --once, a head push during READY confirmation reports the moved head without relabeling evaluated checks.
-  const onceHeadMoved = watch([
+  const onceHeadMoved = await watch([
     {
       ...dispatched("success"),
       workflows: multiBranchWorkflows,
@@ -502,7 +756,7 @@ test("a commit whose CI has not started is never READY", () => {
   assert.match(onceHeadMoved.lines[3], new RegExp(`^checks on ${HEAD.slice(0, 7)}: `));
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
-  const registered = watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);
+  const registered = await watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);
   assert.equal(registered.code, 0);
   assert.deepEqual(registered.lines, [
     "READY",
@@ -518,7 +772,7 @@ test("a commit whose CI has not started is never READY", () => {
   ]);
 });
 
-test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", () => {
+test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", async () => {
   const state = {
     pullRequest: open(), checkRuns: [...reviewersPassed(), check("lint", "success", CI_SUITE)],
     workflows: { "ci.yml": "on: [push, pull_request, workflow_dispatch]\n" },
@@ -528,13 +782,13 @@ test("a push or another PR's run of the same workflow cannot stand in for this P
     ciRun("pull_request", "success", [{ number: 419, base: { ref: "main" }, head: { sha: HEAD } }]),
     ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" }, head: { sha: HEAD } }]),
   ]) {
-    const missing = watch([{ ...state, runs: [run] }]);
+    const missing = await watch([{ ...state, runs: [run] }]);
     assert.equal(missing.code, 5, missing.out);
     assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
   }
 });
 
-test("draft, behind and approval gates are reported only after pending CI settles", () => {
+test("draft, behind and approval gates are reported only after pending CI settles", async () => {
   for (const [gate, reason] of [
     [{ isDraft: true }, "pull request is a draft"],
     [{ mergeStateStatus: "BEHIND" }, "head branch is behind main"],
@@ -543,7 +797,7 @@ test("draft, behind and approval gates are reported only after pending CI settle
     const state = { pullRequest: open(gate), workflows: { "ci.yml": PI_WORKFLOWS["ci.yml"] }, checkRuns: reviewersPassed() };
     // A behind branch cannot prove a missing dispatch, but its registered jobs still count.
     const inferred = gate.mergeStateStatus === "BEHIND" ? [] : [state];
-    const watched = watch([...inferred,
+    const watched = await watch([...inferred,
       { ...state, runs: [ciRun("pull_request", null)] },
       { ...state, runs: [ciRun("pull_request")] },
     ], { args: ["--timeout", "180"] });
@@ -556,40 +810,40 @@ test("draft, behind and approval gates are reported only after pending CI settle
 
 // GitHub creates the check of a job that needs another job only when that job
 // ends, and a run that needs approval or has an invalid file ends with no job.
-test("a workflow run counts while its jobs do not exist", () => {
+test("a workflow run counts while its jobs do not exist", async () => {
   const state = (run, jobs) => ({
     pullRequest: open(), workflows: PI_WORKFLOWS, runs: [run],
     checkRuns: [...reviewersPassed(), ...jobs.map((name) => check(name, "success", CI_SUITE))],
   });
-  const between = watch([state(ciRun("pull_request", null), ["build-check"])]);
+  const between = await watch([state(ciRun("pull_request", null), ["build-check"])]);
   assert.equal(between.code, 5);
   assert.equal(between.lines[0], "BLOCKED: not ready; waiting for: 1 check pending");
   assert.ok(between.lines.includes("checks on abe04d4: 3 passed, 0 failed, 1 pending, 0 skipped"));
   assert.ok(between.lines.includes("  pending: workflow ci.yml"));
 
-  const unapproved = watch([state(ciRun("pull_request", "action_required"), [])]);
+  const unapproved = await watch([state(ciRun("pull_request", "action_required"), [])]);
   assert.equal(unapproved.code, 4);
   assert.equal(unapproved.lines[0], "BLOCKED: 1 check failed");
   assert.ok(unapproved.lines.includes(`  failed: workflow ci.yml (action_required) ${CI_RUN}`));
 });
 
 // 100 `gh pr checks --watch` jobs in 30 days ended on "no checks reported".
-test("a commit without checks is waited on, then reported as unknown, never as ready", () => {
+test("a commit without checks is waited on, then reported as unknown, never as ready", async () => {
   const bare = { pullRequest: open() };
-  const late = watch([bare, { ...bare, checkRuns: [check("build", "success")] }], { args: ["--interval", "0.05"], config: null });
+  const late = await watch([bare, { ...bare, checkRuns: [check("build", "success")] }], { args: ["--interval", "0.05"], config: null });
   assert.equal(late.code, 0);
   assert.match(late.lines[0], /waiting on abe04d4: checks may not have registered yet$/);
   assert.equal(verdict(late)[0], "READY");
   assert.ok(late.lines.includes("expected checks: none known (no required status checks, no workflow that every push starts)"));
 
-  const never = watch([bare], { args: ["--interval", "0.05"], config: null });
+  const never = await watch([bare], { args: ["--interval", "0.05"], config: null });
   assert.equal(never.code, 9);
   assert.equal(verdict(never)[0], "UNKNOWN: no checks on this commit, and nothing says whether any are expected");
 });
 
 // A private repository on 2026-11-10: 15 checks passed, but none of the nine
 // required Depot CI checks had been reported 75 minutes after the push.
-test("required status checks that were never reported keep the pull request from READY", () => {
+test("required status checks that were never reported keep the pull request from READY", async () => {
   const rules = [
     { type: "pull_request", parameters: {} },
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Depot CI / verify" }, { context: "Depot CI / checks" }] } },
@@ -599,12 +853,12 @@ test("required status checks that were never reported keep the pull request from
     checkRuns: [check("Review bot", "success")], statuses: [{ context: "app-verify", state: "success", target_url: "" }],
     comments: [{ user: { login: "greptile-apps[bot]" }, updated_at: "2026-11-10T16:30:56Z", body: `Confidence Score: 5/5 (https://github.com/acme/app/commit/${HEAD})` }],
   };
-  const missing = watch([state], { repo: "acme/app" });
+  const missing = await watch([state], { repo: "acme/app" });
   assert.equal(missing.code, 5);
   assert.equal(missing.lines[0],
     "BLOCKED: not ready; waiting for: 2 required checks not reported (Depot CI / verify, Depot CI / checks)");
 
-  const reported = watch([{ ...state, checkRuns: [...state.checkRuns, check("Depot CI / verify", "success"), check("Depot CI / checks", "success")] }], { repo: "acme/app" });
+  const reported = await watch([{ ...state, checkRuns: [...state.checkRuns, check("Depot CI / verify", "success"), check("Depot CI / checks", "success")] }], { repo: "acme/app" });
   assert.equal(reported.code, 0);
   assert.deepEqual(reported.lines.slice(3), [
     "checks on abe04d4: 4 passed, 0 failed, 0 pending, 0 skipped",
@@ -618,20 +872,20 @@ test("required status checks that were never reported keep the pull request from
 
   // Without that setting, the review that GitHub requires blocks.
   const comments = [{ ...state.comments[0], body: state.comments[0].body.replace("acme/app", "acme/other") }];
-  const unapproved = watch([{ ...state, rules: [], comments }], { repo: "acme/other" });
+  const unapproved = await watch([{ ...state, rules: [], comments }], { repo: "acme/other" });
   assert.equal(unapproved.code, 6);
   assert.equal(unapproved.lines[0], "BLOCKED: GitHub requires an approving review");
   assert.equal(unapproved.lines.at(-1), "merge: MERGEABLE; GitHub merge state BLOCKED; review decision REVIEW_REQUIRED");
 });
 
-test("delayed PR workflows and unreported required checks keep waiting up to the watch timeout", () => {
+test("delayed PR workflows and unreported required checks keep waiting up to the watch timeout", async () => {
   const missingWorkflow = {
     pullRequest: open(),
     workflows: { "ci.yml": "on: pull_request\njobs: {}" },
     checkRuns: [check("lint", "success")],
   };
   const args = ["--interval", "400", "--timeout", "1200"];
-  const missing = watch([missingWorkflow], { config: null, args });
+  const missing = await watch([missingWorkflow], { config: null, args });
   assert.equal(missing.code, 5, missing.out);
   assert.equal(verdict(missing)[0], "BLOCKED: timed out after 1200 s; waiting for: no run of 1 workflow (ci.yml)");
 
@@ -639,36 +893,36 @@ test("delayed PR workflows and unreported required checks keep waiting up to the
     ...missingWorkflow,
     branch: { protection: { required_status_checks: { enforcement_level: "everyone", contexts: ["TARS review"] } } },
   };
-  const waiting = watch([required], { config: null, args });
+  const waiting = await watch([required], { config: null, args });
   assert.equal(waiting.code, 5, waiting.out);
   assert.equal(verdict(waiting)[0],
     "BLOCKED: timed out after 1200 s; waiting for: no run of 1 workflow (ci.yml); 1 required check not reported (TARS review)");
-  const late = watch([required, required, {
+  const late = await watch([required, required, {
     ...required, runs: [ciRun("pull_request")], checkRuns: [...required.checkRuns, check("TARS review", "success")],
   }], { config: null, args });
   assert.equal(late.code, 0, late.out);
   assert.deepEqual(late.sleeps, [400_000, 400_000]);
-  const requiredOnly = watch([{ ...required, checkRuns: [check("TARS review", "success")] }],
+  const requiredOnly = await watch([{ ...required, checkRuns: [check("TARS review", "success")] }],
     { config: null, args: ["--once", "--required-checks-only"] });
   assert.equal(requiredOnly.code, 0, requiredOnly.out);
 });
 
-test("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", () => {
+test("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {
   const pending = { pullRequest: open(), checkRuns: [check("CI", null)] };
   const complete = { ...pending, checkRuns: [check("CI", "success")] };
   const config = { "*": { timeoutSeconds: 75 }, fitchmultz: { timeoutSeconds: 60 }, "fitchmultz/pi": { timeoutSeconds: 40 } };
-  const scoped = watch([pending], { config, args: ["--interval", "60"] });
+  const scoped = await watch([pending], { config, args: ["--interval", "60"] });
   assert.equal(scoped.code, 5, scoped.out);
   assert.match(verdict(scoped)[0], /timed out after 40 s/);
-  const explicit = watch([pending], { config, args: ["--timeout", "20"] });
+  const explicit = await watch([pending], { config, args: ["--timeout", "20"] });
   assert.equal(explicit.code, 5, explicit.out);
   assert.match(verdict(explicit)[0], /timed out after 20 s/);
-  const unlimited = watch([pending, complete], { config, args: ["--timeout", "0"] });
+  const unlimited = await watch([pending, complete], { config, args: ["--timeout", "0"] });
   assert.equal(unlimited.code, 0, unlimited.out);
   assert.deepEqual(unlimited.sleeps, [60_000]);
 });
 
-test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", () => {
+test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", async () => {
   const required = "classic CI";
   const state = {
     pullRequest: open(),
@@ -677,27 +931,27 @@ test("a private repo's rulesets upgrade notice does not hide classic required ch
     fail: { endpoint: "/rules/branches/", status: 403, stderr: "gh: HTTP 403",
       body: { message: "Upgrade to GitHub Pro or make this repository public to enable this feature." } },
   };
-  const waiting = watch([state], { config: null });
+  const waiting = await watch([state], { config: null });
   assert.equal(waiting.code, 5, waiting.out);
   assert.match(verdict(waiting)[0], /required check not reported \(classic CI\)/);
-  const other403 = watch([{ ...state, fail: { ...state.fail, body: { message: "Resource not accessible" } } }], { config: null });
+  const other403 = await watch([{ ...state, fail: { ...state.fail, body: { message: "Resource not accessible" } } }], { config: null });
   assert.equal(other403.code, 7, other403.out);
-  const classic403 = watch([{ ...state, fail: { ...state.fail, endpoint: "pi/branches/" } }], { config: null });
+  const classic403 = await watch([{ ...state, fail: { ...state.fail, endpoint: "pi/branches/" } }], { config: null });
   assert.equal(classic403.code, 7, classic403.out);
 });
 
-test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", () => {
+test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
-  assert.deepEqual(watch([state]).gh, ["gh-personal"]);
-  assert.deepEqual(watch([state], { repo: "acme/app" }).gh, ["gh-work"]);
-  assert.deepEqual(watch([state], { repo: "acme/app", env: { WATCH_PR_GH: "gh-other" } }).gh, ["gh-other"]);
-  assert.deepEqual(watch([state], { config: null }).gh, ["gh"]);
-  const reads = watch([state]).calls;
+  assert.deepEqual((await watch([state])).gh, ["gh-personal"]);
+  assert.deepEqual((await watch([state], { repo: "acme/app" })).gh, ["gh-work"]);
+  assert.deepEqual((await watch([state], { repo: "acme/app", env: { WATCH_PR_GH: "gh-other" } })).gh, ["gh-other"]);
+  assert.deepEqual((await watch([state], { config: null })).gh, ["gh"]);
+  const reads = (await watch([state])).calls;
   assert.ok(reads.length > 0 && reads.every(({ argv }) => argv[0] === "api" && !argv.some((arg) => /^(-X|--method|--input)$/.test(arg))),
     "every GitHub call is a read");
 });
 
-test("a reviewer signs off only on the head commit", () => {
+test("a reviewer signs off only on the head commit", async () => {
   const greptile = (score, sha) => ({
     user: { login: "greptile-apps[bot]" }, updated_at: "2026-11-10T16:30:56Z",
     body: `<h2>Confidence Score: ${score}</h2>\n<sub>Last reviewed commit: ["fix"](https://github.com/acme/app/commit/${sha})</sub>`,
@@ -705,64 +959,64 @@ test("a reviewer signs off only on the head commit", () => {
   const run = (state) => watch([{ pullRequest: open(), ...state }], { repo: "acme/app" });
   const bot = [check("Review bot", "success")];
 
-  const stale = run({ checkRuns: bot, comments: [greptile("5/5", OLD)] });
+  const stale = await run({ checkRuns: bot, comments: [greptile("5/5", OLD)] });
   assert.equal(stale.code, 5);
   assert.equal(stale.lines[0], "BLOCKED: not ready; waiting for: Greptile: 5/5 on 11a9aa0, not on this commit");
 
-  const low = run({ checkRuns: bot, comments: [greptile("3/5", HEAD)] });
+  const low = await run({ checkRuns: bot, comments: [greptile("3/5", HEAD)] });
   assert.equal(low.code, 8);
   assert.equal(low.lines[0], "BLOCKED: Greptile did not sign off: 3/5 on abe04d4 (needs 5/5)");
 
-  const notStarted = run({ checkRuns: [check("build", "success")], comments: [greptile("5/5", HEAD)] });
+  const notStarted = await run({ checkRuns: [check("build", "success")], comments: [greptile("5/5", HEAD)] });
   assert.equal(notStarted.code, 5);
   assert.equal(notStarted.lines[0], "BLOCKED: not ready; waiting for: Review bot: not started on abe04d4");
 
   // A rule that cannot be evaluated is not a sign-off.
-  const noCommit = run({ checkRuns: bot, comments: [{ ...greptile("5/5", HEAD), body: "Confidence Score: 5/5" }] });
+  const noCommit = await run({ checkRuns: bot, comments: [{ ...greptile("5/5", HEAD), body: "Confidence Score: 5/5" }] });
   assert.equal(noCommit.code, 9);
   assert.equal(noCommit.lines[0], "UNKNOWN: Greptile: 5/5, but its text does not name a commit");
 
   // The score can also be the body of a review, which GitHub ties to a commit.
-  const review = run({ checkRuns: bot, reviews: [{ user: { login: "greptile-apps[bot]" }, submitted_at: "2026-11-10T16:30:56Z", commit_id: HEAD, body: "Confidence Score: 5/5" }] });
+  const review = await run({ checkRuns: bot, reviews: [{ user: { login: "greptile-apps[bot]" }, submitted_at: "2026-11-10T16:30:56Z", commit_id: HEAD, body: "Confidence Score: 5/5" }] });
   assert.equal(review.code, 0);
   assert.ok(review.lines.includes("  Greptile: 5/5 on abe04d4"));
 
-  const misspelled = watch([{ pullRequest: open() }], { config: { acme: { reviewer: [] } }, repo: "acme/app" });
+  const misspelled = await watch([{ pullRequest: open() }], { config: { acme: { reviewer: [] } }, repo: "acme/app" });
   assert.equal(misspelled.code, 64);
   assert.match(misspelled.err, /"acme" has the unknown key "reviewer"/);
 });
 
-test("blockers keep the packaged watcher's exit codes", () => {
+test("blockers keep the packaged watcher's exit codes", async () => {
   const ok = reviewersPassed();
-  const exit = (state) => {
-    const result = watch([{ checkRuns: ok, ...state }]);
+  const exit = async (state) => {
+    const result = await await watch([{ checkRuns: ok, ...state }]);
     return [result.code, result.lines[0]];
   };
-  assert.deepEqual(exit({ pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }),
+  assert.deepEqual(await exit({ pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }),
     [2, "BLOCKED: merge conflicts with main"]);
-  assert.deepEqual(exit({ pullRequest: open(), threads: [thread("a.ts", 3, "Fix this")] }),
+  assert.deepEqual(await exit({ pullRequest: open(), threads: [thread("a.ts", 3, "Fix this")] }),
     [3, "BLOCKED: 1 unresolved review thread"]);
-  assert.deepEqual(exit({ pullRequest: open(), checkRuns: [...ok, check("build", "failure")] }), [4, "BLOCKED: 1 check failed"]);
-  assert.deepEqual(exit({ pullRequest: open({ isDraft: true }) }), [6, "BLOCKED: pull request is a draft"]);
-  assert.deepEqual(exit({ pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }), [6, "BLOCKED: a reviewer requested changes"]);
-  assert.deepEqual(exit({ pullRequest: open({ state: "CLOSED" }) }), [6, "BLOCKED: pull request is closed without a merge"]);
-  assert.deepEqual(exit({ pullRequest: open({ mergeStateStatus: "BEHIND" }) }), [6, "BLOCKED: head branch is behind main"]);
-  assert.deepEqual(exit({ pullRequest: open({ mergeStateStatus: "BLOCKED" }) }),
+  assert.deepEqual(await exit({ pullRequest: open(), checkRuns: [...ok, check("build", "failure")] }), [4, "BLOCKED: 1 check failed"]);
+  assert.deepEqual(await exit({ pullRequest: open({ isDraft: true }) }), [6, "BLOCKED: pull request is a draft"]);
+  assert.deepEqual(await exit({ pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }), [6, "BLOCKED: a reviewer requested changes"]);
+  assert.deepEqual(await exit({ pullRequest: open({ state: "CLOSED" }) }), [6, "BLOCKED: pull request is closed without a merge"]);
+  assert.deepEqual(await exit({ pullRequest: open({ mergeStateStatus: "BEHIND" }) }), [6, "BLOCKED: head branch is behind main"]);
+  assert.deepEqual(await exit({ pullRequest: open({ mergeStateStatus: "BLOCKED" }) }),
     [9, "UNKNOWN: GitHub blocks the merge and the watcher found no cause"]);
   // A watch that is still waiting at its time limit ends and says what it waited for.
-  const slow = watch([{ pullRequest: open(), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] }],
+  const slow = await watch([{ pullRequest: open(), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] }],
     { args: ["--timeout", "0.3", "--interval", "0.05"] });
   assert.equal(slow.code, 5);
   assert.equal(verdict(slow)[0],
     `BLOCKED: timed out after 0.3 s; waiting for: 1 check pending; ${DURABLE}: running on abe04d4`);
-  assert.deepEqual(watch([{ pullRequest: open({ state: "MERGED", mergedAt: "2026-11-10T17:16:21Z", mergeCommit: { oid: "96ab2f855" } }) }]).lines, [
+  assert.deepEqual((await watch([{ pullRequest: open({ state: "MERGED", mergedAt: "2026-11-10T17:16:21Z", mergeCommit: { oid: "96ab2f855" } }) }])).lines, [
     "MERGED",
     "pr: https://github.com/fitchmultz/pi/pull/418",
     `commit: ${HEAD} merged at 2026-11-10T17:16:21Z as 96ab2f8`,
   ]);
 
   // A failed read is retried five times; the packaged watcher has the same budget.
-  const failed = watch([{ pullRequest: open() }], { args: ["--interval", "0.05"], fail: { stderr: "gh: HTTP 502: Bad Gateway" } });
+  const failed = await watch([{ pullRequest: open() }], { args: ["--interval", "0.05"], fail: { stderr: "gh: HTTP 502: Bad Gateway" } });
   assert.equal(failed.code, 7);
   assert.equal(failed.calls.length, 5);
   assert.deepEqual(verdict(failed).slice(0, 2), [
@@ -773,13 +1027,13 @@ test("blockers keep the packaged watcher's exit codes", () => {
 
   // The wrong account cannot see the repository. Repeating that read cannot help.
   const stderr = "gh: Could not resolve to a Repository with the name 'fitchmultz/pi'.";
-  const hidden = watch([{ pullRequest: open() }], { args: ["--interval", "0.05"], fail: {
+  const hidden = await watch([{ pullRequest: open() }], { args: ["--interval", "0.05"], fail: {
     stderr, body: { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: stderr.slice(4) }] },
   } });
   assert.equal(hidden.code, 7);
   assert.equal(hidden.calls.length, 1);
   assert.equal(hidden.lines[0], `BLOCKED: GitHub query failed: gh-personal api graphql exited 1: ${stderr}`);
-  assert.equal(watch([{ pullRequest: open() }], { args: ["--interval", "0"] }).code, 64);
+  assert.equal((await watch([{ pullRequest: open() }], { args: ["--interval", "0"] })).code, 64);
 });
 
 function primaryLimitOnLaterPage(state, reset) {
@@ -795,10 +1049,10 @@ function primaryLimitOnLaterPage(state, reset) {
   };
 }
 
-test("a reset inside the watch timeout resumes before the next ordinary poll", () => {
+test("a reset inside the watch timeout resumes before the next ordinary poll", async () => {
   const done = { pullRequest: open(), checkRuns: reviewersPassed() };
   const reset = Math.floor(Date.now() / 1000) + 2;
-  const result = watch([primaryLimitOnLaterPage(done, reset), done], { args: ["--timeout", "4"], fastClock: false });
+  const result = await watch([primaryLimitOnLaterPage(done, reset), done], { args: ["--timeout", "4"] });
   assert.equal(result.code, 0, result.out);
   assert.match(verdict(result)[0], /^READY/);
   const reads = result.calls.filter(({ argv }) => argv[1].includes("/check-runs?"));
@@ -806,34 +1060,34 @@ test("a reset inside the watch timeout resumes before the next ordinary poll", (
   assert.ok(reads[0].at < reset * 1000 && reads[1].at >= reset * 1000, "the retry waited for the reset");
 });
 
-test("a REST primary rate limit on a later page waits without spending query retries", () => {
+test("a REST primary rate limit on a later page waits without spending query retries", async () => {
   const done = { pullRequest: open(), checkRuns: reviewersPassed() };
   const limited = (reset) => primaryLimitOnLaterPage(done, reset);
   const reset = Math.floor(Date.now() / 1000) + 60;
-  const timed = watch([limited(reset)], { args: ["--timeout", "0.6", "--interval", "0.05"] });
+  const timed = await watch([limited(reset)], { args: ["--timeout", "0.6", "--interval", "0.05"] });
   assert.equal(timed.code, 5);
   assert.match(verdict(timed)[0], /^BLOCKED: timed out after 0.6 s; GitHub primary rate limit/);
   assert.ok(timed.out.includes(new Date(reset * 1000).toISOString()));
   assert.equal(timed.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
 
-  const once = watch([limited(reset)]);
+  const once = await watch([limited(reset)]);
   assert.equal(once.code, 7);
   assert.match(once.lines[0], /^BLOCKED: GitHub query failed: GitHub primary rate limit/);
   assert.equal(once.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
-  const stale = watch([expired, done], { args: ["--timeout", "0.6"] });
+  const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });
   assert.equal(stale.code, 5);
   assert.equal(stale.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
 
-  const recovered = watch([...Array(5).fill(expired), done], { args: ["--timeout", "0", "--interval", "0.05"] });
+  const recovered = await watch([...Array(5).fill(expired), done], { args: ["--timeout", "0", "--interval", "0.05"] });
   assert.equal(recovered.code, 0);
   assert.match(verdict(recovered)[0], /^READY/);
   assert.doesNotMatch(recovered.out, /retry \d\/5/);
   assert.equal(recovered.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 6);
 });
 
-test("GraphQL rate reports use their own reset or Retry-After, not a failed CI verdict", () => {
+test("GraphQL rate reports use their own reset or Retry-After, not a failed CI verdict", async () => {
   const deadline = Math.floor(Date.now() / 1000) + 90;
   for (const [kind, message, headers] of [
     ["primary", "API rate limit exceeded", { "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": deadline }],
@@ -841,7 +1095,7 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
       "Retry-After": "30", "X-Ratelimit-Remaining": "43", "X-Ratelimit-Reset": deadline,
     }],
   ]) {
-    const result = watch([], {
+    const result = await watch([], {
       args: ["--timeout", "0.3", "--interval", "0.05"],
       fail: { status: 200, headers, stderr: `gh: ${message}`, body: { errors: [{ type: "RATE_LIMITED", message }] } },
     });
@@ -857,13 +1111,13 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
     endpoint: "graphql", status: 200, headers: { "Retry-After": "1" },
     stderr: `gh: ${message}`, body: { errors: [{ type: "RATE_LIMITED", message }] },
   } };
-  const resumed = watch([restricted, done], { args: ["--timeout", "4"], fastClock: false });
+  const resumed = await watch([restricted, done], { args: ["--timeout", "4"] });
   assert.equal(resumed.code, 0, resumed.out);
   const reads = resumed.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads")));
   assert.equal(reads.length, 2);
   assert.ok(reads[1].at - reads[0].at >= 1000, "the retry waited for Retry-After");
 
-  const forbidden = watch([], { args: ["--interval", "0.05"], fail: {
+  const forbidden = await watch([], { args: ["--interval", "0.05"], fail: {
     status: 403, headers: { "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": deadline },
     stderr: "gh: Resource not accessible by personal access token (HTTP 403)",
     body: { message: "Resource not accessible by personal access token" },
@@ -874,12 +1128,12 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
 });
 
 // Seen on a real pull request: one cancelled and one successful run of verify.yml on the same commit.
-test("a workflow that ran again on the commit counts once for each job name", () => {
+test("a workflow that ran again on the commit counts once for each job name", async () => {
   const runs = [
     { id: 42853700001, path: ".github/workflows/verify.yml", event: "pull_request", check_suite_id: 116058344570, status: "completed", conclusion: "cancelled" },
     { id: 42853900002, path: ".github/workflows/verify.yml", event: "pull_request", check_suite_id: 116058673261, status: "completed", conclusion: "success" },
   ];
-  const result = watch([{
+  const result = await watch([{
     pullRequest: open(), runs,
     checkRuns: [...reviewersPassed(), check("verify", "cancelled", 116058344570), check("verify", "success", 116058673261)],
   }]);
@@ -887,7 +1141,7 @@ test("a workflow that ran again on the commit counts once for each job name", ()
   assert.ok(result.lines.includes("checks on abe04d4: 3 passed, 0 failed, 0 pending, 0 skipped"));
 
   // The cancelled run's check does not count as a failure while the new run has no job yet.
-  const restarted = watch([{
+  const restarted = await watch([{
     pullRequest: open(), runs: [runs[0], { ...runs[1], status: "queued", conclusion: null }],
     checkRuns: [...reviewersPassed(), check("verify", "cancelled", 116058344570)],
   }]);
@@ -896,7 +1150,7 @@ test("a workflow that ran again on the commit counts once for each job name", ()
   assert.ok(restarted.lines.includes("  pending: workflow verify.yml"));
 
   // Seen on a real pull request: a later run of the same workflow and event held a different job. Both jobs count.
-  const relabeled = watch([{
+  const relabeled = await watch([{
     pullRequest: open(), runs: [{ ...runs[0], conclusion: "failure" }, runs[1]],
     checkRuns: [...reviewersPassed(), check("Verification task", "failure", 116058344570), check("Verification unchanged", "success", 116058673261)],
   }]);
@@ -904,10 +1158,10 @@ test("a workflow that ran again on the commit counts once for each job name", ()
   assert.ok(relabeled.lines.includes("checks on abe04d4: 3 passed, 1 failed, 0 pending, 0 skipped"));
 });
 
-test("the verdict names the commit it is about when the head moves", () => {
+test("the verdict names the commit it is about when the head moves", async () => {
   const before = { pullRequest: open({ headRefOid: OLD }), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] };
   const after = { pullRequest: open(), checkRuns: reviewersPassed() };
-  const moved = watch([before, after], { args: ["--interval", "0.05"] });
+  const moved = await watch([before, after], { args: ["--interval", "0.05"] });
   assert.equal(moved.code, 0);
   assert.deepEqual(verdict(moved).slice(0, 3), [
     "READY",
@@ -916,15 +1170,15 @@ test("the verdict names the commit it is about when the head moves", () => {
   ]);
 
   // A push that lands while the watcher reads is found before READY is printed.
-  const racing = watch([{ ...before, checkRuns: reviewersPassed(), confirmHead: HEAD }, after], { args: ["--interval", "0.05"] });
+  const racing = await watch([{ ...before, checkRuns: reviewersPassed(), confirmHead: HEAD }, after], { args: ["--interval", "0.05"] });
   assert.equal(racing.code, 0);
   assert.equal(verdict(racing)[2], `commit: ${HEAD} (head moved during this watch; it started on 11a9aa0)`);
 });
 
 // A failed job's completion notice carries the last 20 lines and 2048 bytes of its output.
-test("the verdict block fits a background_command completion notice", () => {
+test("the verdict block fits a background_command completion notice", async () => {
   const long = "Résumé: this finding is long. ".repeat(40);
-  const result = watch([{
+  const result = await watch([{
     pullRequest: open(),
     threads: Array.from({ length: 30 }, (_, index) => thread(`packages/coding-agent/src/file-${index}.ts`, index + 1, `<b>P1</b> ${long}`)),
     checkRuns: [...reviewersPassed(), ...Array.from({ length: 40 }, (_, index) => check(`test (${index})`, "failure"))],
@@ -943,7 +1197,7 @@ test("the verdict block fits a background_command completion notice", () => {
   assert.ok(result.lines.includes(`  ... ${30 - shown("  packages/")} more threads`));
 });
 
-test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", () => {
+test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", async () => {
   const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
   const state = {
     pullRequest: open({ changedFiles: 1, baseRefName: "release" }), comparison: comparison(1),
@@ -956,7 +1210,7 @@ test("PR workflows use the verified merge tree, target workflows use the default
       default: { "target.yml": "on: pull_request_target", "wrong.yml": "on: pull_request" },
     },
   };
-  const missing = watch([state]);
+  const missing = await watch([state]);
   assert.equal(missing.code, 9, missing.out);
   assert.match(missing.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml, target.yml/);
   const green = {
@@ -966,17 +1220,17 @@ test("PR workflows use the verified merge tree, target workflows use the default
       path: ".github/workflows/target.yml",
     }],
   };
-  const ready = watch([green]);
+  const ready = await watch([green]);
   assert.equal(ready.code, 0, ready.out);
   assert.equal(ready.calls.some(({ argv }) => argv.includes("expression=refs/pull/418/merge")), false);
   for (const moved of [{ confirmMerge: merge("new-merge") }, { confirmDefaultHead: "new-default" }]) {
-    const changed = watch([{ ...green, ...moved }]);
+    const changed = await watch([{ ...green, ...moved }]);
     assert.equal(changed.code, 5, changed.out);
     assert.match(changed.lines[0], /workflow revision changed/);
   }
 });
 
-test("a target workflow or PR workflow added after dispatch cannot create a missing run on the same PR head", () => {
+test("a target workflow or PR workflow added after dispatch cannot create a missing run on the same PR head", async () => {
   const ci = { "ci.yml": "on: pull_request" };
   const state = {
     pullRequest: open({ baseRefName: "release" }),
@@ -994,7 +1248,7 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
   for (const [change, name] of [
     [{ defaultHead: "after" }, "target.yml"], [{ pullRequest: newBase, comparison: comparison(1, OLD) }, "extra.yml"],
   ]) {
-    const changed = watch([
+    const changed = await watch([
       { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
       { ...state, ...change },
     ], { args: ["--timeout", "120"] });
@@ -1004,18 +1258,18 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     assert.equal(changed.calls.filter(({ argv }) => argv[1].includes("/compare/")).length, change.pullRequest ? 2 : 1);
   }
 
-  const registered = watch([{
+  const registered = await watch([{
     ...state, pullRequest: newBase, comparison: comparison(1, OLD),
     runs: [...state.runs, { ...ciRun("workflow_dispatch"), path: ".github/workflows/extra.yml" }],
   }]);
   assert.equal(registered.code, 0, registered.out);
 
   const forkRun = { ...ciRun("pull_request_target", "success", []), path: ".github/workflows/target.yml" };
-  const fork = watch([{ ...state, defaultHead: "after", runs: [...state.runs, forkRun] }]);
+  const fork = await watch([{ ...state, defaultHead: "after", runs: [...state.runs, forkRun] }]);
   assert.equal(fork.code, 0, fork.out);
 });
 
-test("a base deletion and restoration can leave identical head and merge rules but no dispatch", () => {
+test("a base deletion and restoration can leave identical head and merge rules but no dispatch", async () => {
   const ci = { "ci.yml": "on: pull_request" };
   const restored = { ...ci, "extra.yml": "on: pull_request" };
   const state = {
@@ -1025,7 +1279,7 @@ test("a base deletion and restoration can leave identical head and merge rules b
     prFiles: [{ filename: "docs/notes.md" }],
   };
   // The original dispatch only saw ci.yml. GitHub may still report CLEAN.
-  const observed = watch([state], { args: ["--timeout", "180"] });
+  const observed = await watch([state], { args: ["--timeout", "180"] });
   assert.equal(observed.code, 9, observed.out);
   assert.match(verdict(observed)[0], /cannot verify the workflow triggers at dispatch for extra.yml/);
   assert.equal(observed.sleeps.length, 1);
@@ -1033,19 +1287,19 @@ test("a base deletion and restoration can leave identical head and merge rules b
   // Neither a disappearance nor a newly matching ignore proves a historical skip.
   const ignores = { ...ci, "extra.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" };
   for (const workflowsByRevision of [{ [HEAD]: restored, merge: ci }, { [HEAD]: ignores, merge: ignores }]) {
-    const unknown = watch([{ ...state, workflowsByRevision }]);
+    const unknown = await watch([{ ...state, workflowsByRevision }]);
     assert.equal(unknown.code, 9, unknown.out);
     assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
   }
   for (const result of [{}, comparison(0, OLD)]) {
-    const unknown = watch([{ ...state, comparison: result }]);
+    const unknown = await watch([{ ...state, comparison: result }]);
     assert.equal(unknown.code, 9, unknown.out);
   }
-  const behind = watch([{ ...state, pullRequest: open({ mergeStateStatus: "BEHIND" }) }]);
+  const behind = await watch([{ ...state, pullRequest: open({ mergeStateStatus: "BEHIND" }) }]);
   assert.equal(behind.code, 6, behind.out);
 });
 
-test("an Enterprise target workflow can come from the PR base instead of the default branch", () => {
+test("an Enterprise target workflow can come from the PR base instead of the default branch", async () => {
   const state = {
     pullRequest: open({ baseRefName: "release", changedFiles: 1, url: "https://git.example.org/fitchmultz/pi/pull/418" }),
     defaultHead: "default",
@@ -1057,67 +1311,67 @@ test("an Enterprise target workflow can come from the PR base instead of the def
     checkRuns: reviewersPassed(), runs: [ciRun("pull_request")],
   };
   const options = { env: { GH_HOST: "git.example.org" } };
-  const unknown = watch([state], options);
+  const unknown = await watch([state], options);
   assert.equal(unknown.code, 9, unknown.out);
   assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml, release.yml/);
   assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
   const target = ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]);
-  const ready = watch([{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }], options);
+  const ready = await watch([{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }], options);
   assert.equal(ready.code, 0, ready.out);
 });
 
-test("a stale potential merge falls back only to a merge ref with the current parents", () => {
+test("a stale potential merge falls back only to a merge ref with the current parents", async () => {
   const stale = {
     pullRequest: open({ potentialMergeCommit: merge("stale", BASE, OLD), changedFiles: 1 }),
     workflowsByRevision: { current: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" } },
     checkRuns: reviewersPassed(), prFiles: [{ filename: "docs/readme.md" }],
   };
-  const ready = watch([{ ...stale, mergeRef: merge("current") }]);
+  const ready = await watch([{ ...stale, mergeRef: merge("current") }]);
   assert.equal(ready.code, 0, ready.out);
   assert.ok(ready.calls.some(({ argv }) => argv.includes("expression=refs/pull/418/merge")));
-  const unverified = watch([{ ...stale, mergeRef: merge("current", OLD, HEAD) }]);
+  const unverified = await watch([{ ...stale, mergeRef: merge("current", OLD, HEAD) }]);
   assert.equal(unverified.code, 9, unverified.out);
   assert.match(unverified.lines[0], /cannot verify the merge/);
 });
 
-test("a missing PR head ref cannot poison the PR read; only a missing SHA comparison is optional", () => {
+test("a missing PR head ref cannot poison the PR read; only a missing SHA comparison is optional", async () => {
   const state = {
     pullRequest: open(), missingHeadRef: true, workflows: { "ci.yml": "on: pull_request" },
     checkRuns: reviewersPassed(),
   };
   const missing = { endpoint: "/compare/", status: 404, body: { message: "Not Found" }, stderr: "gh: Not Found (HTTP 404)" };
-  const unknown = watch([{ ...state, fail: missing }]);
+  const unknown = await watch([{ ...state, fail: missing }]);
   assert.equal(unknown.code, 9, unknown.out);
   assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml/);
   assert.ok(unknown.calls.some(({ argv }) => argv[1].endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
-  const blocked = watch([{ ...state, fail: missing, threads: [thread("src/main.ts", 1, "Please fix")] }]);
+  const blocked = await watch([{ ...state, fail: missing, threads: [thread("src/main.ts", 1, "Please fix")] }]);
   assert.equal(blocked.code, 3, blocked.out);
-  const failed = watch([{ ...state, fail: missing, checkRuns: [check("lint", "failure")] }]);
+  const failed = await watch([{ ...state, fail: missing, checkRuns: [check("lint", "failure")] }]);
   assert.equal(failed.code, 4, failed.out);
   for (const status of [401, 403, 429, 502]) {
-    const error = watch([{ ...state, fail: { endpoint: "/compare/", status, stderr: `gh: HTTP ${status}` } }]);
+    const error = await watch([{ ...state, fail: { endpoint: "/compare/", status, stderr: `gh: HTTP ${status}` } }]);
     assert.equal(error.code, 7, error.out);
   }
 });
 
-test("known blockers win before any lookup for a different workflow's missing run", () => {
+test("known blockers win before any lookup for a different workflow's missing run", async () => {
   const state = {
     pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }],
     workflows: { "ci.yml": "on: pull_request", "firmware.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
     fail: { endpoint: "/actions/workflows?", status: 503, body: { message: "Unavailable" }, stderr: "gh: HTTP 503" },
   };
-  const failed = watch([{
+  const failed = await watch([{
     ...state, runs: [ciRun("pull_request", "failure")], checkRuns: [...reviewersPassed(), check("build", "failure", CI_SUITE)],
   }]);
   assert.equal(failed.code, 4, failed.out);
-  const review = watch([{
+  const review = await watch([{
     ...state, pullRequest: open({ potentialMergeCommit: null }), checkRuns: reviewersPassed(),
     threads: [thread("src/main.c", 1, "Please fix")],
   }], { args: ["--timeout", "120"] });
   assert.equal(review.code, 3, review.out);
-  const conflict = watch([{ ...state, pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }]);
+  const conflict = await watch([{ ...state, pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }]);
   assert.equal(conflict.code, 2, conflict.out);
-  const changes = watch([{ ...state, pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }]);
+  const changes = await watch([{ ...state, pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }]);
   assert.equal(changes.code, 6, changes.out);
   for (const result of [failed, review, conflict, changes]) {
     assert.deepEqual(result.sleeps, []);
@@ -1126,7 +1380,7 @@ test("known blockers win before any lookup for a different workflow's missing ru
   }
 });
 
-test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", () => {
+test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", async () => {
   const path = ".github/workflows/firmware.yml";
   const state = {
     pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }],
@@ -1135,29 +1389,29 @@ test("only explicitly disabled workflows stop waiting for an inferred run, never
     workflowPages: [[{ path: "dynamic/firmware.yml", state: "disabled_manually" }, { path, state: "active" }]],
   };
   const disabled = { ...state, workflowPages: [[], [{ path, state: "disabled_manually" }]] };
-  const watched = watch([state, disabled], { args: ["--timeout", "180"] });
+  const watched = await watch([state, disabled], { args: ["--timeout", "180"] });
   assert.equal(watched.code, 0, watched.out);
   assert.match(watched.lines[0], /no run of 1 workflow \(firmware.yml\)/);
   assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/actions/workflows?")).length, 2);
 
-  const required = watch([{
+  const required = await watch([{
     ...disabled, branch: { protection: { required_status_checks: { contexts: ["Firmware"] } } },
   }]);
   assert.equal(required.code, 5, required.out);
   assert.equal(required.lines[0], "BLOCKED: not ready; waiting for: 1 required check not reported (Firmware)");
-  const failed = watch([{
+  const failed = await watch([{
     ...disabled, runs: [{ ...ciRun("pull_request", "failure"), path }],
     checkRuns: [...reviewersPassed(), check("Firmware", "failure", CI_SUITE)],
   }]);
   assert.equal(failed.code, 4, failed.out);
   assert.ok(!failed.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
-  const unavailable = watch([{
+  const unavailable = await watch([{
     ...state, fail: { endpoint: "/actions/workflows?", status: 404, body: { message: "Not Found" }, stderr: "gh: HTTP 404" },
   }]);
   assert.equal(unavailable.code, 7, unavailable.out);
 });
 
-test("an anchored paths-ignore list proves a skip only when every changed file is covered", () => {
+test("an anchored paths-ignore list proves a skip only when every changed file is covered", async () => {
   const firmware = `on:
   pull_request:
     paths-ignore: &not-firmware
@@ -1176,24 +1430,24 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     runs: [ciRun("pull_request")],
   };
   for (const run of [ciRun("pull_request", "success", []), ciRun("pull_request")]) {
-    const covered = watch([{ ...state, runs: [run] }]);
+    const covered = await watch([{ ...state, runs: [run] }]);
     assert.equal(covered.code, 0, covered.out);
     assert.ok(!covered.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
   }
   // A label run on this PR cannot substitute for a firmware run. A source change
   // must keep waiting beyond the first poll, until the firmware run registers.
   const source = { ...state, pullRequest: open({ changedFiles: 1 }), prFiles: [{ filename: "src/main.c" }] };
-  const pending = watch([source]);
+  const pending = await watch([source]);
   assert.equal(pending.code, 5, pending.out);
   assert.match(pending.lines[0], /no run of 1 workflow \(firmware.yml\)/);
   const launched = { ...source, runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }] };
-  const watched = watch([source, source, launched], { args: ["--timeout", "180"] });
+  const watched = await watch([source, source, launched], { args: ["--timeout", "180"] });
   assert.equal(watched.code, 0, watched.out);
   assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/pulls/418/files")).length, 1);
 
   for (const prFiles of [[], [{}], [{ filename: "README.md", status: "renamed" }],
     [{ filename: "README.md", previous_filename: "src/main.c" }]]) {
-    const result = watch([{ ...source, prFiles }]);
+    const result = await watch([{ ...source, prFiles }]);
     assert.equal(result.code, 9, result.out);
     assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
   }
@@ -1210,7 +1464,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });
 
-test("a non-ignored file requires a run only when the base branch is known to match", () => {
+test("a non-ignored file requires a run only when the base branch is known to match", async () => {
   const classify = (branch) => classifyWorkflow(
     { event: "pull_request", text: `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n` },
     "main", { changedFiles: ["src/main.c"] },
@@ -1223,9 +1477,9 @@ test("a non-ignored file requires a run only when the base branch is known to ma
   assert.equal(classify("branches-ignore: ['ma*']"), "undetermined");
 });
 
-test("Actions limits count files, not names; an old rename path alone cannot require a run", () => {
-  const check = (count, change, host = "github.com") => {
-    const result = watch([{
+test("Actions limits count files, not names; an old rename path alone cannot require a run", async () => {
+  const check = async (count, change, host = "github.com") => {
+    const result = await watch([{
       pullRequest: open({ changedFiles: count, url: `https://${host}/fitchmultz/pi/pull/418` }),
       workflows: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
       checkRuns: reviewersPassed(),
@@ -1235,14 +1489,14 @@ test("Actions limits count files, not names; an old rename path alone cannot req
   };
   const source = { filename: "src/new.c", previous_filename: "src/old.c" };
   const docs = { filename: "docs/new", previous_filename: "docs/old" };
-  assert.equal(check(3000, source), 5);
-  assert.equal(check(3001, source), 9);
-  assert.equal(check(300, source, "github.example.com"), 5);
-  assert.equal(check(301, source, "github.example.com"), 9);
-  assert.equal(check(301, docs, "github.example.com"), 0);
+  assert.equal(await check(3000, source), 5);
+  assert.equal(await check(3001, source), 9);
+  assert.equal(await check(300, source, "github.example.com"), 5);
+  assert.equal(await check(301, source, "github.example.com"), 9);
+  assert.equal(await check(301, docs, "github.example.com"), 0);
 });
 
-test("workflow triggers decide whether a push must start a run", () => {
+test("workflow triggers decide whether a push must start a run", async () => {
   const classify = (text, base) => classifyWorkflow({ event: "pull_request", text }, base);
   const kinds = (base) => Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classify(text, base)]));
   assert.deepEqual(kinds("main"), { "ci.yml": "always", "nix.yml": "filtered", "env.yml": "filtered", "pr-gate.yml": "never", "npm-audit.yml": "never" });
@@ -1265,27 +1519,27 @@ test("workflow triggers decide whether a push must start a run", () => {
     ["on: pull_request\njobs:\n  build:\n    steps:\n    - run: |\n        \techo tab\n", "always"],
   ]) assert.equal(classify(text, "main"), kind, text);
 
-  const unreadable = watch([{ pullRequest: open(), checkRuns: reviewersPassed(), workflows: { "ci.yml": "on:\n  pull_request: &filters\n    branches: [main]\n" } }]);
+  const unreadable = await watch([{ pullRequest: open(), checkRuns: reviewersPassed(), workflows: { "ci.yml": "on:\n  pull_request: &filters\n    branches: [main]\n" } }]);
   assert.equal(unreadable.code, 9);
   assert.equal(unreadable.lines[0], "UNKNOWN: cannot read the triggers of ci.yml");
 });
 
 // A watcher started right after a push can read GitHub before the pull request
 // reports the new head, and would judge the previous commit's checks.
-test("--sha distinguishes matching short IDs while a push is still propagating", () => {
+test("--sha distinguishes matching short IDs while a push is still propagating", async () => {
   const previous = `${HEAD.slice(0, -1)}0`;
   const stale = { pullRequest: open({ headRefOid: previous }) };
   const landed = { pullRequest: open(), checkRuns: reviewersPassed() };
   const reason = `the head to reach ${HEAD}: now ${previous}`;
-  const waited = watch([stale, landed], { args: ["--sha", HEAD] });
+  const waited = await watch([stale, landed], { args: ["--sha", HEAD] });
   assert.equal(waited.code, 0);
   assert.equal(waited.lines[0].replace(/^\S+ /, ""), `waiting for ${reason}`);
-  const glance = watch([stale], { args: ["--sha", HEAD, "--once"] });
+  const glance = await watch([stale], { args: ["--sha", HEAD, "--once"] });
   assert.equal(glance.code, 5);
   assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: ${reason}`);
 });
 
-test("--sha waits for the pushed commit before evaluating anything", () => {
+test("--sha waits for the pushed commit before evaluating anything", async () => {
   const stale = {
     pullRequest: open({ headRefOid: OLD }),
     checkRuns: [check(DURABLE, "failure"), check(CURSOR, "success")],
@@ -1293,7 +1547,7 @@ test("--sha waits for the pushed commit before evaluating anything", () => {
   const landed = { pullRequest: open(), checkRuns: reviewersPassed() };
 
   // The previous head's failed check is never judged; the verdict is about the requested commit.
-  const waited = watch([stale, landed], { args: ["--sha", HEAD.slice(0, 7), "--interval", "0.05"] });
+  const waited = await watch([stale, landed], { args: ["--sha", HEAD.slice(0, 7), "--interval", "0.05"] });
   assert.equal(waited.code, 0);
   assert.deepEqual(waited.lines.slice(0, 1).map((line) => line.replace(/^\S+ /, "")), [
     `waiting for the head to reach ${HEAD.slice(0, 7)}: now ${OLD.slice(0, 7)}`,
@@ -1305,18 +1559,18 @@ test("--sha waits for the pushed commit before evaluating anything", () => {
   ]);
 
   // A head that does not reach the commit is waited for under the watch's own timeout.
-  const stuck = watch([stale], { args: ["--sha", HEAD, "--interval", "0.05", "--timeout", "0.3"] });
+  const stuck = await watch([stale], { args: ["--sha", HEAD, "--interval", "0.05", "--timeout", "0.3"] });
   assert.equal(stuck.code, 5);
   assert.equal(verdict(stuck)[0], `BLOCKED: timed out after 0.3 s; waiting for: the head to reach ${HEAD.slice(0, 7)}: now ${OLD.slice(0, 7)}`);
 
   // --once takes one look: the head simply has not reached the commit yet.
-  const glance = watch([stale], { args: ["--sha", HEAD, "--once"] });
+  const glance = await watch([stale], { args: ["--sha", HEAD, "--once"] });
   assert.equal(glance.code, 5);
   assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${HEAD.slice(0, 7)}: now ${OLD.slice(0, 7)}`);
 
   // A successful wait between failed reads resets the retry budget, so the failures are not "in a row".
   const fail502 = { fail: { stderr: "gh: HTTP 502: Bad Gateway" } };
-  const recovered = watch([fail502, fail502, fail502, fail502, stale, fail502, landed], {
+  const recovered = await watch([fail502, fail502, fail502, fail502, stale, fail502, landed], {
     args: ["--sha", HEAD.slice(0, 7), "--interval", "0.05"],
   });
   assert.equal(recovered.code, 0);
@@ -1329,12 +1583,12 @@ test("--sha waits for the pushed commit before evaluating anything", () => {
     "retry 1/5: gh-personal api graphql exited 1: gh: HTTP 502: Bad Gateway",
   ]);
 
-  assert.equal(watch([{ pullRequest: open() }], { args: ["--sha", "zzzzzzz"] }).code, 64);
+  assert.equal((await watch([{ pullRequest: open() }], { args: ["--sha", "zzzzzzz"] })).code, 64);
 });
 
-test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitHub CLI", () => {
+test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitHub CLI", async () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
-  const result = watch([state], {
+  const result = await watch([state], {
     repo: "acme/app",
     config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
     env: { GH_TOKEN: "ghp_should_be_stripped", GITHUB_TOKEN: "ghp_also_stripped" },
@@ -1345,7 +1599,7 @@ test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitH
   assert.ok(result.calls.every((call) => call.env.hasGhToken === false && call.env.hasGithubToken === false));
 });
 
-test("--required-checks-only settles non-required pending/cancelled checks and fails closed without required checks", () => {
+test("--required-checks-only settles non-required pending/cancelled checks and fails closed without required checks", async () => {
   const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "Depot CI / verify" }] } }];
   const greptilePass = {
     user: { login: "greptile-apps[bot]" }, updated_at: "2026-11-10T16:30:56Z",
@@ -1372,7 +1626,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
     workflows: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" },
   };
   const options = { repo: "acme/app", args: ["--once", "--required-checks-only"] };
-  const ready = watch([release], options);
+  const ready = await watch([release], options);
   assert.equal(ready.code, 0, ready.out);
   assert.ok(!ready.calls.some(({ argv }) => argv.some((arg) =>
     /defaultBranchRef|potentialMergeCommit|object\(expression:|\/compare\/|\/pulls\/418\/files/.test(arg))));
@@ -1381,7 +1635,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.ok(ready.lines.includes("  optional (ignored): Optional Deploy (waiting), Cancelled Bench (cancelled)"));
   assert.ok(ready.lines.includes("expected checks: all required present (1 required check; --required-checks-only)"));
   for (const move of [{ confirmHead: OLD }, { confirmBaseHead: OLD }, { confirmBaseRef: "main" }]) {
-    const stale = watch([{ ...release, ...move }], options);
+    const stale = await watch([{ ...release, ...move }], options);
     assert.equal(stale.code, 5, stale.out);
     assert.match(stale.lines[0], /PR (head|base) changed during the read/);
   }
@@ -1395,7 +1649,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
       check("Optional Deploy", null, 9100, "waiting"),
     ],
   };
-  const settled = watch([poll1, state], {
+  const settled = await watch([poll1, state], {
     repo: "acme/app",
     args: ["--required-checks-only", "--interval", "0.05"],
   });
@@ -1405,7 +1659,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
 
   // Non-required explicit failure or timed_out STILL blocks even with --required-checks-only.
   for (const conclusion of ["failure", "timed_out"]) {
-    const failedOptional = watch([{
+    const failedOptional = await watch([{
       ...state,
       checkRuns: [...state.checkRuns, check("Optional Lint", conclusion, 9102)],
     }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
@@ -1414,14 +1668,14 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   }
 
   // Fail-closed: required checks declared by branch protection/rulesets are NEVER ignored.
-  const reqPending = watch([{
+  const reqPending = await watch([{
     ...state,
     checkRuns: [check("Review bot", "success"), check("Depot CI / verify", null, 9103, "in_progress")],
   }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
   assert.equal(reqPending.code, 5, reqPending.out);
   assert.equal(reqPending.lines[0], "BLOCKED: not ready; waiting for: 1 check pending");
 
-  const reqCancelled = watch([{
+  const reqCancelled = await watch([{
     ...state,
     checkRuns: [check("Review bot", "success"), check("Depot CI / verify", "cancelled", 9104)],
   }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
@@ -1429,14 +1683,14 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.equal(reqCancelled.lines[0], "BLOCKED: 1 check failed");
 
   // Fail-closed: configured reviewer checks are NEVER ignored even if not listed in GitHub rules.
-  const revPending = watch([{
+  const revPending = await watch([{
     ...state,
     checkRuns: [check("Review bot", null, 9106, "in_progress"), check("Depot CI / verify", "success")],
   }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
   assert.equal(revPending.code, 5, revPending.out);
   assert.match(revPending.lines[0], /Review bot: running/);
 
-  const revCancelled = watch([{
+  const revCancelled = await watch([{
     ...state,
     checkRuns: [check("Review bot", "cancelled", 9107), check("Depot CI / verify", "success")],
   }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
@@ -1444,7 +1698,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.equal(revCancelled.lines[0], "BLOCKED: 1 check failed");
 
   // Missing required check STILL waits under --required-checks-only.
-  const missingReq = watch([{
+  const missingReq = await watch([{
     ...state,
     checkRuns: [check("Review bot", "success"), check("Optional Deploy", null, 9100, "waiting")],
   }], { repo: "acme/app", args: ["--once", "--required-checks-only"] });
@@ -1452,7 +1706,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.equal(missingReq.lines[0], "BLOCKED: not ready; waiting for: 1 required check not reported (Depot CI / verify)");
 
   // Fail-closed: if GitHub declares no required status checks, --required-checks-only returns UNKNOWN (exit 9).
-  const noRules = watch([{
+  const noRules = await watch([{
     pullRequest: open(),
     checkRuns: [...reviewersPassed(), check("build", "success")],
   }], { args: ["--once", "--required-checks-only"] });
@@ -1460,7 +1714,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.equal(noRules.lines[0], "UNKNOWN: --required-checks-only requested, but GitHub declares no required status checks for main");
 
   // Must fail closed immediately even when pending checks or an always-on workflow are still waiting.
-  const noRulesPending = watch([{
+  const noRulesPending = await watch([{
     pullRequest: open(),
     workflows: PI_WORKFLOWS,
     checkRuns: [...reviewersPassed(), check("build", null)],
@@ -1470,7 +1724,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.ok(noRulesPending.lines.includes("expected checks: none declared (required by --required-checks-only)"));
 });
 
-test("unresolved review threads show commit SHA (head vs older) and parsed severity in watch-pr without extra API calls", () => {
+test("unresolved review threads show commit SHA (head vs older) and parsed severity in watch-pr without extra API calls", async () => {
   const headThread = richThread({
     id: "PRRT_head",
     path: "app/auth.ts",
@@ -1506,7 +1760,7 @@ test("unresolved review threads show commit SHA (head vs older) and parsed sever
       outdated: true,
     }],
   });
-  const result = watch([{
+  const result = await watch([{
     pullRequest: open(),
     checkRuns: reviewersPassed(),
     threads: [headThread, olderThread],
@@ -1531,7 +1785,7 @@ test("unresolved review threads show commit SHA (head vs older) and parsed sever
   assert.match(queryArg, /isOutdated/);
 });
 
-test("pr-threads.mjs lists, replies to, and resolves threads using shared repo routing and env sanitization", () => {
+test("pr-threads.mjs lists, replies to, and resolves threads using shared repo routing and env sanitization", async () => {
   const threads = [
     richThread({
       id: "PRRT_open_1",
@@ -1587,7 +1841,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   };
 
   // --list routes acme/app through gh-work, strips GH_TOKEN/GITHUB_TOKEN, and omits resolved threads.
-  const listed = runThreads([pollState], {
+  const listed = await runThreads([pollState], {
     args: ["https://github.com/acme/app/pull/418", "--list"],
     env: { GH_TOKEN: "leaked", GITHUB_TOKEN: "leaked2" },
   });
@@ -1601,7 +1855,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.doesNotMatch(listed.out, /PRRT_resolved_1/);
 
   // --list --all --json includes resolved threads and structured metadata.
-  const listedJson = runThreads([pollState], {
+  const listedJson = await runThreads([pollState], {
     args: ["418", "--repo", "acme/app", "--list", "--all", "--json"],
   });
   assert.equal(listedJson.code, 0, listedJson.err);
@@ -1625,7 +1879,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
     },
   };
   const replyText = "Fixed in `abc1234` — safe against $(whoami) and \"$HOME\".\n\nSecond line.";
-  const replied = runThreads([ownedPollState], {
+  const replied = await runThreads([ownedPollState], {
     args: ["--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE", "--resolve", "PRRT_open_1"],
     bodyFileContent: replyText,
     env: { GH_TOKEN: "leaked", GITHUB_TOKEN: "leaked2" },
@@ -1642,7 +1896,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.match(replied.out, /^resolved: PRRT_open_1$/m);
 
   // Single-action --reply/--resolve refuses a target on a different PR or repository before mutating.
-  const wrongPr = runThreads([ownedPollState], {
+  const wrongPr = await runThreads([ownedPollState], {
     args: ["418", "--repo", "acme/app", "--reply", "PRRT_other_pr", "--body-file", "$BODY_FILE", "--resolve", "PRRT_other_pr"],
     bodyFileContent: replyText,
   });
@@ -1650,7 +1904,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.match(wrongPr.err, /PRRT_other_pr is not on the selected pull request/);
   assert.equal(wrongPr.calls.length, 1, "must not send any mutation after ownership refusal");
 
-  const wrongSecondTarget = runThreads([ownedPollState], {
+  const wrongSecondTarget = await runThreads([ownedPollState], {
     args: ["418", "--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE", "--resolve", "PRRT_other_pr"],
     bodyFileContent: replyText,
   });
@@ -1658,7 +1912,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.match(wrongSecondTarget.err, /PRRT_other_pr is not on the selected pull request/);
   assert.equal(wrongSecondTarget.calls.length, 2, "must preflight both IDs before sending either mutation");
 
-  const wrongRepo = runThreads([ownedPollState], {
+  const wrongRepo = await runThreads([ownedPollState], {
     args: ["--repo", "acme/app", "--resolve", "PRRT_other_repo"],
   });
   assert.equal(wrongRepo.code, 7);
@@ -1666,20 +1920,20 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.equal(wrongRepo.calls.length, 1);
 
   // If --resolve returns isResolved: false, exit 7.
-  const unconfirmed = runThreads([{ ...ownedPollState, resolveConfirmed: false }], {
+  const unconfirmed = await runThreads([{ ...ownedPollState, resolveConfirmed: false }], {
     args: ["--repo", "acme/app", "--resolve", "PRRT_open_1"],
   });
   assert.equal(unconfirmed.code, 7);
   assert.match(unconfirmed.err, /did not confirm resolution/);
 
   // Usage validation exits 64 without calling GitHub.
-  assert.equal(runThreads([], { args: ["--repo", "acme/app", "--reply", "PRRT_open_1"] }).code, 64);
-  assert.equal(runThreads([], { args: ["--repo", "acme/app", "--body-file", "$BODY_FILE"], bodyFileContent: "hi" }).code, 64);
-  assert.equal(runThreads([], { args: ["--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE"], bodyFileContent: "   \n" }).code, 64);
-  assert.equal(runThreads([], { args: ["--repo", "acme/app", "--list"] }).code, 64);
+  assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--reply", "PRRT_open_1"] })).code, 64);
+  assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--body-file", "$BODY_FILE"], bodyFileContent: "hi" })).code, 64);
+  assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE"], bodyFileContent: "   \n" })).code, 64);
+  assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--list"] })).code, 64);
 });
 
-test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) block watch-pr until replied to", () => {
+test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) block watch-pr until replied to", async () => {
   const baseState = {
     pullRequest: open({ author: { login: "fitchmultz" } }),
     checkRuns: [...ciJobs("success"), ...reviewersPassed()],
@@ -1698,14 +1952,14 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:29:47Z",
     isMinimized: false,
   };
-  const blockedGrok = watch([{ ...baseState, issueComments: [grokComment] }]);
+  const blockedGrok = await watch([{ ...baseState, issueComments: [grokComment] }]);
   assert.equal(blockedGrok.code, 3, blockedGrok.out);
   assert.equal(blockedGrok.lines[0], "BLOCKED: 1 unaddressed PR comment");
   assert.match(blockedGrok.out, /unaddressed PR comments: 1/);
   assert.match(blockedGrok.out, new RegExp(`PR comment @fitchmultz \\(Grok Bot \\(PR Review\\)\\) \\[${HEAD.slice(0, 7)} head\\]: Review flag on head`));
 
   // pr-threads.mjs --list surfaces the unaddressed PR comment in text and JSON.
-  const listed = runThreads([{ ...baseState, issueComments: [grokComment] }], {
+  const listed = await runThreads([{ ...baseState, issueComments: [grokComment] }], {
     args: ["418", "--repo", "fitchmultz/pi", "--list"],
   });
   assert.equal(listed.code, 0, listed.err);
@@ -1713,7 +1967,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.match(listed.out, /IC_grok_1\s+PR comment\s+@fitchmultz \(Grok Bot \(PR Review\)\)/);
   assert.match(listed.out, /url: https:\/\/github\.com\/fitchmultz\/pi\/pull\/418#issuecomment-7055945936/);
 
-  const listedJson = runThreads([{ ...baseState, issueComments: [grokComment] }], {
+  const listedJson = await runThreads([{ ...baseState, issueComments: [grokComment] }], {
     args: ["418", "--repo", "fitchmultz/pi", "--list", "--json"],
   });
   assert.equal(listedJson.code, 0, listedJson.err);
@@ -1733,11 +1987,11 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:32:00Z",
     isMinimized: false,
   };
-  const stillBlockedByFlag = watch([{ ...baseState, issueComments: [grokComment, quotedReply] }]);
+  const stillBlockedByFlag = await watch([{ ...baseState, issueComments: [grokComment, quotedReply] }]);
   assert.equal(stillBlockedByFlag.code, 3, stillBlockedByFlag.out);
   assert.equal(stillBlockedByFlag.lines[0], "BLOCKED: 1 unaddressed PR comment");
 
-  const resolvedFlag = runThreads([{
+  const resolvedFlag = await runThreads([{
     ...baseState,
     dispositions: { IC_grok_1: [{ pullRequest: { number: 418, repository: { nameWithOwner: "fitchmultz/pi" } } }] },
   }], {
@@ -1747,7 +2001,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.match(resolvedFlag.out, /^resolved: IC_grok_1$/m);
   assert.ok(resolvedFlag.calls[1].argv.some((arg) => arg.includes("minimizeComment")));
 
-  const cleared = watch([{ ...baseState, issueComments: [{ ...grokComment, isMinimized: true }, quotedReply] }]);
+  const cleared = await watch([{ ...baseState, issueComments: [{ ...grokComment, isMinimized: true }, quotedReply] }]);
   assert.equal(cleared.code, 0, cleared.out);
   assert.equal(cleared.lines[0], "READY");
 
@@ -1784,7 +2038,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:34:00Z",
     isMinimized: false,
   };
-  const stillBlockedAfterGeneric = watch([{
+  const stillBlockedAfterGeneric = await watch([{
     ...baseState,
     issueComments: [{ ...grokComment, isMinimized: true }, humanComment, taggedBotFinding, genericAuthorReply],
   }]);
@@ -1802,7 +2056,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:35:00Z",
     isMinimized: false,
   };
-  const botStillBlocked = watch([{
+  const botStillBlocked = await watch([{
     ...baseState,
     issueComments: [humanComment, taggedBotFinding, quoteHumanReply],
   }]);
@@ -1821,7 +2075,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:36:00Z",
     isMinimized: false,
   };
-  const clearedHumanAndBot = watch([{
+  const clearedHumanAndBot = await watch([{
     ...baseState,
     issueComments: [humanComment, taggedBotFinding, quoteHumanReply, linkBotReply],
   }]);
@@ -1859,7 +2113,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:37:20Z",
     isMinimized: false,
   };
-  const ambiguousStillBlocked = watch([{
+  const ambiguousStillBlocked = await watch([{
     ...baseState,
     issueComments: [sharedA, sharedB, ambiguousQuoteReply],
   }]);
@@ -1877,7 +2131,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:37:30Z",
     isMinimized: false,
   };
-  const multiCleared = watch([{
+  const multiCleared = await watch([{
     ...baseState,
     issueComments: [sharedA, sharedB, multiFindingReply],
   }]);
@@ -1915,7 +2169,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:38:20Z",
     isMinimized: false,
   };
-  const onlySecondRemains = watch([{
+  const onlySecondRemains = await watch([{
     ...baseState,
     issueComments: [boilerBot1, boilerBot2, fullQuoteBoiler1],
   }]);
@@ -1963,7 +2217,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     updatedAt: "2026-11-21T02:34:30Z",
     isMinimized: false,
   };
-  const ignored = watch([{
+  const ignored = await watch([{
     ...baseState,
     issueComments: [{ ...grokComment, isMinimized: true }, deployBot, linearLinkbackBot, tarsSummaryBot, piTarsSummaryBot],
   }]);
@@ -1992,13 +2246,13 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     }],
     rules: [],
   };
-  const greptileReady = watch([greptileState], { repo: "acme/app" });
+  const greptileReady = await watch([greptileState], { repo: "acme/app" });
   assert.equal(greptileReady.code, 0, greptileReady.out);
   assert.equal(greptileReady.lines[0], "READY");
 
   // 5. When a PR has >100 conversation comments (`hasPreviousPage: true`), watch-pr paginates all comments
   //    so an older unaddressed comment is still caught.
-  const paginated = watch([{
+  const paginated = await watch([{
     ...baseState,
     issueCommentsHasPreviousPage: true,
     issueComments: [deployBot],
@@ -2009,28 +2263,28 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.match(paginated.out, /Grok Bot \(PR Review\)/);
 });
 
-test("watch-pr defaults --interval to 60s and clamps positive intervals below 30s to 30s without error", () => {
+test("watch-pr defaults --interval to 60s and clamps positive intervals below 30s to 30s without error", async () => {
   const pending = { pullRequest: open(), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] };
   const ready = { pullRequest: open(), checkRuns: reviewersPassed() };
 
-  const clamped = watch([pending, ready], { args: ["--interval", "5"] });
+  const clamped = await watch([pending, ready], { args: ["--interval", "5"] });
   assert.equal(clamped.code, 0, clamped.out + clamped.err);
   assert.equal(clamped.err, "");
   assert.equal(clamped.sleeps.length, 1);
   assert.ok(clamped.sleeps[0] >= 29_900 && clamped.sleeps[0] <= 30_000, `expected 30s clamped sleep, got ${clamped.sleeps[0]}ms`);
 
-  const defaultInterval = watch([pending, ready], { args: [] });
+  const defaultInterval = await watch([pending, ready], { args: [] });
   assert.equal(defaultInterval.code, 0, defaultInterval.out + defaultInterval.err);
   assert.equal(defaultInterval.sleeps.length, 1);
   assert.ok(defaultInterval.sleeps[0] >= 59_900 && defaultInterval.sleeps[0] <= 60_000, `expected 60s default sleep, got ${defaultInterval.sleeps[0]}ms`);
 
-  const custom = watch([pending, ready], { args: ["--interval", "45"] });
+  const custom = await watch([pending, ready], { args: ["--interval", "45"] });
   assert.equal(custom.code, 0, custom.out + custom.err);
   assert.equal(custom.sleeps.length, 1);
   assert.ok(custom.sleeps[0] >= 44_900 && custom.sleeps[0] <= 45_000, `expected 45s custom sleep, got ${custom.sleeps[0]}ms`);
 });
 
-test("resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply", () => {
+test("resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply", async () => {
   const baseState = {
     pullRequest: open({ author: { __typename: "User", login: "fitchmultz" } }),
     checkRuns: [...ciJobs("success"), ...reviewersPassed()],
@@ -2098,7 +2352,7 @@ test("resolved review threads with newer non-author severity or human replies su
     authorEarlyResolveReply,
     tarsBlocksReply,
   ]);
-  const blockedTars = watch([{ ...baseState, threads: [tarsThread] }]);
+  const blockedTars = await watch([{ ...baseState, threads: [tarsThread] }]);
   assert.equal(blockedTars.code, 3, blockedTars.out);
   assert.equal(blockedTars.lines[0], "BLOCKED: 1 resolved review thread with a new reply");
   assert.ok(blockedTars.lines.includes("unresolved review threads: 0 (+1 resolved with new reply)"), blockedTars.out);
@@ -2110,7 +2364,7 @@ test("resolved review threads with newer non-author severity or human replies su
   );
   assert.doesNotMatch(blockedTars.out, /Stale root finding/);
 
-  const listedTars = runThreads([{ ...baseState, threads: [tarsThread] }], {
+  const listedTars = await runThreads([{ ...baseState, threads: [tarsThread] }], {
     args: ["418", "--repo", "fitchmultz/pi", "--list"],
   });
   assert.equal(listedTars.code, 0, listedTars.err);
@@ -2123,7 +2377,7 @@ test("resolved review threads with newer non-author severity or human replies su
   assert.match(listedTars.out, /snippet: \*\*blocks · high\*\* Still missing authorization check/);
   assert.doesNotMatch(listedTars.out, /Stale root finding/);
 
-  const listedTarsJson = runThreads([{ ...baseState, threads: [tarsThread] }], {
+  const listedTarsJson = await runThreads([{ ...baseState, threads: [tarsThread] }], {
     args: ["418", "--repo", "fitchmultz/pi", "--list", "--json"],
   });
   assert.equal(listedTarsJson.code, 0, listedTarsJson.err);
@@ -2140,7 +2394,7 @@ test("resolved review threads with newer non-author severity or human replies su
     authorEarlyResolveReply,
     greptileP1Reply,
   ]);
-  const blockedGreptile = watch([{ ...baseState, threads: [greptileThread] }]);
+  const blockedGreptile = await watch([{ ...baseState, threads: [greptileThread] }]);
   assert.equal(blockedGreptile.code, 3, blockedGreptile.out);
   assert.match(
     blockedGreptile.out,
@@ -2165,11 +2419,11 @@ test("resolved review threads with newer non-author severity or human replies su
     tarsBlocksReply,
     authorClearedReply,
   ]);
-  const clearedWatch = watch([{ ...baseState, threads: [clearedThread] }]);
+  const clearedWatch = await watch([{ ...baseState, threads: [clearedThread] }]);
   assert.equal(clearedWatch.code, 0, clearedWatch.out);
   assert.equal(clearedWatch.lines[0], "READY");
 
-  const clearedList = runThreads([{ ...baseState, threads: [clearedThread] }], {
+  const clearedList = await runThreads([{ ...baseState, threads: [clearedThread] }], {
     args: ["418", "--repo", "fitchmultz/pi", "--list"],
   });
   assert.equal(clearedList.code, 0, clearedList.err);
@@ -2193,7 +2447,7 @@ test("resolved review threads with newer non-author severity or human replies su
     authorEarlyResolveReply,
     politeBotReply,
   ]);
-  const politeWatch = watch([{ ...baseState, threads: [politeThread] }]);
+  const politeWatch = await watch([{ ...baseState, threads: [politeThread] }]);
   assert.equal(politeWatch.code, 0, politeWatch.out);
   assert.equal(politeWatch.lines[0], "READY");
 
@@ -2214,7 +2468,7 @@ test("resolved review threads with newer non-author severity or human replies su
     authorEarlyResolveReply,
     humanReply,
   ]);
-  const blockedHuman = watch([{ ...baseState, threads: [humanThread] }]);
+  const blockedHuman = await watch([{ ...baseState, threads: [humanThread] }]);
   assert.equal(blockedHuman.code, 3, blockedHuman.out);
   assert.equal(blockedHuman.lines[0], "BLOCKED: 1 resolved review thread with a new reply");
   assert.ok(
@@ -2225,7 +2479,7 @@ test("resolved review threads with newer non-author severity or human replies su
   );
 });
 
-test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run URL", () => {
+test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run URL", async () => {
   const greptilePass = {
     user: { login: "greptile-apps[bot]" },
     updated_at: "2026-11-10T16:30:56Z",
@@ -2236,7 +2490,7 @@ test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run U
     details_url: "https://workos.com",
     html_url: "https://github.com/acme/app/runs/987654321",
   };
-  const rejected = watch([{
+  const rejected = await watch([{
     pullRequest: open(),
     checkRuns: [check("build", "success"), neutralReviewerCheck],
     comments: [greptilePass],
@@ -2251,7 +2505,7 @@ test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run U
   );
 });
 
-test("--sha follows a newly observed commit when head moves from pre-push A to amended/new commit C", () => {
+test("--sha follows a newly observed commit when head moves from pre-push A to amended/new commit C", async () => {
   const REQUESTED_SHA = "13cdff5888888888888888888888888888888888";
   const AMENDED_HEAD = "288112b999999999999999999999999999999999";
   const prePush = {
@@ -2266,7 +2520,7 @@ test("--sha follows a newly observed commit when head moves from pre-push A to a
 
   // Poll 1 sees stale pre-push OLD; poll 2 sees AMENDED_HEAD (!== REQUESTED_SHA).
   // Must log the move and evaluate AMENDED_HEAD immediately instead of spinning to --timeout.
-  const blockedOnAmended = watch([prePush, amendedBlocked], {
+  const blockedOnAmended = await watch([prePush, amendedBlocked], {
     args: ["--sha", REQUESTED_SHA.slice(0, 7), "--interval", "60", "--timeout", "3600"],
   });
   assert.equal(blockedOnAmended.code, 3, blockedOnAmended.out);
@@ -2289,7 +2543,7 @@ test("--sha follows a newly observed commit when head moves from pre-push A to a
     pullRequest: open({ headRefOid: AMENDED_HEAD }),
     checkRuns: reviewersPassed(),
   };
-  const readyOnAmended = watch([prePush, amendedReady], {
+  const readyOnAmended = await watch([prePush, amendedReady], {
     args: ["--sha", REQUESTED_SHA, "--interval", "60", "--timeout", "3600"],
   });
   assert.equal(readyOnAmended.code, 0, readyOnAmended.out);
@@ -2300,12 +2554,12 @@ test("--sha follows a newly observed commit when head moves from pre-push A to a
   );
 
   // --once remains deterministic and honest whenever current head !== --sha.
-  const onceOnAmended = watch([amendedReady], { args: ["--sha", REQUESTED_SHA, "--once"] });
+  const onceOnAmended = await watch([amendedReady], { args: ["--sha", REQUESTED_SHA, "--once"] });
   assert.equal(onceOnAmended.code, 5);
   assert.equal(onceOnAmended.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${REQUESTED_SHA.slice(0, 7)}: now ${AMENDED_HEAD.slice(0, 7)}`);
 });
 
-test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", () => {
+test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", async () => {
   const BASE = "readonly-main-followup";
   const SUFFIXED = `TARS review (${BASE})`;
   const stackedConfig = {
@@ -2319,7 +2573,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   const pr = open({ url: "https://github.com/workos/alto/pull/3488", baseRefName: BASE });
 
   // 1. Passed on suffixed check -> READY.
-  const passed = watch([{
+  const passed = await watch([{
     pullRequest: pr,
     rules,
     checkRuns: [check("Depot CI / verify", "success"), check(SUFFIXED, "success")],
@@ -2329,7 +2583,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   assert.ok(passed.lines.includes(`  TARS review: passed on ${HEAD.slice(0, 7)}`));
 
   // 2. Pending on suffixed check -> protected even under --required-checks-only (waits, exit 5).
-  const pending = watch([{
+  const pending = await watch([{
     pullRequest: pr,
     rules,
     checkRuns: [
@@ -2347,7 +2601,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
     ...check(SUFFIXED, "failure", 4403),
     html_url: "https://github.com/workos/alto/runs/777001",
   };
-  const failed = watch([{
+  const failed = await watch([{
     pullRequest: pr,
     rules,
     checkRuns: [check("Depot CI / verify", "success"), failedCheck],
@@ -2355,7 +2609,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   assert.equal(failed.code, 4, failed.out);
   assert.ok(failed.lines.includes(`  TARS review: failure on ${HEAD.slice(0, 7)} https://github.com/workos/alto/runs/777001`));
 
-  const cancelled = watch([{
+  const cancelled = await watch([{
     pullRequest: pr,
     rules,
     checkRuns: [check("Depot CI / verify", "success"), check(SUFFIXED, "cancelled", 4404)],
@@ -2367,7 +2621,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
     ...check(SUFFIXED, "skipped", 4405),
     html_url: "https://github.com/workos/alto/runs/777002",
   };
-  const skipped = watch([{
+  const skipped = await watch([{
     pullRequest: pr,
     rules,
     checkRuns: [check("Depot CI / verify", "success"), skippedCheck],
@@ -2379,7 +2633,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   );
 
   // 5. A suffix for a DIFFERENT branch does NOT satisfy the reviewer rule.
-  const wrongBase = watch([{
+  const wrongBase = await watch([{
     pullRequest: pr,
     checkRuns: [check("Depot CI / verify", "success"), check("TARS review (unrelated-branch)", "success")],
   }], { repo: "workos/alto", config: stackedConfig, args: ["--once"] });
@@ -2387,7 +2641,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   assert.match(wrongBase.lines[0], /TARS review: not started on abe04d4/);
 });
 
-test("retargeting ignores only an old-base cancellation backed by an active-base reviewer check", () => {
+test("retargeting ignores only an old-base cancellation backed by an active-base reviewer check", async () => {
   const rule = { name: "TARS review", check: "TARS review" };
   const config = { "*": { reviewers: [rule] } };
   const oldName = "TARS review (feature)";
@@ -2395,13 +2649,13 @@ test("retargeting ignores only an old-base cancellation backed by an active-base
   const stale = check(oldName, "cancelled");
   const fresh = check("TARS review", "success");
   const after = { pullRequest: open(), checkRuns: [stale, fresh] };
-  const retargeted = watch([before, after], { config, args: ["--timeout", "120"] });
+  const retargeted = await watch([before, after], { config, args: ["--timeout", "120"] });
   assert.equal(retargeted.code, 0, retargeted.out);
   assert.ok(retargeted.lines.includes(`  optional (ignored): ${oldName} (cancelled)`));
   const matrix = { ...stale, name: "TARS review (linux)" };
   const oldRun = { ...ciRun("pull_request"), name: "Review", check_suite_id: matrix.check_suite.id };
   const newRun = { ...oldRun, id: oldRun.id + 1, check_suite_id: fresh.check_suite.id };
-  const rerun = watch([{ ...after, checkRuns: [stale, fresh], runs: [oldRun, newRun] }], { config });
+  const rerun = await watch([{ ...after, checkRuns: [stale, fresh], runs: [oldRun, newRun] }], { config });
   assert.equal(rerun.code, 0, rerun.out);
   for (const stillBlocking of [
     { ...after, checkRuns: [stale] },
@@ -2412,12 +2666,12 @@ test("retargeting ignores only an old-base cancellation backed by an active-base
     { ...after, checkRuns: [matrix, fresh], runs: [oldRun, { ...newRun, name: "Other", path: ".github/workflows/other.yml" }] },
     { ...after, checkRuns: [matrix, { ...fresh, check_suite: matrix.check_suite }], runs: [oldRun] },
   ]) {
-    const blocked = watch([stillBlocking], { config });
+    const blocked = await watch([stillBlocking], { config });
     assert.equal(blocked.code, 4, blocked.out);
   }
 });
 
-test("check reviewers cap a missing or stuck check without waiving GitHub-required checks", () => {
+test("check reviewers cap a missing or stuck check without waiving GitHub-required checks", async () => {
   const name = "TARS review";
   const rule = { name, check: name, timeoutSeconds: 45 };
   const config = { "*": { reviewers: [rule] } };
@@ -2426,7 +2680,7 @@ test("check reviewers cap a missing or stuck check without waiving GitHub-requir
   const running = { ...absent, checkRuns: [...absent.checkRuns, check(name, null)] };
   const args = ["--interval", "400", "--timeout", "800"];
   for (const [pendingReason, snapshot] of [["not started", absent], ["running", running]]) {
-    const watched = watch([snapshot], { config, args });
+    const watched = await watch([snapshot], { config, args });
     assert.equal(watched.code, 9, watched.out);
     assert.match(verdict(watched)[0], new RegExp(`^UNKNOWN: TARS review: no review on abe04d4 after 45 s \\(timeout 45 s; ${pendingReason} on abe04d4\\)$`));
     assert.equal(watched.sleeps.length, 1);
@@ -2440,24 +2694,24 @@ test("check reviewers cap a missing or stuck check without waiving GitHub-requir
       checkRuns: [...snapshot.checkRuns, ...(pendingReason === "running" ? [check("build", null)] : [])],
     };
     const buildDone = { ...buildWaiting, checkRuns: [...snapshot.checkRuns, check("build", "success")] };
-    const waitedForBuild = watch([buildWaiting, buildDone], { config, args });
+    const waitedForBuild = await watch([buildWaiting, buildDone], { config, args });
     assert.equal(waitedForBuild.code, 9, waitedForBuild.out);
     assert.match(verdict(waitedForBuild)[0], /after 400 s \(timeout 45 s;/);
     assert.deepEqual(waitedForBuild.sleeps, [400_000]);
   }
 
   const withoutProtection = { ...absent, branch: undefined };
-  const draft = watch([{ ...withoutProtection, pullRequest: open({ isDraft: true }) }], { config, args });
+  const draft = await watch([{ ...withoutProtection, pullRequest: open({ isDraft: true }) }], { config, args });
   assert.equal(draft.code, 6, draft.out);
   assert.deepEqual(draft.sleeps, []);
-  const untimed = watch([withoutProtection], {
+  const untimed = await watch([withoutProtection], {
     config: { "*": { reviewers: [{ name, check: name }] } }, args: ["--timeout", "60"],
   });
   assert.equal(untimed.code, 5, untimed.out);
   assert.match(verdict(untimed)[0], /timed out after 60 s; waiting for: TARS review: not started/);
 });
 
-test("Greptile's excluded-author notice satisfies review and does not block pr-threads", () => {
+test("Greptile's excluded-author notice satisfies review and does not block pr-threads", async () => {
   const author = { __typename: "Bot", login: "greptile-apps[bot]" };
   const exclude = "<!-- greptile-status -->\nPR author is in the excluded authors list.";
   const state = {
@@ -2469,22 +2723,22 @@ test("Greptile's excluded-author notice satisfies review and does not block pr-t
       { id: "IC_status", author, body: "<!-- greptile-status -->\n**medium**: Review status summary" },
     ],
   };
-  const skipped = watch([state], { repo: "acme/app", args: ["--once", "--json"] });
+  const skipped = await watch([state], { repo: "acme/app", args: ["--once", "--json"] });
   assert.equal(skipped.code, 0, skipped.out);
   const payload = JSON.parse(skipped.out);
   assert.deepEqual(payload.reviewers[0], { name: "Greptile", state: "passed", text: "skipped (excluded author)" });
   assert.deepEqual(payload.unaddressedComments, []);
-  const listed = runThreads([state], { args: ["418", "--repo", "acme/app", "--json"] });
+  const listed = await runThreads([state], { args: ["418", "--repo", "acme/app", "--json"] });
   assert.equal(listed.code, 0, listed.err);
   assert.equal(JSON.parse(listed.out).unaddressedCommentCount, 0);
 
-  const wrongAuthor = watch([{ ...state, comments: [{ ...state.comments[0], user: { login: "another[bot]" } }] }],
+  const wrongAuthor = await watch([{ ...state, comments: [{ ...state.comments[0], user: { login: "another[bot]" } }] }],
     { repo: "acme/app" });
   assert.equal(wrongAuthor.code, 5, wrongAuthor.out);
   assert.match(verdict(wrongAuthor)[0], /Greptile: no review found$/);
 });
 
-test("a newer Greptile status supersedes the old score, but quoted status markers do not hide findings", () => {
+test("a newer Greptile status supersedes the old score, but quoted status markers do not hide findings", async () => {
   const author = { __typename: "Bot", login: "greptile-apps[bot]" };
   const state = {
     pullRequest: open({ author: { login: "contributor" } }),
@@ -2494,7 +2748,7 @@ test("a newer Greptile status supersedes the old score, but quoted status marker
       { user: { login: author.login }, updated_at: "2026-11-24T12:01:00Z", body: " \n<!-- GREPTILE-status-->\nReview in progress." },
     ],
   };
-  const waiting = watch([state], { repo: "acme/app" });
+  const waiting = await watch([state], { repo: "acme/app" });
   assert.equal(waiting.code, 5, waiting.out);
   assert.match(verdict(waiting)[0], /Greptile: review in progress$/);
 
@@ -2502,13 +2756,13 @@ test("a newer Greptile status supersedes the old score, but quoted status marker
     [{ __typename: "Bot", login: "another[bot]" }, "<!-- greptile-status -->\n**blocks · high**: The status marker is quoted above."],
     [author, "**blocks · high**: This finding quotes `<!-- greptile-status -->`."],
   ]) {
-    const blocked = watch([{ ...state, issueComments: [{ id: "IC_finding", author: findingAuthor, body }] }], { repo: "acme/app" });
+    const blocked = await watch([{ ...state, issueComments: [{ id: "IC_finding", author: findingAuthor, body }] }], { repo: "acme/app" });
     assert.equal(blocked.code, 3, blocked.out);
     assert.match(verdict(blocked)[0], /unaddressed PR comment/);
   }
 });
 
-test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", () => {
+test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", async () => {
   const greptileOn = (sha, score = "5/5") => ({
     user: { login: "greptile-apps[bot]" },
     updated_at: "2026-11-10T16:30:56Z",
@@ -2533,18 +2787,18 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   };
 
   // Test 8: --once (and --once --json) on a brand-new commit (elapsedOnHead === 0) stays pending (exit 5), never UNKNOWN.
-  const onceFresh = watch([ciGreenNoGreptile], { repo: "acme/app", args: ["--once"] });
+  const onceFresh = await watch([ciGreenNoGreptile], { repo: "acme/app", args: ["--once"] });
   assert.equal(onceFresh.code, 5, onceFresh.out);
   assert.equal(onceFresh.lines[0], "BLOCKED: not ready; waiting for: Greptile: no review found");
 
-  const onceFreshJson = JSON.parse(watch([ciGreenStaleGreptile], { repo: "acme/app", args: ["--once", "--json"] }).out);
+  const onceFreshJson = JSON.parse((await watch([ciGreenStaleGreptile], { repo: "acme/app", args: ["--once", "--json"] })).out);
   assert.equal(onceFreshJson.exitCode, 5);
   assert.equal(onceFreshJson.kind, "blocked");
   assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").state, "pending");
   assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").timeoutSeconds, 600);
 
   // Test 3: Greptile signing off within 600s (at poll 5 = 240s) -> READY (exit 0).
-  const signedWithinCap = watch(
+  const signedWithinCap = await watch(
     [ciPending, ciGreenNoGreptile, ciGreenNoGreptile, ciGreenNoGreptile, ciGreenSignedGreptile],
     { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
   );
@@ -2555,7 +2809,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   // Test 4 & Test 7a: CI green at 3 min (poll 4 = 180s) + Greptile stall ("5/5 on <olderSha>, not on this commit")
   // -> exits at 600s (not 3600s!) with UNKNOWN (exit 9), and logs a 300s heartbeat while waiting unchanged.
   const wallStart = performance.now();
-  const ciGreenAt3MinStale = watch(
+  const ciGreenAt3MinStale = await watch(
     [
       { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 0s
       { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 60s
@@ -2582,7 +2836,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   );
 
   // Test 7b: "no review found" stall state also exits 9 at 600s with UNKNOWN.
-  const noReviewStall = watch([ciGreenNoGreptile], {
+  const noReviewStall = await watch([ciGreenNoGreptile], {
     repo: "acme/app",
     args: ["--interval", "60", "--timeout", "3600"],
   });
@@ -2594,7 +2848,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
 
   // Test 5: CI green at 12 min (poll 13 = 720s) + Greptile stall -> does NOT abort at 10 min while CI is pending;
   // exits immediately on poll 13 (12 sleeps = ~720s) with 0s extra delay once CI settles.
-  const ciGreenAt12Min = watch(
+  const ciGreenAt12Min = await watch(
     [...Array.from({ length: 12 }, () => ciPending), ciGreenNoGreptile],
     { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
   );
@@ -2612,7 +2866,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
     checkRuns: [check("Review bot", "success"), check("Depot CI / verify", "success")],
     comments: [],
   };
-  const headResetThenPass = watch(
+  const headResetThenPass = await watch(
     [
       ...Array.from({ length: 8 }, () => oldNoGreptile), // 0s..420s on OLD (8 polls = 480s before poll 9)
       ...Array.from({ length: 4 }, () => ciGreenNoGreptile), // 480s..660s on HEAD (only 0s..180s on HEAD!)
@@ -2628,7 +2882,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   );
 
   // Actionable blockers (threads, failing checks, conflicts) still take precedence over a timed-out text reviewer.
-  const threadAfterStall = watch(
+  const threadAfterStall = await watch(
     [...Array.from({ length: 10 }, () => ciPending), { ...ciGreenNoGreptile, threads: [thread("src/a.ts", 10, "Fix leak")] }],
     { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
   );
@@ -2636,7 +2890,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   assert.equal(verdict(threadAfterStall)[0], "BLOCKED: 1 unresolved review thread");
 });
 
-test("optionalChecks settles named advisory checks on stacked branches and mergeQueueEntry tracks merge-queue outcomes", () => {
+test("optionalChecks settles named advisory checks on stacked branches and mergeQueueEntry tracks merge-queue outcomes", async () => {
   const QUEUE_SHA = "4bb79d38ac92ef62b2d35f24b8a1ec284941db97";
   const altoConfig = {
     "*": { gh: "gh-work" },
@@ -2649,7 +2903,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
   const stackedPr = open({ url: "https://github.com/workos/alto/pull/3482", baseRefName: "stacked-feature" });
 
   // 1. optionalChecks ignores pending "TARS verification task" even when GitHub declares 0 required checks on stacked branch.
-  const stackedReady = watch([{
+  const stackedReady = await watch([{
     pullRequest: stackedPr,
     rules: [],
     checkRuns: [
@@ -2662,7 +2916,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
   assert.ok(stackedReady.lines.includes("  optional (ignored): TARS verification task (in_progress)"));
 
   // Explicit failure of an optionalCheck still blocks with exit 4.
-  const stackedOptFailed = watch([{
+  const stackedOptFailed = await watch([{
     pullRequest: stackedPr,
     rules: [],
     checkRuns: [
@@ -2689,7 +2943,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
       mergeCommit: { oid: QUEUE_SHA },
     }),
   };
-  const queueLanded = watch([inQueue, merged], {
+  const queueLanded = await watch([inQueue, merged], {
     repo: "workos/alto",
     config: altoConfig,
     args: ["--interval", "60"],
@@ -2705,7 +2959,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
     checkRuns: [check("Depot CI / verify", "success"), check("TARS review", "success")],
     queueCheckRuns: [check("Depot CI / local-stack", "failure", 7010)],
   };
-  const ejected = watch([inQueue, ejectedWithQueueFailure], {
+  const ejected = await watch([inQueue, ejectedWithQueueFailure], {
     repo: "workos/alto",
     config: altoConfig,
     args: ["--interval", "60"],
@@ -2720,7 +2974,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
     ...ejectedWithQueueFailure,
     fail: { endpoint: `/commits/${QUEUE_SHA}/check-runs`, status: 502, stderr: "gh: HTTP 502: Bad Gateway" },
   };
-  const retriedEjection = watch([inQueue, transientQueue502, ejectedWithQueueFailure], {
+  const retriedEjection = await watch([inQueue, transientQueue502, ejectedWithQueueFailure], {
     repo: "workos/alto",
     config: altoConfig,
     args: ["--interval", "60"],
@@ -2733,7 +2987,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
     ...ejectedWithQueueFailure,
     fail: { endpoint: `/commits/${QUEUE_SHA}/check-runs`, status: 404, body: { message: "No commit found" }, stderr: "gh: HTTP 404" },
   };
-  const missingEjection = watch([inQueue, missingQueueCommit], {
+  const missingEjection = await watch([inQueue, missingQueueCommit], {
     repo: "workos/alto",
     config: altoConfig,
     args: ["--interval", "60"],

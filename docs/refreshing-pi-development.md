@@ -70,9 +70,9 @@ Each run has one host:
 
 | Run | Host | What must be true |
 | --- | --- | --- |
-| `npm test` in your clone | The development SDK: the official release in `package.json` | The same as the `official` check. The output shows the fork rule as skipped. |
-| `official` check | The latest official release | The host has every fact that has no fork-only mark, and has no fact that has the mark. |
-| `fork` check | The `main` commit of `fitchmultz/pi` at the time of the check | The host has every fact. |
+| `npm test` in your clone | The development SDK: the official release in `package.json` | The same as the `official` qualification lane. The output shows the fork rule as skipped. |
+| `official` lane (under `compatibility / compatibility`) | The latest official release | The host has every fact that has no fork-only mark, and has no fact that has the mark. |
+| `fork` lane (under `compatibility / compatibility`) | The `main` commit of `fitchmultz/pi` at the time of the check | The host has every fact. |
 
 ### The fork-only mark
 
@@ -248,18 +248,16 @@ Then raise the numbers:
 ```bash
 npm ci --ignore-scripts
 npm test
-npm run smoke
-npm run pack:check
 ```
 
-Every command must exit with status 0. Correct the skill, not the test. Two lists in the tests follow the skill:
+Every command must exit with status 0 (`npm test` already runs `test/discovery.test.mjs` and its real `npm pack` asset check). Correct the skill, not the test. Two lists in the tests follow the skill:
 
 - The list of reference files and evaluation IDs in `test/pi-development.test.mjs` follows a file or an ID that you added or renamed.
 - `notHostNames` in `test/pi-development-facts.test.mjs` follows a name that does not belong to Pi.
 
-`npm test` looks up the facts that the skill cites in the development SDK, which is official Pi. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Only the `fork` check in step 7 looks up the facts in the fork.
+`npm test` looks up the facts that the skill cites in the development SDK, which is official Pi. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Only the `fork` lane under `compatibility / compatibility` in step 7 looks up the facts in the fork.
 
-`npm test` also runs the helper tests of other skills. Those tests need Python 3, `uv`, and PMD with Java. [Maintaining the skills](maintaining-skills.md#validation) lists the tools. Install a missing tool when you can. If you cannot, you may accept a failure only in `test/code-smells-collect.test.mjs` or `test/code-smells-structure.test.mjs`, and only when the error names the missing tool. Name those files in the pull request body. The `official` and `fork` checks run them.
+`npm test` also runs the helper tests of other skills. Those tests need Python 3, `uv`, and PMD with Java. [Maintaining the skills](maintaining-skills.md#validation) lists the tools. Install a missing tool when you can. If you cannot, you may accept a failure only in `test/code-smells-collect.test.mjs` or `test/code-smells-structure.test.mjs`, and only when the error names the missing tool. Name those files in the pull request body. The `compatibility / compatibility` workflow runs them on Linux.
 
 ### 6. Commit, push, and open the pull request
 
@@ -300,14 +298,13 @@ Refresh `pi-development` from official Pi `<official release of the stamp on mai
 
 List every entry, including each entry that needs no change. If both diffs in step 3 are empty, write that sentence in place of the table. The pull request adds no entry to `CHANGELOG.md`: its body is the record.
 
-### 7. Wait for the three required checks and answer every finding
+### 7. Wait for the two required checks and answer every finding
 
-Three required checks must complete on the head commit of the pull request:
+Two required checks must complete on the head commit of the pull request:
 
 | Check | App that reports it |
 | --- | --- |
-| `official` | GitHub Actions (`15368`) |
-| `fork` | GitHub Actions (`15368`) |
+| `compatibility / compatibility` | GitHub Actions (`15368`) |
 | `Pi Durable Review` | Pi Durable (`5180273`) |
 
 ```bash
@@ -317,7 +314,7 @@ gh api "repos/fitchmultz/pi-agent-skills/commits/$head/check-runs?per_page=100" 
   --jq '.check_runs[] | [.name, .app.id, .status, (.conclusion // "-")] | @tsv'
 ```
 
-Read the checks every 60 seconds until all three have the status `completed` for `$head`. If a required check is still missing or running 45 minutes after your last push, leave the pull request open and report `waiting`. The next run continues it.
+Read the checks every 60 seconds until both required checks have the status `completed` for `$head` (`compatibility / compatibility` aggregates the `official` and `fork` qualification lanes). If a required check is still missing or running 45 minutes after your last push, leave the pull request open and report `waiting`. The next run continues it.
 
 `Cursor Automation: PR Bug Review - Maintained Repos` is optional and not required by the `main` ruleset. Do not wait for it or treat a missing, pending, or `neutral` Cursor check as a blocker. If it does post findings before merge, answer and resolve them under the same finding rules below.
 
@@ -343,8 +340,8 @@ For a required check that completed without `success`:
 
 | Check result on `$head` | Action |
 | --- | --- |
-| `official` or `fork` failed because of your change | Read the log with `gh run view --job <job id> --log-failed`. Fix the cause. For a failure in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). |
-| `official` or `fork` failed for a reason outside your scope, such as a test of another skill or the runner | Run `gh run rerun <run id> --failed` once. If the check fails again, comment the cause on the pull request once, leave the pull request open, and report `blocked`. |
+| `compatibility / compatibility` failed because of your change | Read the failing lane log with `gh run view --job <job id> --log-failed`. Fix the cause. For a failure in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). |
+| `compatibility / compatibility` failed for a reason outside your scope, such as a test of another skill or the runner | Run `gh run rerun <run id> --failed` once. If the check fails again, comment the cause on the pull request once, leave the pull request open, and report `blocked`. |
 | `Pi Durable Review` ended without `success`. `Pi Durable Review` reports `failure` when it filed findings; `neutral` or `cancelled` is an error in the reviewer. | Answer every open finding first. If you then have no fix to push, push an empty commit to get a new review: `git commit --allow-empty -m "Request a new review"`. |
 
 After a fix, run the gate again, commit, and push without force. Then repeat this step for the new head commit.
@@ -360,7 +357,7 @@ gh pr view "$pr" --repo fitchmultz/pi-agent-skills --json headRefOid,mergeable,i
 ```
 
 - `headRefOid` equals `$head`, the commit whose checks you read.
-- `official` and `fork` concluded `success`.
+- `compatibility / compatibility` concluded `success`.
 - `Pi Durable Review` concluded `success`.
 - The query in step 7 shows no unresolved review conversation, and every finding has a reply (including any posted by an optional reviewer).
 - The pull request has no conflict with `main` and is not a draft.
@@ -397,6 +394,6 @@ After the result, state these facts:
 
 - The stamp before and after, and the values of `official` and `fork`.
 - The URL and the head commit of the pull request.
-- The conclusion of each of the three required checks (and any optional reviewer check that reported).
+- The conclusion of each of the two required checks (and any optional reviewer check that reported).
 - The number of findings, and how many you fixed and how many you rebutted.
 - Each gate command with its exit status, and anything that you could not check.

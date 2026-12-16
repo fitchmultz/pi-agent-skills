@@ -32,13 +32,11 @@ Use Node 24 (at least 24.22.3) and install the development dependencies before r
 ```bash
 npm ci --ignore-scripts
 npm test
-npm run smoke
-npm run pack:check
 ```
 
-The code-smell helper tests also require [uv](https://docs.astral.sh/uv/getting-started/installation/) and [PMD with Java](https://pmd.github.io/pmd/pmd_userdocs_installation.html). The collector installs its declared Python dependencies with uv; structure tests reuse or install their Node analyzer tools outside the source checkout. CI provisions uv and checksum-verifies the current official PMD distribution. These are real analyzer tests, not model calls. Full-Clef runner tests use a synthetic HTTP transport on hosts exposing that classifier; the minimum host without it verifies explicit capability failure instead.
+The code-smell helper tests also require [uv](https://docs.astral.sh/uv/getting-started/installation/) and [PMD with Java](https://pmd.github.io/pmd/pmd_userdocs_installation.html). The collector installs its declared Python dependencies with uv; structure tests reuse the repository's pinned Node analyzer dependencies (or install them outside the source checkout when invoked standalone). CI provisions uv and checksum-verifies the current official PMD distribution. These are real analyzer tests, not model calls. Full-Clef runner tests use a synthetic HTTP transport on hosts exposing that classifier.
 
-`npm run check:compat` combines `npm test` and the pack check. `smoke` runs the native discovery test separately; it is also included in `npm test`.
+`npm run check:compat` runs `npm test` (which already packs and inspects the consumer skill bundle in `test/discovery.test.mjs`). `npm run check:static` runs the host-independent suites once, `npm run check:runtime` runs the four Pi-host-coupled suites (`test/discovery.test.mjs`, `test/pi-development-facts.test.mjs`, `test/evaluation-runtime.test.mjs`, and `test/code-smells-classify.test.mjs`), `npm run smoke` runs `test/discovery.test.mjs` alone, and `npm run pack:check` runs `npm pack --dry-run` manually.
 
 The discovery check packs the real skills, verifies that every bundled helper, reference, and asset survives, and loads the skills through the selected Pi SDK and bundled CLI in an isolated profile. Offline evaluation tests also exercise native Pi sessions with a scripted model stream. These checks do not establish model-backed skill quality, and normal tests need no model credentials. CI installs D2 and librsvg for the diagram rendering tests.
 
@@ -59,7 +57,7 @@ npm install --prefix "$host_dir" --ignore-scripts --no-audit --no-fund \
 PI_HOST_INDEX="$host_dir/node_modules/@earendil-works/pi-coding-agent/dist/index.js" \
   PI_COMPAT_HOST=official PI_COMPAT_EXPECTED_VERSION="$PI_CURRENT_VERSION" \
   PI_OFFLINE=1 \
-  npm test -- test/discovery.test.mjs test/evaluation-runtime.test.mjs test/pi-development-facts.test.mjs
+  npm run check:runtime
 rm -rf "$host_dir"
 ```
 
