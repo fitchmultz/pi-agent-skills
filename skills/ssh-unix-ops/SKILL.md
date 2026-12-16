@@ -71,8 +71,6 @@ Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large
 ## Available scripts
 
 - `scripts/ssh-unix-ops.py` — main helper for safe SSH commands, file operations, transfer, backup, restore, diff, and hash.
-- `scripts/self-test.sh --host user@example-host [--workdir /tmp/ssh-unix-ops-self-test-NAME]` — end-to-end helper smoke/integration test against a reachable SSH host (`--workdir` also accepts the remote host's `$TMPDIR/ssh-unix-ops-self-test-NAME`).
-- `tests/negative-tests.sh --host user@example-host` — refusal and JSON-output checks.
 
 ## Reference loading
 
@@ -85,13 +83,13 @@ Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large
 
 ## Validation
 
-For skill/package changes, run `npm test`, `npm run smoke`, and `npm run pack:check` from the pi-agent-skills repository root. The offline suite runs the existing helper checks with a local transport substitute; it does not prove SSH authentication, host-key policy, networking, or a different remote OS.
+For skill/package changes, run `npm test` from the `pi-agent-skills` repository root. The offline suite runs the repository's helper checks (`scripts/self-test.sh` and `tests/negative-tests.sh`, excluded from packed consumer bundles) with a local transport substitute; it does not prove SSH authentication, host-key policy, networking, or a different remote OS.
 
-For actual SSH integration evidence, use an explicitly authorized disposable host/scratch directory:
+For actual SSH integration evidence from a source checkout, use an explicitly authorized disposable host/scratch directory:
 
 ```bash
-<skill-dir>/scripts/self-test.sh --host user@example-host
-<skill-dir>/tests/negative-tests.sh --host user@example-host
+skills/ssh-unix-ops/scripts/self-test.sh --host user@example-host
+skills/ssh-unix-ops/tests/negative-tests.sh --host user@example-host
 ```
 
 The self-test writes remote scratch files and removes its work directory on success; after failure, inspect and clean up the exact printed scratch path. Do not run it against a valuable pre-existing directory. Report host-backed checks as unrun when no suitable target is authorized.

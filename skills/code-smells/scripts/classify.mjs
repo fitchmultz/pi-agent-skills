@@ -85,14 +85,47 @@ async function readLedger(output, root) {
   return completed;
 }
 
-async function main() {
-  const { values } = parseArgs({ options: {
+async function resolvePiPackageRoot() {
+  const override = process.env.PI_PACKAGE_DIR;
+  if (override && !override.startsWith("~")) {
+    const candidate = await realpath(resolve(override)).catch(() => null);
+    const manifestPath = candidate && resolve(candidate, "package.json");
+    const hasManifestFile = manifestPath && await stat(manifestPath)
+      .then(s => s.isFile()).catch(() => false);
+    const hasDocsFile = candidate && await stat(resolve(candidate, "docs/extensions.md"))
+      .then(s => s.isFile()).catch(() => false);
+    const manifest = hasManifestFile && await readFile(manifestPath, "utf8")
+      .then(JSON.parse).catch(() => null);
+    const validManifest = record(manifest) &&
+      manifest.name === "@earendil-works/pi-coding-agent" &&
+      typeof manifest.version === "string" &&
+      manifest.version.trim().length > 0;
+    if (!candidate || !hasDocsFile || !validManifest) {
+      throw new Error(`PI_PACKAGE_DIR does not contain a verified @earendil-works/pi-coding-agent: ${candidate ?? resolve(override)}`);
+    }
+    return candidate;
+  }
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  let stdout;
+  try {
+    stdout = execFileSync("python3", [
+      resolve(scriptDir, "../../pi-development/scripts/resolve_pi.py"), "--json",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    const detail = error.stderr?.toString().trim() || error.message;
+    throw new Error(detail);
+  }
+  return JSON.parse(stdout).packageRoot;
+}
+
+export async function runClassify(argv = process.argv.slice(2)) {
+  const { values } = parseArgs({ args: argv, options: {
     input: { type: "string" }, output: { type: "string" }, root: { type: "string" },
     resume: { type: "boolean", default: false }, help: { type: "boolean", default: false },
   } });
   if (values.help) {
     console.log("Usage: node classify.mjs --root PROJECT --input jobs.jsonl --output judgments.jsonl [--resume]\nProcesses every job through full Clef/Gateway; never ranks, truncates evidence, or filters answers.");
-    return;
+    return 0;
   }
   if (!values.root || !values.input || !values.output) throw new Error("--root, --input and --output are required");
   const root = await realpath(resolve(values.root));
@@ -104,13 +137,10 @@ async function main() {
     throw error;
   });
   if (input === outputTarget) throw new Error("Input and output must be different files");
-  const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const resolution = JSON.parse(execFileSync("python3", [
-    resolve(scriptDir, "../../pi-development/scripts/resolve_pi.py"), "--json",
-  ], { encoding: "utf8" }));
-  const { ModelRuntime, readStoredCredential } = await import(pathToFileURL(resolve(resolution.packageRoot, "dist/index.js")).href);
+  const packageRoot = await resolvePiPackageRoot();
+  const { ModelRuntime, readStoredCredential } = await import(pathToFileURL(resolve(packageRoot, "dist/index.js")).href);
   // ponytail: Native in-memory auth is core-only; use a public export when Pi provides one.
-  const { AuthStorage } = await import(pathToFileURL(resolve(resolution.packageRoot, "dist/core/auth-storage.js")).href);
+  const { AuthStorage } = await import(pathToFileURL(resolve(packageRoot, "dist/core/auth-storage.js")).href);
   const credential = readStoredCredential(provider);
   const runtime = await ModelRuntime.create({
     credentials: AuthStorage.inMemory(credential ? { [provider]: credential } : {}),
@@ -188,10 +218,14 @@ async function main() {
     await ledger.close();
   }
   console.log(JSON.stringify({ ...counts, output }));
-  if (counts.failed) process.exitCode = 1;
+  return counts.failed ? 1 : 0;
 }
 
-main().catch(error => {
-  console.error(`classify.mjs: ${error.message}`);
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  runClassify().then(code => {
+    if (code) process.exitCode = code;
+  }).catch(error => {
+    console.error(`classify.mjs: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

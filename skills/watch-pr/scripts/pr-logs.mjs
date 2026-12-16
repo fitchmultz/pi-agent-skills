@@ -344,11 +344,17 @@ async function main(argv, env) {
   }
 }
 
-try {
-  process.exitCode = await main(process.argv.slice(2), process.env);
-} catch (error) {
-  if (!(isReadFailure(error) || error instanceof ConfigError || error instanceof UsageError)) throw error;
-  const message = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
-  process.stderr.write(`pr-logs: ${message}\n${error instanceof UsageError ? USAGE : ""}`);
-  process.exitCode = isReadFailure(error) ? EXIT.queryFailed : EXIT.usage;
+export async function runPrLogs(argv, env = process.env) {
+  try {
+    return await main(argv, env);
+  } catch (error) {
+    if (!(isReadFailure(error) || error instanceof ConfigError || error instanceof UsageError)) throw error;
+    const message = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
+    process.stderr.write(`pr-logs: ${message}\n${error instanceof UsageError ? USAGE : ""}`);
+    return isReadFailure(error) ? EXIT.queryFailed : EXIT.usage;
+  }
+}
+
+if (import.meta.main) {
+  process.exitCode = await runPrLogs(process.argv.slice(2), process.env);
 }

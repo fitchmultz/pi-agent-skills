@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 const skillDir = fileURLToPath(new URL("../skills/pi-development/", import.meta.url));
 const skill = readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
@@ -140,21 +142,63 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
       gitCommit: "approved-commit", gitTag: "v1.2.3" };
     writeFileSync(evidencePath, JSON.stringify(evidence));
     writeFileSync(markerPath, "owned-artifact\n");
+    const nodeRequire = createRequire(import.meta.url);
+    class ProcessExit extends Error {
+      constructor(code) {
+        super(`exit ${code}`);
+        this.code = code;
+      }
+    }
     for (const { file, index, code } of packRecipes) {
       const publication = file.endsWith("workflow.md") && index === 3;
       const args = publication
         ? [evidencePath, markerPath, packPath, dir, name, version, evidence.registry,
           evidence.tag, evidence.access, evidence.gitCommit, evidence.gitTag, sha256]
         : [packPath, name, version];
-      const run = value => {
+      const compiled = new vm.Script(code, { filename: `${file}#${index}` });
+      const runInProcess = value => {
+        writeFileSync(packPath, JSON.stringify(value));
+        let stdout = "";
+        let stderr = "";
+        let status = 0;
+        const sandboxProcess = {
+          argv: [process.execPath, ...args],
+          env: {},
+          stdout: { write: chunk => { stdout += String(chunk); } },
+          stderr: { write: chunk => { stderr += String(chunk); } },
+          exit: exitCode => { throw new ProcessExit(exitCode ?? 0); },
+        };
+        const sandboxConsole = {
+          log: (...parts) => { stdout += `${parts.join(" ")}\n`; },
+          error: (...parts) => { stderr += `${parts.join(" ")}\n`; },
+        };
+        try {
+          compiled.runInNewContext({
+            require: nodeRequire,
+            process: sandboxProcess,
+            console: sandboxConsole,
+            Buffer,
+          });
+        } catch (error) {
+          if (error instanceof ProcessExit) {
+            status = error.code;
+          } else {
+            status = 1;
+            stderr += `${error?.stack ?? error}\n`;
+          }
+        }
+        return { status, stdout, stderr };
+      };
+      const runSubprocess = value => {
         writeFileSync(packPath, JSON.stringify(value));
         return spawnSync(process.execPath, ["-e", code, ...args], {
           encoding: "utf8", env: {}, timeout: 5000,
         });
       };
       const label = `${file} parser ${index}`;
-      for (const shape of packShapes) {
-        const result = run(shape);
+      for (const [shapeIndex, shape] of packShapes.entries()) {
+        // Exercise the real `node -e` subprocess boundary on npm 11 and in-process VM on npm 12.
+        const result = shapeIndex === 0 ? runSubprocess(shape) : runInProcess(shape);
         assert.equal(result.status, 0, `${label}: ${result.stderr}`);
         if (file.endsWith("workflow.md") && index === 2) {
           assert.deepEqual(JSON.parse(result.stdout), { name, version, filename,
@@ -164,6 +208,7 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
           assert.equal(result.stdout, publication ? path.join(dir, filename) : filename, label);
         }
       }
+      const run = runInProcess;
       const record = packShapes[0][0];
       for (const invalid of [null, "invalid", [], [record, record], [null],
         { unexpected: record }, { unexpected: record, [name]: record },

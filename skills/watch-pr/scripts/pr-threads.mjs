@@ -428,12 +428,16 @@ async function main(argv, env) {
   }
 }
 
-if (import.meta.main) {
+export async function runPrThreads(argv, env = process.env) {
   try {
-    process.exitCode = await main(process.argv.slice(2), process.env);
+    return await main(argv, env);
   } catch (error) {
     if (!(error instanceof UsageError) && !(error instanceof ConfigError)) throw error;
     process.stderr.write(`pr-threads: ${error.message}\n${error instanceof UsageError ? USAGE : ""}`);
-    process.exitCode = EXIT.usage;
+    return EXIT.usage;
   }
+}
+
+if (import.meta.main) {
+  process.exitCode = await runPrThreads(process.argv.slice(2), process.env);
 }

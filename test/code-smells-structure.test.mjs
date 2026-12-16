@@ -7,9 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('../skills/code-smells/scripts/structure.mjs', import.meta.url));
 const temporary = mkdtempSync(path.join(os.tmpdir(), 'code-smells-structure-test-'));
-const tools = process.env.CODE_SMELLS_TOOLS_DIR ?? path.join(temporary, 'tools');
+const tools = process.env.CODE_SMELLS_TOOLS_DIR ?? repoRoot;
 after(() => rmSync(temporary, { recursive: true, force: true }));
 
 function fixture(name, sources) {

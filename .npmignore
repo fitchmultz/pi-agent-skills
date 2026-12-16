@@ -6,3 +6,7 @@ AGENTS.md
 /evals/
 /.eval-results/
 skills/*/evals/
+skills/*/tests/
+skills/*/scripts/self-test.*
+skills/*/scripts/test_*
+skills/*/scripts/*.test.*

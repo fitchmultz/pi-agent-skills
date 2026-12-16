@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { open, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -146,8 +147,7 @@ async function duplicateEvidence(files, output, modules, overrides) {
       'Extension routing follows PMD 7.29+ metadata; unfamiliar/ambiguous formats need an explicit language choice or a project-native analyzer.',
     ],
   };
-  const version = await run('pmd', ['--version'], output, path.join(output, 'pmd-version'));
-  result.tool = { ...version, version: await readFile(path.join(output, 'pmd-version.stdout.log'), 'utf8') };
+  const versionPromise = run('pmd', ['--version'], output, path.join(output, 'pmd-version'));
   const groups = new Map();
   for (const file of files.filter(file => file.status === 'ready')) {
     const originalExtension = path.extname(file.path).slice(1);
@@ -164,41 +164,52 @@ async function duplicateEvidence(files, output, modules, overrides) {
     if (!groups.has(language)) groups.set(language, []);
     groups.get(language).push({ ...file, extension });
   }
-  for (const [language, inputs] of groups) {
-    const directory = path.join(output, `cpd-${language}`);
-    await mkdir(directory);
-    // A lossless safe-name snapshot avoids PMD manifest comma/newline/trim semantics
-    // and OS argv limits without splitting clone groups or changing their contents.
-    const mapping = {};
-    for (const [index, file] of inputs.entries()) {
-      const alias = `${index}.${file.extension}`;
-      await writeFile(path.join(directory, alias), file.text, { flag: 'wx' });
-      mapping[alias] = { path: file.path, sha256: file.sha256, encoding: file.encoding };
+  const entries = [...groups.entries()];
+  const groupResults = new Array(entries.length);
+  const concurrency = Math.max(1, Math.min(6, os.availableParallelism(), entries.length));
+  let cursor = 0;
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (cursor < entries.length) {
+      const groupIndex = cursor++;
+      const [language, inputs] = entries[groupIndex];
+      const directory = path.join(output, `cpd-${language}`);
+      await mkdir(directory);
+      // A lossless safe-name snapshot avoids PMD manifest comma/newline/trim semantics
+      // and OS argv limits without splitting clone groups or changing their contents.
+      const mapping = {};
+      for (const [index, file] of inputs.entries()) {
+        const alias = `${index}.${file.extension}`;
+        await writeFile(path.join(directory, alias), file.text, { flag: 'wx' });
+        mapping[alias] = { path: file.path, sha256: file.sha256, encoding: file.encoding };
+      }
+      await json(path.join(directory, 'paths.json'), mapping);
+      await writeFile(path.join(directory, 'files.txt'), `${Object.keys(mapping).join('\n')}\n`, { flag: 'wx' });
+      // PMD 7.29+ --no-skip-blocks leaves C++'s default property enabled.
+      // Explicitly clear the pattern so #if 0 code is still collected.
+      const args = ['cpd', '--file-list', 'files.txt', '--language', language, '--minimum-tokens', '1', '--skip-blocks-pattern', '', '--no-fail-on-violation', '--format', 'xml', '--report-file', 'report.xml'];
+      const command = await run('pmd', args, directory, path.join(directory, 'pmd'));
+      const group = { language, status: 'complete', command, report: `cpd-${language}/report.xml`, manifest: `cpd-${language}/paths.json`, requested: inputs.map(file => file.path), files: [], duplications: [], errors: [], missing: [] };
+      const originalPath = filename => mapping[path.basename(filename)]?.path ?? filename;
+      try {
+        const xml = await readFile(path.join(directory, 'report.xml'), 'utf8');
+        const validation = XMLValidator.validate(xml);
+        if (validation !== true) throw new Error(`Invalid CPD XML: ${JSON.stringify(validation)}`);
+        const report = parser.parse(xml)['pmd-cpd'];
+        if (!report) throw new Error('CPD report has no pmd-cpd root');
+        group.pmdVersion = report.pmdVersion;
+        group.files = list(report.file).map(file => ({ ...file, path: originalPath(file.path) }));
+        group.duplications = list(report.duplication).map(duplication => ({ ...duplication, file: list(duplication.file).map(file => ({ ...file, path: originalPath(file.path) })) }));
+        group.errors = list(report.error).map(error => ({ ...error, filename: originalPath(error.filename) }));
+      } catch (error) { group.error = error.message; }
+      const analyzed = new Set(group.files.map(file => file.path));
+      group.missing = group.requested.filter(filename => !analyzed.has(filename));
+      if (command.exitCode !== 0 || group.error || group.errors.length || group.missing.length) group.status = 'partial';
+      groupResults[groupIndex] = group;
     }
-    await json(path.join(directory, 'paths.json'), mapping);
-    await writeFile(path.join(directory, 'files.txt'), `${Object.keys(mapping).join('\n')}\n`, { flag: 'wx' });
-    // PMD 7.29+ --no-skip-blocks leaves C++'s default property enabled.
-    // Explicitly clear the pattern so #if 0 code is still collected.
-    const args = ['cpd', '--file-list', 'files.txt', '--language', language, '--minimum-tokens', '1', '--skip-blocks-pattern', '', '--no-fail-on-violation', '--format', 'xml', '--report-file', 'report.xml'];
-    const command = await run('pmd', args, directory, path.join(directory, 'pmd'));
-    const group = { language, status: 'complete', command, report: `cpd-${language}/report.xml`, manifest: `cpd-${language}/paths.json`, requested: inputs.map(file => file.path), files: [], duplications: [], errors: [], missing: [] };
-    const originalPath = filename => mapping[path.basename(filename)]?.path ?? filename;
-    try {
-      const xml = await readFile(path.join(directory, 'report.xml'), 'utf8');
-      const validation = XMLValidator.validate(xml);
-      if (validation !== true) throw new Error(`Invalid CPD XML: ${JSON.stringify(validation)}`);
-      const report = parser.parse(xml)['pmd-cpd'];
-      if (!report) throw new Error('CPD report has no pmd-cpd root');
-      group.pmdVersion = report.pmdVersion;
-      group.files = list(report.file).map(file => ({ ...file, path: originalPath(file.path) }));
-      group.duplications = list(report.duplication).map(duplication => ({ ...duplication, file: list(duplication.file).map(file => ({ ...file, path: originalPath(file.path) })) }));
-      group.errors = list(report.error).map(error => ({ ...error, filename: originalPath(error.filename) }));
-    } catch (error) { group.error = error.message; }
-    const analyzed = new Set(group.files.map(file => file.path));
-    group.missing = group.requested.filter(filename => !analyzed.has(filename));
-    if (command.exitCode !== 0 || group.error || group.errors.length || group.missing.length) group.status = 'partial';
-    result.groups.push(group);
-  }
+  }));
+  result.groups.push(...groupResults);
+  const version = await versionPromise;
+  result.tool = { ...version, version: await readFile(path.join(output, 'pmd-version.stdout.log'), 'utf8') };
   if (version.exitCode !== 0 || result.unsupported.length || result.groups.some(group => group.status !== 'complete')) result.status = 'partial';
   result.coverage = { requested: files.filter(file => file.status === 'ready').length, analyzed: result.groups.reduce((sum, group) => sum + group.files.length, 0), unsupported: result.unsupported.length, errors: result.groups.reduce((sum, group) => sum + group.errors.length, 0), missing: result.groups.reduce((sum, group) => sum + group.missing.length, 0), cloneGroups: result.groups.reduce((sum, group) => sum + group.duplications.length, 0) };
   return result;
