@@ -989,7 +989,7 @@ test("a reviewer signs off only on the head commit", async () => {
 test("blockers keep the packaged watcher's exit codes", async () => {
   const ok = reviewersPassed();
   const exit = async (state) => {
-    const result = await await watch([{ checkRuns: ok, ...state }]);
+    const result = await watch([{ checkRuns: ok, ...state }]);
     return [result.code, result.lines[0]];
   };
   assert.deepEqual(await exit({ pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }),

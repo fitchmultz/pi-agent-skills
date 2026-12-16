@@ -79,6 +79,7 @@ def package_at(path: Path) -> Optional[Dict[str, Any]]:
         if isinstance(package, dict)
         and package.get("name") == PACKAGE_NAME
         and isinstance(package.get("version"), str)
+        and bool(package["version"].strip())
         else None
     )
 

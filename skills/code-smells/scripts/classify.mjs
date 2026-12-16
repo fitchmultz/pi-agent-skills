@@ -87,22 +87,35 @@ async function readLedger(output, root) {
 
 async function resolvePiPackageRoot() {
   const override = process.env.PI_PACKAGE_DIR;
-  if (override) {
+  if (override && !override.startsWith("~")) {
     const candidate = await realpath(resolve(override)).catch(() => null);
-    const manifest = candidate && await readFile(resolve(candidate, "package.json"), "utf8")
-      .then(JSON.parse).catch(() => null);
-    const hasDocs = candidate && await stat(resolve(candidate, "docs/extensions.md"))
+    const manifestPath = candidate && resolve(candidate, "package.json");
+    const hasManifestFile = manifestPath && await stat(manifestPath)
       .then(s => s.isFile()).catch(() => false);
-    if (!candidate || manifest?.name !== "@earendil-works/pi-coding-agent" || !hasDocs) {
-      throw new Error(`PI_PACKAGE_DIR does not contain a verified @earendil-works/pi-coding-agent: ${override}`);
+    const hasDocsFile = candidate && await stat(resolve(candidate, "docs/extensions.md"))
+      .then(s => s.isFile()).catch(() => false);
+    const manifest = hasManifestFile && await readFile(manifestPath, "utf8")
+      .then(JSON.parse).catch(() => null);
+    const validManifest = record(manifest) &&
+      manifest.name === "@earendil-works/pi-coding-agent" &&
+      typeof manifest.version === "string" &&
+      manifest.version.trim().length > 0;
+    if (!candidate || !hasDocsFile || !validManifest) {
+      throw new Error(`PI_PACKAGE_DIR does not contain a verified @earendil-works/pi-coding-agent: ${candidate ?? resolve(override)}`);
     }
     return candidate;
   }
   const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const resolution = JSON.parse(execFileSync("python3", [
-    resolve(scriptDir, "../../pi-development/scripts/resolve_pi.py"), "--json",
-  ], { encoding: "utf8" }));
-  return resolution.packageRoot;
+  let stdout;
+  try {
+    stdout = execFileSync("python3", [
+      resolve(scriptDir, "../../pi-development/scripts/resolve_pi.py"), "--json",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    const detail = error.stderr?.toString().trim() || error.message;
+    throw new Error(detail);
+  }
+  return JSON.parse(stdout).packageRoot;
 }
 
 export async function runClassify(argv = process.argv.slice(2)) {

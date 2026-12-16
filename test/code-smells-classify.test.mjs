@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { runClassify } from "../skills/code-smells/scripts/classify.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const script = join(root, "skills/code-smells/scripts/classify.mjs");
+const resolvePiScript = join(root, "skills/pi-development/scripts/resolve_pi.py");
 const hostIndex = process.env.PI_HOST_INDEX ? pathToFileURL(process.env.PI_HOST_INDEX).href : import.meta.resolve("@earendil-works/pi-coding-agent");
 const hostDir = fileURLToPath(new URL("..", hostIndex));
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -32,15 +33,17 @@ function fixture(t, { gateway = true, accountDrift } = {}) {
   const jobs = join(dir, "jobs.jsonl");
   const output = join(dir, "judgments.jsonl");
 
-  async function run(...extra) {
+  async function runWithEnv(envOverrides = {}, ...extra) {
     const previousFetch = globalThis.fetch;
-    const savedEnv = {
-      PI_PACKAGE_DIR: process.env.PI_PACKAGE_DIR,
-      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-      PI_OFFLINE: process.env.PI_OFFLINE,
-      CLOUDFLARE_API_KEY: process.env.CLOUDFLARE_API_KEY,
-      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
-    };
+    const keys = [
+      "PI_PACKAGE_DIR",
+      "PI_CODING_AGENT_DIR",
+      "PI_OFFLINE",
+      "CLOUDFLARE_API_KEY",
+      "CLOUDFLARE_ACCOUNT_ID",
+      ...Object.keys(envOverrides),
+    ];
+    const savedEnv = Object.fromEntries(keys.map(key => [key, process.env[key]]));
     const origLog = console.log;
     const origError = console.error;
     let stdout = "";
@@ -50,6 +53,10 @@ function fixture(t, { gateway = true, accountDrift } = {}) {
     process.env.PI_OFFLINE = "1";
     process.env.CLOUDFLARE_API_KEY = "synthetic-key";
     process.env.CLOUDFLARE_ACCOUNT_ID = "synthetic-account";
+    for (const [key, value] of Object.entries(envOverrides)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     console.log = (...parts) => { stdout += `${parts.join(" ")}\n`; };
     console.error = (...parts) => { stderr += `${parts.join(" ")}\n`; };
     globalThis.fetch = async (url, options) => {
@@ -91,6 +98,8 @@ function fixture(t, { gateway = true, accountDrift } = {}) {
     return { status, stdout, stderr };
   }
 
+  const run = (...extra) => runWithEnv({}, ...extra);
+
   function runSubprocess(...extra) {
     const preload = join(dir, "transport.mjs");
     writeFileSync(preload, `
@@ -125,7 +134,7 @@ globalThis.fetch = async (url, options) => {
     questions: { smell: { type: "choice", instructions: "Is a maintainability problem established?",
       criteria: { present: "Supported by code", absent: "Not present", insufficient_evidence: "More source is required" } } },
   });
-  return { dir, project, agent, jobs, output, observed, run, runSubprocess, job };
+  return { dir, project, agent, jobs, output, observed, run, runWithEnv, runSubprocess, job };
 }
 
 test("Clef CLI honors PI_PACKAGE_DIR without python3 and preserves every job and complete evidence", async t => {
@@ -267,4 +276,65 @@ test("an existing output is never overwritten without explicit ledger resumption
   assert.match(result.stderr, /EEXIST/);
   assert.throws(() => readFileSync(f.observed), { code: "ENOENT" });
   assert.equal(readFileSync(f.output, "utf8"), "user-owned evidence\n");
+});
+
+test("PI_PACKAGE_DIR rejects manifests without a regular package.json and non-empty string version across both resolvers", async t => {
+  const f = fixture(t);
+  const source = "export const value = 1;\n";
+  writeFileSync(join(f.project, "module.js"), source);
+  writeFileSync(f.jobs, JSON.stringify(f.job("candidate", source)) + "\n");
+
+  const cases = [
+    { name: "missing-version", manifest: { name: "@earendil-works/pi-coding-agent" } },
+    { name: "numeric-version", manifest: { name: "@earendil-works/pi-coding-agent", version: 110 } },
+    { name: "blank-version", manifest: { name: "@earendil-works/pi-coding-agent", version: "   " } },
+    { name: "directory-manifest", manifestDir: true },
+  ];
+
+  for (const entry of cases) {
+    const pkgDir = join(f.dir, entry.name);
+    mkdirSync(join(pkgDir, "docs"), { recursive: true });
+    writeFileSync(join(pkgDir, "docs/extensions.md"), "# Extensions\n");
+    if (entry.manifestDir) {
+      mkdirSync(join(pkgDir, "package.json"));
+    } else {
+      writeFileSync(join(pkgDir, "package.json"), JSON.stringify(entry.manifest));
+    }
+
+    const fastResult = await f.runWithEnv({ PI_PACKAGE_DIR: pkgDir });
+    assert.equal(fastResult.status, 1, entry.name);
+    assert.match(fastResult.stderr, /PI_PACKAGE_DIR does not contain a verified @earendil-works\/pi-coding-agent/, entry.name);
+
+    const pyResult = spawnSync("python3", [resolvePiScript, "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, PI_PACKAGE_DIR: pkgDir },
+    });
+    assert.notEqual(pyResult.status, 0, entry.name);
+    assert.match(pyResult.stderr, /PI_PACKAGE_DIR does not contain a verified @earendil-works\/pi-coding-agent/, entry.name);
+  }
+  assert.throws(() => readFileSync(f.observed), { code: "ENOENT" });
+});
+
+test("tilde-prefixed PI_PACKAGE_DIR delegates home expansion to resolve_pi.py", async t => {
+  const f = fixture(t);
+  const fakeHome = join(f.dir, "home");
+  mkdirSync(fakeHome);
+  symlinkSync(hostDir, join(fakeHome, "pi-host"), "dir");
+
+  const source = "export const answer = 42;\n";
+  writeFileSync(join(f.project, "module.js"), source);
+  writeFileSync(f.jobs, JSON.stringify(f.job("candidate", source)) + "\n");
+
+  const pyResult = spawnSync("python3", [resolvePiScript, "--json"], {
+    cwd: f.project,
+    encoding: "utf8",
+    env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, PI_PACKAGE_DIR: "~/pi-host" },
+  });
+  assert.equal(pyResult.status, 0, pyResult.stderr);
+  assert.equal(JSON.parse(pyResult.stdout).packageResolution, "PI_PACKAGE_DIR");
+
+  const result = await f.runWithEnv({ HOME: fakeHome, USERPROFILE: fakeHome, PI_PACKAGE_DIR: "~/pi-host" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).processed, 1);
+  assert.equal(lines(f.observed).length, 1);
 });
