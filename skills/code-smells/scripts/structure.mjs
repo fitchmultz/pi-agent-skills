@@ -166,7 +166,7 @@ async function duplicateEvidence(files, output, modules, overrides) {
   }
   const entries = [...groups.entries()];
   const groupResults = new Array(entries.length);
-  const concurrency = Math.max(1, Math.min(6, os.availableParallelism(), entries.length));
+  const concurrency = Math.max(1, Math.min(os.availableParallelism(), entries.length));
   let cursor = 0;
   await Promise.all(Array.from({ length: concurrency }, async () => {
     while (cursor < entries.length) {
