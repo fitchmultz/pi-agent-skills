@@ -27,7 +27,7 @@ Versions at the last verification. Treat them as floors too, and resolve the cur
 | `@fitchmultz/pi-subagents` | `0.52.145` on npm and `0.52.146` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-authoring-guide.md#optional-subagents-overseer). |
 | `@fitchmultz/pi-change-working-dir` | `0.6.2` on npm; `0.6.3` on the archived Git repository's `main`. Use the standalone package on official Pi. Fitch Pi's CLI supplies the actively maintained built-in extension. |
 | `oxlint`, `tsrs`, `oxfmt` | `1.98.0`, `7.1.0-rc.5`, `0.83.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
-| TypeScript (`tsc`) | `7.0.2` |
+| TypeScript (`tsc`) | `7.1.2` |
 
 This repository exempts `@earendil-works/*` and `@fitchmultz/*` packages from npm's 2-day release-age policy. The exemption does not extend to their third-party dependencies.
 
