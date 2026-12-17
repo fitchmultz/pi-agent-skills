@@ -34,14 +34,14 @@ Honor requested evidence paths. Otherwise use a unique project-root `.dogfood/` 
 - Use the separately installed `agent_browser` tool for permitted browser actions. Host `toolExposure` may defer `agent_browser`: if `agent_browser` is not active, load it with `tool_search` (and use the schema exposed on the next model request) or call it from `codemode` before reporting it unavailable. Searching does not install a browser extension or grant access; `agent_browser` remains extension-provided on official Pi and forks. If `agent_browser` remains unavailable after checking, report that prerequisite; never shell out to `agent-browser` as a substitute.
 - Use `open` → `snapshot -i` → visible refs or semantic actions → fresh snapshot after navigation, scrolling, or rerender.
 - Use absolute paths at the evidence location selected above.
-- Treat artifact paths as provisional until `details.artifactVerification` confirms them. Prefer exact `details.nextActions` payloads over guessed recovery commands.
+- Check command success and the file at the requested absolute path. For screenshots, compare `screenshotPath` (or `details.screenshotPaths` when available) with the requested path and open the file with `read`.
 - The agent is the visual reviewer. Open generated screenshots, contact sheets, and anomaly frames with `read`; do not ask the user to interpret them.
 - Do not use target source code as evidence for a browser finding.
 - Do not cross irreversible purchase, order, delete, post, or submit boundaries without applicable explicit permission. Honor existing standing authorization and explicit holds; a skill supplies neither new permission nor an exception.
 
 ## Session ownership
 
-Use a fresh managed browser session for a capture run unless the user supplied an authenticated session that must be reused. Only close sessions created by this run. If reusing a caller-owned session, stop the recording and leave the session open.
+Use a fresh managed browser session for a capture run unless the user supplied an authenticated session that must be reused. Pass `sessionMode: "fresh"` on **every** call in a fresh session, including `record stop` and `close`; omitting it routes to the default browser. Only close sessions created by this run. If reusing a caller-owned session, stop the recording and leave the session open.
 
 Every recording start must have one successful recording stop before close. Never call `record start` again while a recording is active, and do not use `record restart` as recovery from a failed stop. A recording dependency warning is a blocker, not informational output.
 
@@ -80,7 +80,7 @@ Every recording start must have one successful recording stop before close. Neve
 
 Use VFR when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
 
-Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, verify `record stop` artifact metadata, close any run-owned browser immediately, generate contact sheets, and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
+Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, verify the stopped video on disk, close any run-owned browser immediately, generate contact sheets, and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
 
 Read `references/vfr/terminal-tui.md` before terminal/TUI capture. The same verification and self-inspection contract applies.
 

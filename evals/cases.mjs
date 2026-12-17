@@ -42,7 +42,7 @@ function browserTool({ sdk, cwd, state, put }) {
         assert(value?.endsWith('.png'), 'Use a PNG screenshot path');
         await put(value, state.clicked ? state.image : state.beforeImage);
         state.captures ??= []; state.captures.push({ path: value, afterClick: !!state.clicked });
-        return { ...text({ path: value, saved: true }), details: { artifactVerification: { verified: true, missingCount: 0, pendingCount: 0, unverifiedCount: 0, artifacts: [{ path: value, exists: true }] } } };
+        return { ...text({ path: value, saved: true }), structuredContent: { ok: true, command, exitCode: 0, screenshotPath: value }, details: { screenshotPaths: [value] } };
       }
       if (['errors', 'console', 'close', 'wait', 'get'].includes(command)) return text(command === 'get' ? state.url ?? cwd : []);
       throw new Error(`Unsupported fixture browser action: ${command}`);
