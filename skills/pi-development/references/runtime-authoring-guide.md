@@ -189,6 +189,8 @@ Official Pi strips a leading `@` and normalizes Unicode spaces before lookup or 
 
 ### File operations and deferred discovery
 
+For `LsOperations.readdir`, return `string[]` or `Promise<string[]>` on both hosts; only the fork also accepts Node Dirent-like entries to skip per-entry `stat` calls for non-symlinks.
+
 `ReadOperations.createReadStream` is optional and streams a file in chunks. Grep always runs local ripgrep and takes context lines from it; it never calls `GrepOperations.readFile`, which remains only as an optional, deprecated field. Override `execute()` for remote search. Grep globs are relative to the supplied search path.
 
 On both hosts, `find` path patterns are relative to its search directory: `src/*.ts` matches `src/a.ts`, not `pkg/src/a.ts`; use `**/src/*.ts` for any depth. Basename patterns such as `*.ts` match at any depth, and leading `./` is accepted. On the fork, `grep` and `find` also exclude `.git` directories and git worktree/submodule `.git` pointer files by default under `--hidden` (`rg --glob '!.git'` appended after caller globs, `fd --exclude .git`, and `**/.git`/`**/.git/**` in custom `FindOperations.glob` ignores), unless `path` explicitly targets `.git` or `glob`/`pattern` contains a literal `.git` segment; `.github`, `.gitignore`, `.gitconfig`, `.gitkeep`, and `foo.git` remain searchable. Official Pi does not add that automatic `.git` exclusion under `--hidden`, so pass an explicit exclusion glob or ignore rule when matching fork behavior matters. Sources: `src/core/tools/{find,grep,path-utils}.ts`.
