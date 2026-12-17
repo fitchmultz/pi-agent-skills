@@ -9,7 +9,8 @@ const GLOB_META = /[*?+[\]!{}\\]/;
 
 /**
  * Evaluates only path patterns whose GitHub Actions semantics are unambiguous:
- * exact paths (`flake.nix`), directory prefixes (`nix/**`) and extensions (`**.md`).
+ * exact paths (`flake.nix`), directory prefixes (`nix/**`), extensions (`**.md`)
+ * and one wildcard within a path component (`test/env-*`).
  * Returns `null` for any other pattern so callers leave the workflow undetermined.
  */
 function matchSafePathPattern(file, pattern) {
@@ -19,6 +20,15 @@ function matchSafePathPattern(file, pattern) {
   if (pattern.endsWith("/**")) {
     const prefix = pattern.slice(0, -3);
     if (prefix && !GLOB_META.test(prefix)) return file.startsWith(`${prefix}/`);
+  }
+  // A single * matches zero or more characters but never a slash.
+  // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#filter-pattern-cheat-sheet
+  const parts = pattern.split("*");
+  if (parts.length === 2 && !parts.some((part) => GLOB_META.test(part))) {
+    const [before, after] = parts;
+    const end = file.length - after.length;
+    return file.startsWith(before) && file.endsWith(after) && before.length <= end &&
+      !file.slice(before.length, end).includes("/");
   }
   return null;
 }
