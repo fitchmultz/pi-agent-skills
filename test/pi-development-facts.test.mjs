@@ -145,12 +145,17 @@ function readHost({ packageDir }) {
     name: `a name: as an identifier in ${declarationFiles} declaration files, or as a whole quoted string or an upper-case identifier in ${codeFiles} JavaScript files, of ${[...packages.keys()].join(", ")} (resolved from ${packageDir}); or as a property name in ${path.join(schemaDir, "*.schema.json")}`,
     doc: `a documentation file or heading: in ${docsDir} (${docs.size} files)`,
     schema: `a schema file: in ${schemaDir} (${schemaFiles.length} files)`,
+    subpath: "a public subpath: in the selected package's package.json exports",
   };
   return { packages, declared, quoted, constants, settings, configuration, docs, schemaFiles: new Set(schemaFiles), searched };
 }
 
 /** The kind of fact that the host holds `fact` as; undefined when the host does not have it. */
-function heldAs(host, { kind, key }) {
+function heldAs(host, { kind, key, packageName, subpath }) {
+  if (kind === "subpath") {
+    const target = host.packages.get(packageName)?.manifest.exports?.[subpath];
+    return target != null ? "package subpath" : undefined;
+  }
   if (kind === "schema") return host.schemaFiles.has(key.slice("schemas/".length)) ? "schema file" : undefined;
   if (kind === "doc") {
     const [file, anchor] = key.split("#");
@@ -188,6 +193,11 @@ const distinctive = name => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) |
  * covers: the heading of a documentation link, else the one file, else the last name of a path.
  */
 function citedFacts(span) {
+  const entry = /^(@earendil-works\/pi-(?:coding-agent|tui))(\/[\w./-]+)$/.exec(span);
+  if (entry) {
+    const fact = { kind: "subpath", key: span, packageName: entry[1], subpath: `.${entry[2]}`, text: `the public export ${span}` };
+    return { facts: [fact], markable: fact };
+  }
   const doc = /^(docs\/[\w.-]+\.md)(#[\w-]+)?$/.exec(span);
   if (doc) {
     const facts = [{ kind: "doc", key: doc[1], text: `the file ${doc[1]}` }];

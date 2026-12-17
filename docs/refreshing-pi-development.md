@@ -59,6 +59,7 @@ The refreshed text keeps two rules from the owner:
 
 | Fact in a code span | Examples | The host has the fact when |
 | --- | --- | --- |
+| A fully qualified coding-agent or TUI subpath | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-tui/primitives` | The selected package's `package.json` lists that exact subpath in `exports` with a non-null target. |
 | A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1` | A declaration file (`*.d.ts`) contains the name as an identifier, or a JavaScript file contains it as a whole quoted string or as an upper-case identifier, or a file in `schemas/` has it as a property name. The files are those of the coding agent and of the `@earendil-works` packages that it depends on. The TypeBox that Pi bundles adds its declaration files. |
 | A documentation file, with or without a heading | `docs/extensions.md`, `docs/extensions.md#background-tool-runs` | `docs/` in the coding-agent package has the file, and the file has the heading. |
 | A schema file | `schemas/settings.schema.json` | `schemas/` in the coding-agent package has the file. |
