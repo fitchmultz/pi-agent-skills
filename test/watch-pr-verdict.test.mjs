@@ -1372,6 +1372,23 @@ test("an advancing base preserves path skips only across an unchanged workflow h
     assert.equal(matching.code, 9, matching.out);
     assert.match(matching.lines[0], /workflow run lacks PR association/);
   }
+  const next = {
+    ...state, pullRequest: open({
+      baseRefOid: OLD, baseRef: ref("next"), potentialMergeCommit: merge("next-merge", "next"), changedFiles: 1,
+    }),
+    comparison: { ...comparison(2, "next"), merge_base_commit: { sha: OLD } },
+    workflowHistory: { ...state.workflowHistory, next: [commit("next", BASE, "workflows")] },
+  };
+  const pending = { ...state, checkRuns: [...reviewersPassed(), check("build", null)] };
+  const advanced = await watch([pending, next], { args: ["--timeout", "120"] });
+  assert.equal(advanced.code, 0, advanced.out);
+  const history = advanced.calls.filter(({ argv }) => argv.some((arg) => arg.startsWith("tip=")));
+  assert.deepEqual(history.map(({ argv }) => argv.find((arg) => arg.startsWith("tip="))), [`tip=${BASE}`, `tip=${OLD}`, "tip=next"]);
+  assert.ok(history.at(-1).argv.includes("count=1"));
+  const edited = await watch([pending, {
+    ...next, workflowHistory: { ...next.workflowHistory, next: [commit("next", BASE, "edited")] },
+  }], { args: ["--timeout", "120"] });
+  assert.equal(edited.code, 9, edited.out);
   for (const change of [
     { comparison: { ...comparison(1), merge_base_commit: { sha: "different" } } },
     { workflowHistory: { [BASE]: [commit(BASE, OLD, "changed"), initial] } },

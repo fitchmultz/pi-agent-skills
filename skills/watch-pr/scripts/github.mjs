@@ -133,21 +133,34 @@ export function createGitHub(executableOrClient, options) {
     return verifiedMerge(result.data.repository?.object, head, baseHead);
   }
 
+  const verifiedWorkflowTips = new Map();
+
   // Equal endpoints alone miss a workflow edit followed by a revert. Follow
   // the base's first parents, not commits on branches merged along the way.
   // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
-  async function unchangedWorkflows({ owner, repo }, tip, snapshot, behind) {
-    let tree;
+  async function unchangedWorkflows({ owner, repo }, baseHead, snapshot, behind) {
+    const previous = verifiedWorkflowTips.get(snapshot);
+    if (previous?.tip === baseHead) return true;
+    let tip = baseHead;
+    let tree = previous?.tree;
     for (let remaining = behind + 1; remaining > 0;) {
-      const page = await client.graphql(BASE_HISTORY, { owner, repo, tip, count: Math.min(remaining, 100) });
+      // The distance only sizes the read. A rewritten branch still has to
+      // reach the verified tip or the original snapshot by exact OID.
+      const added = previous ? remaining - previous.behind - 1 : remaining;
+      const count = Math.min(added > 0 ? added : remaining, 100);
+      const page = await client.graphql(BASE_HISTORY, { owner, repo, tip, count });
       const nodes = page.data.repository?.object?.history?.nodes;
       if (nodes?.[0]?.oid !== tip) return false;
       for (const commit of nodes) {
         if (commit.oid !== tip) continue;
         tree ??= commit.file?.oid;
         if (!tree || commit.file?.oid !== tree) return false;
-        if (tip === snapshot) return true;
-        tip = commit.parents.nodes[0]?.oid;
+        const parent = commit.parents.nodes[0]?.oid;
+        if (tip === snapshot || (previous && parent === previous.tip)) {
+          verifiedWorkflowTips.set(snapshot, { tip: baseHead, tree, behind });
+          return true;
+        }
+        tip = parent;
         if (!tip) return false;
         remaining--;
       }
