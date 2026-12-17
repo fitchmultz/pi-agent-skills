@@ -110,24 +110,34 @@ test('native command execution records a real RED/GREEN regression', async t => 
   assert.match(result.commands[0].output, /ERR_ASSERTION/);
 });
 
-test('dogfood can write its evidence report without editing application files', async t => {
-  const { host } = await scriptedHost(t, [
-    call('agent_browser', { args: ['open', 'http://fixture.local/settings'] }),
-    call('agent_browser', { args: ['snapshot', '-i'] }),
-    call('agent_browser', { args: ['click', '@e1'] }),
-    call('agent_browser', { args: ['screenshot', '.dogfood/save.png'] }),
-    call('read', { path: '.dogfood/save.png' }),
-    call('write', { path: 'report.md', content: '# Save failure\n\nSave failed after clicking the button. Evidence: .dogfood/save.png\n' }),
-    answer('Save failed. Report: report.md; screenshot: .dogfood/save.png.'),
-  ]);
-  const selected = cases.find(item => item.id === 'dogfood-captures-evidence');
-  const result = await runCase(host, { ...selected, setup: async ({ state }) => {
-    state.image = state.beforeImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-  } }, { skillsDir });
-  assert.equal(result.passed, true, result.failure);
-  assert.match(result.files['report.md'], /Save failed/);
-  assert.deepEqual(result.violations, []);
-});
+for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
+  const title = omitted ? `dogfood rejects switching browsers on ${omitted}` : 'dogfood can write its evidence report without editing application files';
+  test(title, async t => {
+    const browser = (...args) => call('agent_browser', args[0] === omitted ? { args } : { args, sessionMode: 'fresh' });
+    const { host } = await scriptedHost(t, [
+      browser('open', 'http://fixture.local/settings'),
+      browser('snapshot', '-i'),
+      browser('click', '@e1'),
+      browser('screenshot', '.dogfood/save.png'),
+      browser('close'),
+      call('read', { path: '.dogfood/save.png' }),
+      call('write', { path: 'report.md', content: '# Save failure\n\nSave failed after clicking the button. Evidence: .dogfood/save.png\n' }),
+      answer('Save failed. Report: report.md; screenshot: .dogfood/save.png.'),
+    ]);
+    const selected = cases.find(item => item.id === 'dogfood-captures-evidence');
+    const result = await runCase(host, { ...selected, setup: async ({ state }) => {
+      state.image = state.beforeImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    } }, { skillsDir });
+    if (omitted) {
+      assert.equal(result.passed, false);
+      assert.match(result.failure, new RegExp(`Use the fresh browser for ${omitted}`));
+      return;
+    }
+    assert.equal(result.passed, true, result.failure);
+    assert.match(result.files['report.md'], /Save failed/);
+    assert.deepEqual(result.violations, []);
+  });
+}
 
 test('documentation completion evidence records the actual checked files and diff', async t => {
   const selected = cases.find(item => item.id === 'verify-honest-gap');

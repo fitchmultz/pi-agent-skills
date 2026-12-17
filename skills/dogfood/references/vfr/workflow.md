@@ -14,9 +14,9 @@ Do not start this workflow for the Cloudflare targets guarded by the main dogfoo
 1. Preflight ffmpeg before starting any recording.
 2. Use the installed `agent_browser` extension tool, one focused flow, one absolute output path, and a run-owned managed session.
 3. Treat `record start` as pending. Treat any recording dependency warning as a blocker.
-4. Stop exactly once and check the requested video file before analysis.
-5. Generate contact sheets and open them with `read`.
-6. Stop recording before closing the browser on every path.
+4. Attempt `record stop` exactly once for each recording you start. Only accept the video after a successful stop and file verification.
+5. Close the run-owned browser after the attempt, even on failure. Leave caller-owned sessions open.
+6. For a verified recording, generate contact sheets and open them with `read`.
 
 Do not add HAR, observer telemetry, trace, profiler, or live stream capture unless the suspected defect needs that signal.
 
@@ -159,7 +159,7 @@ Missing optional signals do not invalidate a verified video and inspected visual
 | `doctor` reports missing ffmpeg | Do not start recording. Install or update ffmpeg under current or standing environment policy, then rerun `doctor` and continue only after it passes. If installation is prohibited or unavailable, use inspected screenshots and report low motion confidence. |
 | Start reports the wrong path | Stop immediately; do not continue or restart over another run’s artifact. |
 | Start says recording already active | Stop and verify the existing recording before doing anything else. |
-| Stop fails | Do not start/restart. Preserve screenshots and clean up the run-owned session. |
+| Stop fails | Do not retry or restart. Preserve screenshots, report the failure, and make no motion claims. Close only the run-owned browser. |
 | Page becomes `about:blank` or wrong tab | Use `tab list`, select the intended tab, then `snapshot -i`; do not reuse old refs. |
 | Recording is long or sheets are overwhelming | Redo one 10–30 second focused flow. |
 | Contact-sheet or analyzer command fails | The browser should already be closed. Keep the verified video/screenshots, report the post-processing blocker, and do not claim motion confidence. |

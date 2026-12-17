@@ -93,13 +93,13 @@ Capture the final state while still visible, then stop recording before stopping
 { "sessionMode": "fresh", "args": ["record", "stop"] }
 ```
 
-Check stop success and the video file as in `workflow.md`. Close the run-owned browser now, before post-processing; leave a caller-owned authenticated session open:
+Attempt stop once and check the video file only on success, as in `workflow.md`. Even on failure, close the run-owned browser and stop ttyd; leave a caller-owned authenticated session open:
 
 ```json
 { "sessionMode": "fresh", "args": ["close"] }
 ```
 
-Then:
+Always stop ttyd. Only run the contact-sheet and validation commands if recording succeeded:
 
 ```bash
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-stop <absolute-run>

@@ -43,7 +43,7 @@ Honor requested evidence paths. Otherwise use a unique project-root `.dogfood/` 
 
 Use a fresh managed browser session for a capture run unless the user supplied an authenticated session that must be reused. Pass `sessionMode: "fresh"` on **every** call in a fresh session, including `record stop` and `close`; omitting it routes to the default browser. Only close sessions created by this run. If reusing a caller-owned session, stop the recording and leave the session open.
 
-Every recording start must have one successful recording stop before close. Never call `record start` again while a recording is active, and do not use `record restart` as recovery from a failed stop. A recording dependency warning is a blocker, not informational output.
+For each recording you start, attempt `record stop` exactly once before cleanup. Even if stop fails, close the run-owned browser and leave caller-owned sessions open. A failed stop rules out using the video as evidence; preserve screenshots and report the failure. Never start again while recording or use `record restart` as recovery. A recording dependency warning blocks capture.
 
 ## Workflow
 
@@ -74,13 +74,13 @@ Every recording start must have one successful recording stop before close. Neve
    - If writing a report file, use the user's requested path without relocating it under the screenshot/video run directory.
    - Reconcile finding counts, coverage, blockers, and untested areas.
    - Name the exact visual artifacts the agent opened.
-   - Stop recording before closing a run-owned session. Stop app and terminal processes started by the run.
+   - Close the run-owned session after the stop attempt. Stop app and terminal processes started by the run.
 
 ## Visual Flight Recorder mode
 
 Use VFR when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
 
-Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, verify the stopped video on disk, close any run-owned browser immediately, generate contact sheets, and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
+Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
 
 Read `references/vfr/terminal-tui.md` before terminal/TUI capture. The same verification and self-inspection contract applies.
 
