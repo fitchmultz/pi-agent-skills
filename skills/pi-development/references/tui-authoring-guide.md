@@ -130,9 +130,9 @@ Behavior:
 
 ## Editor, shortcuts, autocomplete, and raw input
 
-On the fork, select fullscreen transcript text and click **Reply** or press Alt+R (`app.message.reply`). Each invocation adds the selected source to the draft’s opening quote without sending. Steering and follow-up previews show the response first, then the quote. See `docs/terminal-setup.md#reply-to-selected-text`<!-- fork-only --> and [quoted replies](current-version-hazards.md#fork-only-capabilities) for SDK parsing.
+On the fork, select fullscreen transcript text and click **Reply** or press Alt+R (`app.message.reply`) to quote it above the current answer without sending. Repeat to answer passages together. For a separate answer, start a new line (Shift+Enter or Ctrl+J) before the next Reply. The cursor lands below the new quote. Steering and follow-up previews show responses first. See `docs/terminal-setup.md#reply-to-selected-text`<!-- fork-only --> and [quoted replies](current-version-hazards.md#fork-only-capabilities) for SDK parsing.
 
-Custom editors can implement the fork’s optional `insertTextAt(offset, text)`<!-- fork-only -->. Use a UTF-16 offset in `getText()`, preserve existing pastes, keep marker-like quoted text literal, and leave the cursor at the draft’s end. The native editor undoes one addition at a time. Without this method, the fork uses `setText()` on the expanded draft when available.
+Custom editors can implement the fork’s optional `insertTextAt(offset, text, cursor?)`<!-- fork-only -->. Use a UTF-16 offset in `getText()`, preserve existing pastes, and keep marker-like quoted text literal. The optional `{ line, col }` places the cursor in the resulting draft; it defaults to the end. The native editor undoes one addition at a time. Without this method, the fork uses `setText()` on the expanded draft when available.
 
 Use `Input` for a standard text field. For custom text input, handle keybindings first. Then use `decodePrintableKey(data)` from `@earendil-works/pi-tui` to decode Kitty CSI-u and xterm modifyOtherKeys sequences. The decoder returns `undefined` for ordinary text. When it returns `undefined`, accept the raw input only if it is printable text. `Input.setValue()` puts the cursor at the end and records an undo step.
 
