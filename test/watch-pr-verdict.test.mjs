@@ -1364,9 +1364,14 @@ test("an advancing base preserves path skips only across an unchanged workflow h
     prFiles: [{ filename: "packages/coding-agent/nested/package.json" }],
     runs: [ciRun("pull_request", "success", [])], checkRuns: reviewersPassed(),
   };
-  const ready = await watch([state]);
-  assert.equal(ready.code, 0, ready.out);
-  assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  // The branch can advance before the PR opens (recorded base = tip)
+  // or after it opens (recorded base = merge base).
+  const openedBehind = { ...state, pullRequest: { ...state.pullRequest, baseRefOid: BASE } };
+  for (const pr of [state, openedBehind]) {
+    const ready = await watch([pr]);
+    assert.equal(ready.code, 0, ready.out);
+    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  }
   for (const filename of ["packages/coding-agent/package.json", "packages/durable/test/env-linux.ts"]) {
     const matching = await watch([{ ...state, prFiles: [{ filename }] }]);
     assert.equal(matching.code, 9, matching.out);
@@ -1390,15 +1395,18 @@ test("an advancing base preserves path skips only across an unchanged workflow h
   }], { args: ["--timeout", "120"] });
   assert.equal(edited.code, 9, edited.out);
   for (const change of [
+    { comparison: comparison(1) },
     { comparison: { ...comparison(1), merge_base_commit: { sha: "different" } } },
     { workflowHistory: { [BASE]: [commit(BASE, OLD, "changed"), initial] } },
     { comparison: { ...comparison(2), merge_base_commit: { sha: OLD } },
       workflowHistory: { [BASE]: [commit(BASE, "mid", "workflows"), commit("mid", OLD, "changed"), initial] } },
     { workflowHistory: { [BASE]: [commit(BASE, "missing", "workflows"), initial] } },
   ]) {
-    const result = await watch([{ ...state, ...change }]);
-    assert.equal(result.code, 9, result.out);
-    assert.match(result.lines[0], /cannot verify the workflow triggers at dispatch/);
+    for (const pr of [state, openedBehind]) {
+      const result = await watch([{ ...pr, ...change }]);
+      assert.equal(result.code, 9, result.out);
+      assert.match(result.lines[0], /cannot verify the workflow triggers at dispatch/);
+    }
   }
 });
 
