@@ -22,6 +22,8 @@ Pick the smallest good UI surface:
 
 ## TUI component rules
 
+Standalone hosts that only need tool output components such as `Box`, `Spacer`, and `Text` can probe for the fork's `@earendil-works/pi-tui/primitives`<!-- fork-only --> to skip the editor, screens, and Markdown parser. On official Pi and in portable extensions, import from `@earendil-works/pi-tui`.
+
 Pi defaults to fullscreen. Use the supplied host TUI, not a second terminal or private render loop. Test default fullscreen and regular mode, narrow/wide/CJK, resize, focus, keyboard/mouse, cancellation and disposal. Use `tui.queryTerminalColors()` (`TerminalColors`, `TerminalColorScheme`, `parseTerminalColorSchemeReport`) for palette queries; the old standalone color-scheme/background helpers are removed.
 
 - `ctx.ui.custom()` takes a factory and returns a `Promise<T>`. Close by calling `done(value)`.
