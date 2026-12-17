@@ -21,6 +21,7 @@ const fixture = readFileSync(new URL("./fixtures/watch-pr-verdict-gh.mjs.tmpl", 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
 const BASE = "000000000000000000000000000000000000base";
+const ref = (oid) => ({ target: { oid } });
 const merge = (oid, base = BASE, head = HEAD) => ({ oid, parents: { nodes: [{ oid: base }, { oid: head }] } });
 const comparison = (behind_by, sha = BASE) => ({ base_commit: { sha }, behind_by });
 const DURABLE = "Pi Durable Review";
@@ -55,7 +56,7 @@ const check = (name, conclusion, suite = nextId, status) => ({
 const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418", state: "OPEN", isDraft: false, mergedAt: null,
   mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, headRefOid: HEAD,
-  baseRefName: "main", baseRefOid: BASE,
+  baseRefName: "main", baseRefOid: BASE, baseRef: ref(overrides.baseRefOid ?? BASE),
   potentialMergeCommit: merge("merge", overrides.baseRefOid, overrides.headRefOid),
   mergeCommit: null, ...overrides,
 });
@@ -153,7 +154,8 @@ function createVerdictCliHandler(polls = [], fail) {
           if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
           return failure(state.fail);
         }
-        const pullRequest = (node, defaultHead = state.defaultHead ?? state.pullRequest.baseRefOid) => ({
+        const base = state.pullRequest?.baseRef?.target?.oid;
+        const pullRequest = (node, defaultHead = state.defaultHead ?? base) => ({
           data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
         });
         if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
@@ -180,6 +182,9 @@ function createVerdictCliHandler(polls = [], fail) {
                 nodes: state.allIssueComments ?? state.issueComments ?? [],
               },
             }));
+          } else if (query.includes("history(first:")) {
+            const nodes = state.workflowHistory?.[field("tip")]?.slice(0, Number(field("count")));
+            print({ data: { repository: { object: { history: { nodes } } } } });
           } else if (query.includes("pull_request:object(expression")) {
             const tree = (key) => {
               const sha = field(key).split(":")[0];
@@ -187,7 +192,7 @@ function createVerdictCliHandler(polls = [], fail) {
               return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
             };
             print({ data: { repository: {
-              ...(field("headIncludesBase") === "false" ? { head: tree("head") } : {}),
+              ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
               pull_request: tree("merge"), pull_request_target: tree("target"),
               ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
             } } });
@@ -200,7 +205,8 @@ function createVerdictCliHandler(polls = [], fail) {
               potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
               headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
               baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
-              baseRefOid: state.confirmBaseHead ?? state.pullRequest.baseRefOid,
+              baseRefOid: state.pullRequest.baseRefOid,
+              baseRef: state.confirmBaseHead ? ref(state.confirmBaseHead) : state.pullRequest.baseRef,
             }, state.confirmDefaultHead));
           } else if (query.includes("node(id:$id)")) {
             const id = field("id");
@@ -253,7 +259,6 @@ function createVerdictCliHandler(polls = [], fail) {
           const path = argv[1];
           const sha = state.pullRequest.headRefOid;
           const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
-          const base = state.pullRequest.baseRefOid;
           if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
             if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
             print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
@@ -1200,7 +1205,10 @@ test("the verdict block fits a background_command completion notice", async () =
 test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", async () => {
   const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
   const state = {
-    pullRequest: open({ changedFiles: 1, baseRefName: "release" }), comparison: comparison(1),
+    pullRequest: open({
+      changedFiles: 1, baseRefName: "release", baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("merge"),
+    }),
+    comparison: comparison(1),
     defaultHead: "default",
     checkRuns: reviewersPassed(),
     prFiles: [{ filename: "docs/readme.md" }],
@@ -1223,6 +1231,9 @@ test("PR workflows use the verified merge tree, target workflows use the default
   const ready = await watch([green]);
   assert.equal(ready.code, 0, ready.out);
   assert.equal(ready.calls.some(({ argv }) => argv.includes("expression=refs/pull/418/merge")), false);
+  const movedBase = await watch([{ ...green, confirmBaseHead: "new-release" }]);
+  assert.equal(movedBase.code, 5, movedBase.out);
+  assert.match(movedBase.lines[0], /PR base changed during the read/);
   for (const moved of [{ confirmMerge: merge("new-merge") }, { confirmDefaultHead: "new-default" }]) {
     const changed = await watch([{ ...green, ...moved }]);
     assert.equal(changed.code, 5, changed.out);
@@ -1318,6 +1329,60 @@ test("an Enterprise target workflow can come from the PR base instead of the def
   const target = ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]);
   const ready = await watch([{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }], options);
   assert.equal(ready.code, 0, ready.out);
+});
+
+test("merge verification follows the PR base branch when baseRefOid lags behind", async () => {
+  const state = {
+    pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("current") }),
+    checkRuns: reviewersPassed(),
+  };
+  const ready = await watch([state]);
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.calls.some(({ argv }) => argv[1].endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
+  const stale = merge("stale", OLD);
+  for (const baseRef of [ref(BASE), null]) {
+    const rejected = await watch([{
+      ...state, pullRequest: { ...state.pullRequest, baseRef, potentialMergeCommit: stale }, mergeRef: stale,
+    }]);
+    assert.equal(rejected.code, 9, rejected.out);
+    assert.match(rejected.lines[0], /cannot verify the merge/);
+  }
+});
+
+test("an advancing base preserves path skips only across an unchanged workflow history and diff", async () => {
+  const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
+  const initial = commit(OLD, "earlier", "workflows");
+  const state = {
+    pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("current"), changedFiles: 1 }),
+    comparison: { ...comparison(1), merge_base_commit: { sha: OLD } },
+    workflowHistory: { [BASE]: [commit(BASE, OLD, "workflows")], [OLD]: [initial] },
+    workflows: {
+      "ci.yml": PI_WORKFLOWS["ci.yml"],
+      "env.yml": "on:\n  pull_request:\n    paths: ['packages/durable/test/env-*']\n",
+      "nix.yml": "on:\n  pull_request:\n    paths: ['packages/*/package.json']\n",
+    },
+    prFiles: [{ filename: "packages/coding-agent/nested/package.json" }],
+    runs: [ciRun("pull_request", "success", [])], checkRuns: reviewersPassed(),
+  };
+  const ready = await watch([state]);
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  for (const filename of ["packages/coding-agent/package.json", "packages/durable/test/env-linux.ts"]) {
+    const matching = await watch([{ ...state, prFiles: [{ filename }] }]);
+    assert.equal(matching.code, 9, matching.out);
+    assert.match(matching.lines[0], /workflow run lacks PR association/);
+  }
+  for (const change of [
+    { comparison: { ...comparison(1), merge_base_commit: { sha: "different" } } },
+    { workflowHistory: { [BASE]: [commit(BASE, OLD, "changed"), initial] } },
+    { comparison: { ...comparison(2), merge_base_commit: { sha: OLD } },
+      workflowHistory: { [BASE]: [commit(BASE, "mid", "workflows"), commit("mid", OLD, "changed"), initial] } },
+    { workflowHistory: { [BASE]: [commit(BASE, "missing", "workflows"), initial] } },
+  ]) {
+    const result = await watch([{ ...state, ...change }]);
+    assert.equal(result.code, 9, result.out);
+    assert.match(result.lines[0], /cannot verify the workflow triggers at dispatch/);
+  }
 });
 
 test("a stale potential merge falls back only to a merge ref with the current parents", async () => {

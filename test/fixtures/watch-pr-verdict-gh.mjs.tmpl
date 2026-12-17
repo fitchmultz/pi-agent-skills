@@ -49,7 +49,8 @@ if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint)
   if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
   failure(state.fail);
 }
-const pullRequest = (node, defaultHead = state.defaultHead ?? state.pullRequest.baseRefOid) => ({
+const base = state.pullRequest?.baseRef?.target?.oid;
+const pullRequest = (node, defaultHead = state.defaultHead ?? base) => ({
   data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
 });
 
@@ -78,6 +79,9 @@ if (argv[1] === "graphql") {
         nodes: state.allIssueComments ?? state.issueComments ?? [],
       },
     }));
+  } else if (query.includes("history(first:")) {
+    const nodes = state.workflowHistory?.[field("tip")]?.slice(0, Number(field("count")));
+    print({ data: { repository: { object: { history: { nodes } } } } });
   } else if (query.includes("pull_request:object(expression")) {
     // GitHub lists tree entries in name order.
     const tree = (key) => {
@@ -86,7 +90,7 @@ if (argv[1] === "graphql") {
       return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
     };
     print({ data: { repository: {
-      ...(field("headIncludesBase") === "false" ? { head: tree("head") } : {}),
+      ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
       pull_request: tree("merge"), pull_request_target: tree("target"),
       ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
     } } });
@@ -99,7 +103,8 @@ if (argv[1] === "graphql") {
       potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
       headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
       baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
-      baseRefOid: state.confirmBaseHead ?? state.pullRequest.baseRefOid,
+      baseRefOid: state.pullRequest.baseRefOid,
+      baseRef: state.confirmBaseHead ? { target: { oid: state.confirmBaseHead } } : state.pullRequest.baseRef,
     }, state.confirmDefaultHead));
   } else if (query.includes("node(id:$id)")) {
     const id = field("id");
@@ -152,7 +157,6 @@ if (argv[1] === "graphql") {
   const path = argv[1];
   const sha = state.pullRequest.headRefOid;
   const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
-  const base = state.pullRequest.baseRefOid;
   if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
     if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
     print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });

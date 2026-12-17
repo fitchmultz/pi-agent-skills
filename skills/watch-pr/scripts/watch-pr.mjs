@@ -256,15 +256,15 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     const { facts, checks, runs } = view;
     facts.mergeHead = await github.workflowMerge(pr, facts);
     if (!facts.mergeHead || !facts.defaultHead) return;
-    const headIncludesBase = facts.mergeState !== "BEHIND" && await cached(
-      comparisons, `${facts.baseHead}...${facts.head}`, () => github.headIncludesBase(pr, facts),
+    const canInferPr = facts.mergeState !== "BEHIND" && await cached(
+      comparisons, `${facts.baseHead}...${facts.head}:${facts.baseSnapshot}`, () => github.canInferPrWorkflows(pr, facts),
     );
-    const files = await cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${headIncludesBase}`,
-      () => github.workflowFiles(pr, { ...facts, headIncludesBase }));
+    const files = await cached(workflowFiles, `${facts.mergeHead}:${facts.defaultHead}:${canInferPr}`,
+      () => github.workflowFiles(pr, { ...facts, canInferPr }));
     const inputs = { files, baseRef: facts.baseRef, prNumber: pr.number, runs, required: view.expected.required, checks };
     view.expected = expectedChecks(inputs);
     if (view.expected.needsPathProof || view.expected.unassociatedUndetermined) {
-      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.head}\0${facts.changedFilesCount}`;
+      const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.baseSnapshot}\0${facts.head}\0${facts.changedFilesCount}`;
       const diff = await cached(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts)).catch(() => null);
       if (diff) view.expected = expectedChecks(inputs, diff);
     }
@@ -331,7 +331,8 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             } else {
               continue;
             }
-          } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead) {
+          } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead ||
+            current.baseSnapshot !== view.facts.baseSnapshot) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
           } else if (workflowRefs && (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead)) {
             outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };

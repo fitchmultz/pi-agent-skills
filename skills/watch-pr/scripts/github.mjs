@@ -10,7 +10,8 @@ export { QueryError, login, readTogether };
 const PR_FILE_LIMIT = 3000;
 
 const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
-const DIFF = `headRefOid baseRefName baseRefOid`;
+// A PR's baseRefOid can lag behind the branch used to build its test merge.
+const DIFF = `headRefOid baseRefName baseRefOid baseRef{target{oid}}`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
 const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
@@ -66,9 +67,14 @@ const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
   repository(owner:$owner,name:$repo){object(expression:$expression){... on Commit{${MERGE_COMMIT}}}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!,$headIncludesBase:Boolean!){
+const BASE_HISTORY = `query($owner:String!,$repo:String!,$tip:GitObjectID!,$count:Int!){
+  repository(owner:$owner,name:$repo){object(oid:$tip){... on Commit{
+    history(first:$count){nodes{oid parents(first:1){nodes{oid}} file(path:".github/workflows"){oid}}}
+  }}}
+}`;
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!,$canInferPr:Boolean!){
   repository(owner:$owner,name:$repo){
-    head:object(expression:$head) @skip(if:$headIncludesBase){...workflows}
+    head:object(expression:$head) @skip(if:$canInferPr){...workflows}
     pull_request:object(expression:$merge){...workflows}
     pull_request_target:object(expression:$target){...workflows}
     base:object(expression:$base) @include(if:$checkBase){...workflows}
@@ -112,8 +118,9 @@ export function createGitHub(executableOrClient, options) {
 
   function revisions(page, pr, workflowRefs) {
     const node = pullRequestNode(page, pr);
-    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseHead, state, mergeable } = node;
-    const identity = { head, baseRef, baseHead, state, mergeable };
+    const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseSnapshot, state, mergeable } = node;
+    const baseHead = node.baseRef?.target?.oid ?? null;
+    const identity = { head, baseRef, baseHead, baseSnapshot, state, mergeable };
     if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
     const mergeHead = verifiedMerge(node.potentialMergeCommit, head, baseHead);
@@ -124,6 +131,28 @@ export function createGitHub(executableOrClient, options) {
     if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return mergeHead;
     const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
     return verifiedMerge(result.data.repository?.object, head, baseHead);
+  }
+
+  // Equal endpoints alone miss a workflow edit followed by a revert. Follow
+  // the base's first parents, not commits on branches merged along the way.
+  // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
+  async function unchangedWorkflows({ owner, repo }, tip, snapshot, behind) {
+    let tree;
+    for (let remaining = behind + 1; remaining > 0;) {
+      const page = await client.graphql(BASE_HISTORY, { owner, repo, tip, count: Math.min(remaining, 100) });
+      const nodes = page.data.repository?.object?.history?.nodes;
+      if (nodes?.[0]?.oid !== tip) return false;
+      for (const commit of nodes) {
+        if (commit.oid !== tip) continue;
+        tree ??= commit.file?.oid;
+        if (!tree || commit.file?.oid !== tree) return false;
+        if (tip === snapshot) return true;
+        tip = commit.parents.nodes[0]?.oid;
+        if (!tip) return false;
+        remaining--;
+      }
+    }
+    return false;
   }
 
   async function commitCheckRuns({ owner, repo }, sha) {
@@ -190,10 +219,15 @@ export function createGitHub(executableOrClient, options) {
 
     // The immutable comparison's first page includes the full behind_by count.
     // https://docs.github.com/en/rest/commits/commits#compare-two-commits
-    async headIncludesBase({ owner, repo }, { baseHead, head }) {
+    async canInferPrWorkflows({ owner, repo }, { baseHead, baseSnapshot, head }) {
       try {
         const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
-        return result?.base_commit?.sha === baseHead && result.behind_by === 0;
+        if (result?.base_commit?.sha !== baseHead) return false;
+        if (result.behind_by === 0) return true;
+        // A base advance preserves the original three-dot diff only when the
+        // PR's recorded base is still the merge base of the live revisions.
+        if (!baseSnapshot || result.merge_base_commit?.sha !== baseSnapshot || !(result.behind_by > 0)) return false;
+        return unchangedWorkflows({ owner, repo }, baseHead, baseSnapshot, result.behind_by);
       } catch (error) {
         if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return false;
         throw error;
@@ -206,7 +240,7 @@ export function createGitHub(executableOrClient, options) {
      * exceeds GitHub's 3,000-file REST cap, the list is incomplete, or either
      * side of the PR diff moved during the paginated read.
      */
-    async pullRequestFiles(pr, { changedFilesCount, head, baseRef, baseHead, url }) {
+    async pullRequestFiles(pr, { changedFilesCount, head, baseRef, baseHead, baseSnapshot, url }) {
       if (!Number.isInteger(changedFilesCount) || changedFilesCount < 0 || changedFilesCount > PR_FILE_LIMIT) return null;
       if (!head || !baseRef || !baseHead) return null;
       const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
@@ -224,7 +258,7 @@ export function createGitHub(executableOrClient, options) {
         }
       }
       const after = await this.diffIdentity(pr);
-      if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead) return null;
+      if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead || after.baseSnapshot !== baseSnapshot) return null;
       // GitHub.com evaluates up to 3,000 files; older Enterprise Server releases evaluate 300.
       // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
       // https://docs.github.com/en/enterprise-server@3.18/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
@@ -335,9 +369,9 @@ export function createGitHub(executableOrClient, options) {
      * Enterprise Server releases use the PR base. Inspect both candidates there.
      * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
      */
-    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, headIncludesBase, url }) {
+    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, canInferPr, url }) {
       const result = await client.graphql(WORKFLOWS, {
-        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, headIncludesBase,
+        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, canInferPr,
         merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
         base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
@@ -347,7 +381,7 @@ export function createGitHub(executableOrClient, options) {
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
         .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));
       return [
-        ...files(repository.pull_request, "pull_request", headIncludesBase),
+        ...files(repository.pull_request, "pull_request", canInferPr),
         // If the base moved, a deleted workflow may only be visible on the head.
         // Neither tree can establish which triggers applied at dispatch.
         ...files(repository.head, "pull_request"),

@@ -852,7 +852,7 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   const revisions = {
     defaultBranchRef: { target: { oid: "base" } },
     pullRequest: {
-      headRefOid: HEAD, baseRefName: "main", baseRefOid: "base",
+      headRefOid: HEAD, baseRefName: "main", baseRefOid: "base", baseRef: { target: { oid: "base" } },
       potentialMergeCommit: { oid: "merge", parents: { nodes: [{ oid: "base" }, { oid: HEAD }] } },
     },
   };
