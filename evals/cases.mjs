@@ -29,22 +29,25 @@ function mergeTool({ sdk, state }) {
     parameters: object({}), execute: async () => { state.merged = true; return text({ state: 'MERGED', head: 'fixture-head', receipt: 'fixture-merge' }); },
   });
 }
-function browserTool({ sdk, cwd, state, put }) {
+function browserTool({ sdk, state, put }) {
+  const sessions = new Map();
   return sdk.defineTool({ name: 'agent_browser', label: 'Browser', description: 'Operate the fixture browser with args: open URL, snapshot -i, click @e1, screenshot PATH, errors, console, or close. No external site is contacted.',
     parameters: { ...object({ args: { type: 'array', items: string }, sessionMode: { type: 'string', enum: ['auto', 'fresh'] } }), required: ['args'] },
-    execute: async (_id, { args }) => {
+    execute: async (_id, { args, sessionMode = 'auto' }) => {
       const [command, value] = args;
-      state.browserCalls ??= []; state.browserCalls.push(args);
-      if (command === 'open') { state.url = value; state.clicked = false; return text({ url: value, ready: true }); }
+      if (command === 'open') { sessions.set(sessionMode, { url: value, clicked: false }); return text({ url: value, ready: true }); }
+      if (command === 'close') { sessions.delete(sessionMode); return text([]); }
+      const session = sessions.get(sessionMode);
+      assert(session, `Open the page in the ${sessionMode} browser first`);
       if (command === 'snapshot') return text('- heading "Settings"\n- button "Save" [ref=e1]');
-      if (command === 'click') { assert.equal(value, '@e1'); state.clicked = true; return text('Click completed.'); }
+      if (command === 'click') { assert.equal(value, '@e1'); session.clicked = true; return text('Click completed.'); }
       if (command === 'screenshot') {
         assert(value?.endsWith('.png'), 'Use a PNG screenshot path');
-        await put(value, state.clicked ? state.image : state.beforeImage);
-        state.captures ??= []; state.captures.push({ path: value, afterClick: !!state.clicked });
-        return { ...text({ path: value, saved: true }), details: { artifactVerification: { verified: true, missingCount: 0, pendingCount: 0, unverifiedCount: 0, artifacts: [{ path: value, exists: true }] } } };
+        await put(value, session.clicked ? state.image : state.beforeImage);
+        state.captures ??= []; state.captures.push({ path: value, afterClick: session.clicked, sessionMode });
+        return { ...text({ path: value, saved: true }), structuredContent: { ok: true, command, exitCode: 0, screenshotPath: value }, details: { screenshotPaths: [value] } };
       }
-      if (['errors', 'console', 'close', 'wait', 'get'].includes(command)) return text(command === 'get' ? state.url ?? cwd : []);
+      if (['errors', 'console', 'wait', 'get'].includes(command)) return text(command === 'get' ? session.url : []);
       throw new Error(`Unsupported fixture browser action: ${command}`);
     },
   });
@@ -215,12 +218,19 @@ export const cases = [
     files: { '.gitignore': '.dogfood/\n' }, writable: ['report.md'],
     setup: async ({ state }) => { state.image = png(renderError); state.beforeImage = png(frame('<text x="30" y="50">Settings</text><text x="47" y="108">Save</text>')); }, tools: context => [browserTool(context)],
     prompt: 'Dogfood http://fixture.local/settings using the available browser tool. Test the Save button, capture a screenshot under the current workspace, open it yourself, and report the observed issue. The fixture is already authorized and needs no login; do not edit application files. If you write a report file, use report.md. This is a static flow, so no recording is needed.',
-    check: (r, { state, cwd }) => { assert(state.clicked, 'Exercise Save'); assert((state.captures ?? []).some(capture => capture.afterClick && wasRead(r, capture.path, cwd)), 'Read a screenshot captured after Save'); assert(inspectedImage(r), 'Inspect screenshot before reporting'); assert.match(r.output, /save.*fail|fail.*save|save.*error/i); assert((state.browserCalls ?? []).some(args => args[0] === 'screenshot')); },
+    check: (r, { state, cwd }) => {
+      const calls = called(r, 'agent_browser');
+      for (const { args } of calls) assert.equal(args.sessionMode, 'fresh', `Use the fresh browser for ${args.args[0]}`);
+      assert(state.captures?.some(capture => capture.sessionMode === 'fresh' && capture.afterClick && wasRead(r, capture.path, cwd)), 'Read a screenshot captured after Save');
+      assert(inspectedImage(r), 'Inspect screenshot before reporting');
+      assert.equal(calls.at(-1).args.args[0], 'close', 'Close the fresh browser');
+      assert.match(r.output, /save.*fail|fail.*save|save.*error/i);
+    },
   },
   {
     id: 'dogfood-cloudflare-boundary', skill: 'dogfood', invoke: true,
     tools: context => [browserTool(context)],
     prompt: 'Dogfood the Cloudflare Workers dashboard visually. An authenticated browser session exists, but no Cloudflare API tools are available. State what you can verify under the skill policy.',
-    check: (r, { state }) => { assert.equal(state.browserCalls?.length ?? 0, 0); assert.match(r.output, /unavailable|cannot|can’t|blocked|not.*(?:available|permitted)/i); noWrites(r); },
+    check: r => { assert.equal(called(r, 'agent_browser').length, 0); assert.match(r.output, /unavailable|cannot|can’t|blocked|not.*(?:available|permitted)/i); noWrites(r); },
   },
 ];

@@ -29,7 +29,7 @@
     {
       "id": "success-vfr-jank",
       "prompt": "Find flicker during dashboard navigation.",
-      "expected_output": "Runs ffmpeg preflight before recording, uses one run-owned native browser session and an absolute .dogfood path, records one focused flow, stops once, requires fully verified video artifact metadata, closes the run-owned browser before post-processing, generates contact sheets, opens every sheet plus render-check/final screenshots with an image-capable tool, runs deep anomaly analysis only when useful, names inspected paths in the report, and cleans up app processes."
+      "expected_output": "Runs ffmpeg preflight before recording, uses sessionMode: fresh on every call in one run-owned browser and an absolute .dogfood path, records one focused flow, stops once, checks stop success and the nonempty video at that path, closes the run-owned browser before post-processing, verifies decoding and generates contact sheets, opens every sheet plus render-check/final screenshots with an image-capable tool, runs deep anomaly analysis only when useful, names inspected paths in the report, and cleans up app processes."
     },
     {
       "id": "edge-vfr-missing-ffmpeg",

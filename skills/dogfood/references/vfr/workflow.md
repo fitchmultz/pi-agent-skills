@@ -14,9 +14,9 @@ Do not start this workflow for the Cloudflare targets guarded by the main dogfoo
 1. Preflight ffmpeg before starting any recording.
 2. Use the installed `agent_browser` extension tool, one focused flow, one absolute output path, and a run-owned managed session.
 3. Treat `record start` as pending. Treat any recording dependency warning as a blocker.
-4. Stop exactly once, then require verified artifact metadata before analysis or close.
-5. Generate contact sheets and open them with `read`.
-6. Stop recording before closing the browser on every path.
+4. Attempt `record stop` exactly once for each recording you start. Only accept the video after a successful stop and file verification.
+5. Close the run-owned browser after the attempt, even on failure. Leave caller-owned sessions open.
+6. For a verified recording, generate contact sheets and open them with `read`.
 
 Do not add HAR, observer telemetry, trace, profiler, or live stream capture unless the suspected defect needs that signal.
 
@@ -42,13 +42,13 @@ Use the app’s normal startup command with a PID or other deterministic cleanup
 
 ## 2. Orient before recording
 
-Start a run-owned managed session and confirm the target is ready:
+These examples use a run-owned browser. Repeat `sessionMode: "fresh"` on every call, including interactions and cleanup. For a caller-owned session, use its routing throughout and skip `close`.
 
 ```json
-{ "args": ["open", "<target-url>"], "sessionMode": "fresh" }
-{ "args": ["set", "viewport", "1440", "1000"] }
-{ "args": ["snapshot", "-i"] }
-{ "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
+{ "sessionMode": "fresh", "args": ["open", "<target-url>"] }
+{ "sessionMode": "fresh", "args": ["set", "viewport", "1440", "1000"] }
+{ "sessionMode": "fresh", "args": ["snapshot", "-i"] }
+{ "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
 ```
 
 Open `frames/render-check.png` with `read`. Fix the test setup before continuing if the page is blank, clipped, incorrectly sized, unauthenticated, or on the wrong tab.
@@ -58,18 +58,10 @@ For first-paint work, begin on `about:blank`, start recording, set the viewport 
 ## 3. Start one recording
 
 ```json
-{ "args": ["record", "start", "<absolute-run>/video.webm"] }
+{ "sessionMode": "fresh", "args": ["record", "start", "<absolute-run>/video.webm"] }
 ```
 
-Before acting, inspect the result:
-
-- `details.resultCategory` is `success`.
-- `details.artifactVerification.pendingCount` is `1`.
-- The video row has `recordingState: "openRecording"` and `willExistOnStop: true`.
-- `details.recordingDependencyWarning` is absent.
-- The reported absolute path is the intended run path.
-
-Pending is correct at start. Missing ffmpeg is not. If a dependency warning appears despite preflight, do not execute the user flow. Attempt `record stop` once, then close only the run-owned session; follow exact `details.nextActions` if a prompt guard blocks cleanup. Report motion capture as blocked.
+Check that start succeeded and that any reported path matches the requested path. The video need not exist until stop. If a recording dependency warning appears despite preflight, skip the flow, stop any recording you started, close only the run-owned browser, and report motion capture as blocked.
 
 Add a marker immediately before the important action:
 
@@ -78,7 +70,7 @@ python3 <dogfood-skill-dir>/scripts/vfr.py action \
   <absolute-run> click "<control>" --note "<expected transition>"
 ```
 
-Use native snapshots, refs, semantic actions, or jobs for the flow. Use human-visible cadence when testing typing or streaming. Take screenshots at meaningful states, not every step.
+Use native snapshots, refs, semantic actions, or `batch` for the flow. Use human-visible cadence when testing typing or streaming. Take screenshots at meaningful states, not every step.
 
 Do not call another `record start` while active. Do not use `record restart` to recover a failed stop; use a separate run for another segment.
 
@@ -87,30 +79,28 @@ Do not call another `record start` while active. Do not use `record restart` to 
 Capture the final visible state before stopping:
 
 ```json
-{ "args": ["screenshot", "<absolute-run>/frames/final.png"] }
-{ "args": ["record", "stop"] }
+{ "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/final.png"] }
+{ "sessionMode": "fresh", "args": ["record", "stop"] }
 ```
 
-A usable stop result must have all of these:
+Require a successful stop and a nonempty file at the exact path passed to start. When available, use `ffprobe` to confirm a readable video stream with at least one decoded frame:
 
-- `details.resultCategory === "success"`
-- `details.artifactVerification.verified === true`
-- `missingCount === 0`
-- `pendingCount === 0`
-- `unverifiedCount === 0`
-- a video artifact with `exists: true` at the expected absolute path
+```bash
+test -s "<absolute-run>/video.webm" && ffprobe -v error -select_streams v:0 -count_frames \
+  -show_entries stream=nb_read_frames -of csv=p=0 "<absolute-run>/video.webm"
+```
 
-Use an exact `details.nextActions` payload when present. Do not parse a path from prose, start a replacement recording, or report success after a failed stop.
+Expect a positive frame count, not empty output or `N/A`. Without `ffprobe`, check the file size and use the ffmpeg contact sheets below to confirm decoding. A failed stop, missing file, or unreadable video blocks motion claims; preserve screenshots and clean up.
 
 ## 5. Close the capture surface
 
-Once recording stop is verified, close the run-owned browser before any post-processing:
+After the stop attempt, close the run-owned browser before any post-processing:
 
 ```json
-{ "args": ["close"] }
+{ "sessionMode": "fresh", "args": ["close"] }
 ```
 
-If the run reused a caller-owned authenticated session, leave it open instead. Browser close retains explicit recordings and screenshots. If `details.promptGuard.reason` is `requested-artifacts-missing-before-close`, use its exact next actions, save the requested artifacts, and retry close.
+If the run reused a caller-owned authenticated session, leave it open instead.
 
 Do this even when contact-sheet generation or analysis may fail. Stop the app process started by the run when browser interaction is finished. For terminal capture, also run `vfr.py terminal-stop` before post-processing.
 
@@ -169,7 +159,7 @@ Missing optional signals do not invalidate a verified video and inspected visual
 | `doctor` reports missing ffmpeg | Do not start recording. Install or update ffmpeg under current or standing environment policy, then rerun `doctor` and continue only after it passes. If installation is prohibited or unavailable, use inspected screenshots and report low motion confidence. |
 | Start reports the wrong path | Stop immediately; do not continue or restart over another run’s artifact. |
 | Start says recording already active | Stop and verify the existing recording before doing anything else. |
-| Stop fails | Do not start/restart. Follow exact next actions, preserve screenshots, and clean up the run-owned session. |
+| Stop fails | Do not retry or restart. Preserve screenshots, report the failure, and make no motion claims. Close only the run-owned browser. |
 | Page becomes `about:blank` or wrong tab | Use `tab list`, select the intended tab, then `snapshot -i`; do not reuse old refs. |
 | Recording is long or sheets are overwhelming | Redo one 10–30 second focused flow. |
 | Contact-sheet or analyzer command fails | The browser should already be closed. Keep the verified video/screenshots, report the post-processing blocker, and do not claim motion confidence. |

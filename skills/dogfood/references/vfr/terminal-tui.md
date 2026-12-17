@@ -7,7 +7,7 @@ Use this reference for cursor jumps, redraw flicker, streaming output, focus/inp
 The terminal path requires `ttyd` on PATH and the separately installed `agent_browser` tool. It wraps the target command in localhost-only ttyd, then uses the same browser lifecycle as ordinary VFR:
 
 ```text
-terminal-start -> render-check -> record -> interact -> record stop -> terminal-stop -> contact sheets -> agent image review
+terminal-start -> render-check -> record -> interact -> record stop -> close run-owned browser -> terminal-stop -> contact sheets -> agent image review
 ```
 
 Read `workflow.md` first. Its ffmpeg preflight, absolute paths, artifact verification, self-inspection, session ownership, and stop-before-close rules all apply here.
@@ -32,12 +32,12 @@ Do not hand-build ttyd commands unless debugging the helper. Do not expose ttyd 
 ## 2. Verify rendering before the real flow
 
 ```json
-{ "args": ["open", "<printed-url>"], "sessionMode": "fresh", "timeoutMs": 60000 }
-{ "args": ["set", "viewport", "1600", "1000"] }
-{ "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
+{ "sessionMode": "fresh", "args": ["open", "<printed-url>"] }
+{ "sessionMode": "fresh", "args": ["set", "viewport", "1600", "1000"] }
+{ "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
 ```
 
-Open `render-check.png` with `read` immediately. Stop the run if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen, an empty terminal after unexpected command exit, or unreadable layout:
+Open `render-check.png` with `read` immediately. Close the run-owned browser and stop ttyd if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen, an empty terminal after unexpected command exit, or unreadable layout:
 
 ```bash
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-stop <absolute-run>
@@ -48,28 +48,17 @@ Fix setup before attempting a long capture.
 ## 3. Record and interact
 
 ```json
-{ "args": ["record", "start", "<absolute-run>/video.webm"] }
+{ "sessionMode": "fresh", "args": ["record", "start", "<absolute-run>/video.webm"] }
 ```
 
-Verify the pending recording contract and absence of `recordingDependencyWarning` exactly as described in `workflow.md`.
+Check start as described in `workflow.md`. Keep `sessionMode: "fresh"` on every call so input and recording stay in the same browser.
 
-`snapshot -i` should expose a textbox named `Terminal input` when input is available. Prefer human-paced typing for streaming and redraw checks:
+Use the current `Terminal input` textbox ref from `snapshot -i` in place of `@e1`. For human-paced typing:
 
 ```json
-{
-  "job": {
-    "steps": [
-      { "action": "snapshot" },
-      {
-        "action": "type",
-        "selector": "@e1",
-        "text": "<test input>",
-        "delayMs": 20,
-        "press": "Enter"
-      }
-    ]
-  }
-}
+{ "sessionMode": "fresh", "args": ["snapshot", "-i"] }
+{ "sessionMode": "fresh", "args": ["type", "@e1", "--delay", "20", "--", "<test input>"] }
+{ "sessionMode": "fresh", "args": ["press", "Enter"] }
 ```
 
 Add action markers before important input, interrupts, resizes, or mode changes. Avoid huge instant paste when the point is typing, cursor, or redraw behavior.
@@ -88,6 +77,7 @@ Pass that output through the installed `agent_browser` tool's `eval --stdin` and
 
 ```json
 {
+  "sessionMode": "fresh",
   "args": ["eval", "--stdin"],
   "stdin": "<terminal-capture-js output>",
   "outputPath": "<absolute-run>/logs/terminal-state.final.json"
@@ -99,17 +89,17 @@ Pass that output through the installed `agent_browser` tool's `eval --stdin` and
 Capture the final state while still visible, then stop recording before stopping ttyd:
 
 ```json
-{ "args": ["screenshot", "<absolute-run>/frames/final.png"] }
-{ "args": ["record", "stop"] }
+{ "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/final.png"] }
+{ "sessionMode": "fresh", "args": ["record", "stop"] }
 ```
 
-Require fully verified video metadata. Close the run-owned browser now, before post-processing; leave a caller-owned authenticated session open:
+Attempt stop once and check the video file only on success, as in `workflow.md`. Even on failure, close the run-owned browser and stop ttyd; leave a caller-owned authenticated session open:
 
 ```json
-{ "args": ["close"] }
+{ "sessionMode": "fresh", "args": ["close"] }
 ```
 
-Then:
+Always stop ttyd. Only run the contact-sheet and validation commands if recording succeeded:
 
 ```bash
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-stop <absolute-run>
