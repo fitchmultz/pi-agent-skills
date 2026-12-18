@@ -9,7 +9,7 @@ Read this before you add or change what the model sees or what the runtime must 
 
 ## Cost first
 
-Pi sends the system prompt and every tool declaration with every request. In Mitch's measured sessions, tool results were more than half of all prompt tokens, and the model read each result again on about 50 later requests.
+The system prompt and active tool declarations occupy model context even when a provider reuses earlier input instead of receiving it again. In Mitch's measured sessions, tool results were more than half of all prompt tokens, and the model read each result again on about 50 later requests.
 
 - Say each fact one time, in the slot it belongs to.
 - In the pull request, state how many bytes the change adds to the system prompt and the tool declarations. Measure one real request.
