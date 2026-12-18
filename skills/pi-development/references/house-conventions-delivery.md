@@ -47,7 +47,8 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 - When a repository's `AGENTS.md` says that a gate runs only locally, with no CI job that runs it, that rule wins: run that gate before the push.
 - The step scripts are `format:check`, `lint`, `typecheck`, `test`, and `pack:check`, with `format` and `lint:fix` to write fixes. Never name one step `check`.
 - In a repository where `check` does not exist or is one step, the complete gate is the one that its `AGENTS.md` names. Change the script names only when the task is that change.
-- In the fork repository, `npm run check` is read-only; `npm run check:fix` writes Biome fixes, and pre-commit runs fix then check. Review any hook-written diff. Run check after a code change, then the tests for the changed behavior as the fork's `AGENTS.md` describes; neither check command runs the tests. This does not replace a public package's complete gate above.
+- In the fork repository, `npm run build` hydrates the committed catalog and builds the packages. `npm run check` checks packages and Pi Roam in parallel; Biome reads changed files locally and all files in CI or with `npm run check:all`. `npm run check:fix` writes fixes; review any staged fixes from pre-commit. Neither check runs the tests. Follow the fork’s `AGENTS.md` for the required checks and run focused tests through `./test.sh -- <command>`.
+- Coding-agent, Chord and Durable test files normally share Vitest workers. Restore state, use Vitest’s environment stubs and spies, and register shared support hooks through `vitest.support-hooks.ts`. Vitest module mocks select isolation automatically. Use `// vitest: isolated (<why>)` only when a test needs a fresh module graph.
 
 ## CI
 
