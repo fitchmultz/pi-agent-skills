@@ -189,11 +189,12 @@ function createVerdictCliHandler(polls = [], fail) {
             const tree = (key) => {
               const sha = field(key).split(":")[0];
               const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
-              return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
+              const entries = Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } }));
+              return { oid: state.workflowTrees?.[sha], entries };
             };
             print({ data: { repository: {
               ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
-              pull_request: tree("merge"), pull_request_target: tree("target"),
+              pull_request: tree("source"), pull_request_target: tree("target"),
               ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
             } } });
           } else if (query.includes("object(expression")) {
@@ -202,6 +203,7 @@ function createVerdictCliHandler(polls = [], fail) {
             print(pullRequest({
               state: state.pullRequest.state,
               mergeable: state.pullRequest.mergeable,
+              mergeStateStatus: state.confirmMergeState ?? state.pullRequest.mergeStateStatus,
               potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
               headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
               baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
@@ -1349,8 +1351,62 @@ test("merge verification follows the PR base branch when baseRefOid lags behind"
   }
 });
 
+const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
+
+test("a stale test merge cannot supply workflows, but identical trees on both sides can", async () => {
+  const stale = merge("stale", OLD);
+  const history = [commit(BASE, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")];
+  const state = {
+    pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: stale, changedFiles: 1 }),
+    comparison: { ...comparison(2), merge_base_commit: { sha: OLD } },
+    workflowHistory: { [BASE]: history },
+    workflowTrees: { [HEAD]: "same" },
+    workflowsByRevision: {
+      [HEAD]: { "ci.yml": "on: pull_request", "docs.yml": "on:\n  pull_request:\n    paths: ['docs/**']\n" },
+      stale: { "obsolete.yml": "on: pull_request" },
+    },
+    prFiles: [{ filename: "src/main.ts" }], checkRuns: reviewersPassed(), runs: [ciRun("pull_request", "success", [])],
+  };
+  for (const mergeRef of [null, stale]) {
+    const ready = await watch([{ ...state, mergeRef }], { subprocess: mergeRef === null });
+    assert.equal(ready.code, 0, ready.out);
+    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  }
+  for (const change of [
+    { workflowTrees: {} }, { workflowTrees: { [HEAD]: "edited" } },
+    { workflowHistory: { [BASE]: [history[0], commit("mid", OLD, "edited"), history[2]] } },
+    { workflowHistory: { [BASE]: [history[0], history[2]] } },
+    { comparison: comparison(0) },
+    { comparison: { ...comparison(2), merge_base_commit: { sha: "other" } } },
+    { pullRequest: { ...state.pullRequest, potentialMergeCommit: null } },
+    { pullRequest: { ...state.pullRequest, potentialMergeCommit: merge("stale", OLD, "other") } },
+    { mergeRef: merge("different", OLD, "other") },
+  ]) {
+    const unknown = await watch([{ ...state, ...change }]);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.match(unknown.lines[0], /cannot verify the merge/);
+  }
+  for (const [change, reason] of [
+    [{ runs: [] }, /no run of 1 workflow \(ci.yml\)/],
+    [{ prFiles: [{ filename: "docs/change.md" }] }, /workflow run lacks PR association/],
+    [{ defaultHead: "default", workflowsByRevision: {
+      ...state.workflowsByRevision, default: { "target.yml": "on: pull_request_target" },
+    } }, /cannot verify the workflow triggers at dispatch for target.yml/],
+  ]) {
+    const blocked = await watch([{ ...state, ...change }]);
+    assert.match(blocked.lines[0], reason, blocked.out);
+  }
+  for (const change of [
+    { confirmHead: OLD }, { confirmBaseRef: "release" }, { confirmBaseHead: "next" }, { confirmDefaultHead: "next" },
+    { confirmMerge: merge("different", OLD) }, { confirmMerge: merge("current") }, { confirmMergeState: "UNKNOWN" },
+  ]) {
+    const moved = await watch([{ ...state, runs: [ciRun("pull_request")], ...change }]);
+    assert.equal(moved.code, 5, moved.out);
+    assert.match(moved.lines[0], /changed during the read/);
+  }
+});
+
 test("an advancing base preserves path skips only across an unchanged workflow history and diff", async () => {
-  const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
   const initial = commit(OLD, "earlier", "workflows");
   const state = {
     pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("current"), changedFiles: 1 }),

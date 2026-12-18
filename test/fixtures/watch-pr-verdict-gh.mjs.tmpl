@@ -87,11 +87,12 @@ if (argv[1] === "graphql") {
     const tree = (key) => {
       const sha = field(key).split(":")[0];
       const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
-      return { entries: Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } })) };
+      const entries = Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } }));
+      return { oid: state.workflowTrees?.[sha], entries };
     };
     print({ data: { repository: {
       ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
-      pull_request: tree("merge"), pull_request_target: tree("target"),
+      pull_request: tree("source"), pull_request_target: tree("target"),
       ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
     } } });
   } else if (query.includes("object(expression")) {
@@ -100,6 +101,7 @@ if (argv[1] === "graphql") {
     print(pullRequest({
       state: state.pullRequest.state,
       mergeable: state.pullRequest.mergeable,
+      mergeStateStatus: state.confirmMergeState ?? state.pullRequest.mergeStateStatus,
       potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
       headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
       baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
