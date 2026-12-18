@@ -129,7 +129,7 @@ Give official Pi a complete path for the same capability, such as running the to
 
 ## After official Pi 1.10.0
 
-Fitch Pi `main` includes Upstream `559d3127f2`. The following changes are from upstream since the official release; the fork’s own additions are listed above.
+This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers both changes merged through Upstream `559d3127f2` and fork-specific behavior, such as preserving shell scrollback when `Ctrl+G` opens the external editor.
 
 | Surface | Official Pi `1.10.0` or published companion | Synced fork |
 | --- | --- | --- |
