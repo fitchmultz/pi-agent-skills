@@ -61,7 +61,7 @@ const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
 }`;
 const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} ${workflowRefs ? `state mergeable ${POTENTIAL_MERGE}` : ""}
+    ${DIFF} ${workflowRefs ? `state mergeable mergeStateStatus ${POTENTIAL_MERGE}` : ""}
   }}
 }`;
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
@@ -72,15 +72,16 @@ const BASE_HISTORY = `query($owner:String!,$repo:String!,$tip:GitObjectID!,$coun
     history(first:$count){nodes{oid parents(first:1){nodes{oid}} file(path:".github/workflows"){oid}}}
   }}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$merge:String!,$target:String!,$base:String!,$checkBase:Boolean!,$canInferPr:Boolean!){
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$source:String!,$target:String!,$base:String!,$checkBase:Boolean!,$canInferPr:Boolean!){
   repository(owner:$owner,name:$repo){
     head:object(expression:$head) @skip(if:$canInferPr){...workflows}
-    pull_request:object(expression:$merge){...workflows}
+    pull_request:object(expression:$source){...workflows}
     pull_request_target:object(expression:$target){...workflows}
     base:object(expression:$base) @include(if:$checkBase){...workflows}
   }
 }
 fragment workflows on Tree {
+  oid
   entries{name type object{... on Blob{text}}}
 }`;
 
@@ -124,13 +125,21 @@ export function createGitHub(executableOrClient, options) {
     if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
     const mergeHead = verifiedMerge(node.potentialMergeCommit, head, baseHead);
-    return { ...identity, mergeHead, defaultHead };
+    // A test merge against the recorded base can identify this race, but
+    // never supplies workflow files or proves that the PR is mergeable.
+    const staleMerge = state === "OPEN" && mergeable === "MERGEABLE" && node.mergeStateStatus === "CLEAN" &&
+      baseRef && baseHead && baseHead !== baseSnapshot
+      ? verifiedMerge(node.potentialMergeCommit, head, baseSnapshot) : null;
+    return { ...identity, mergeHead, staleMerge, defaultHead };
   }
 
-  async function workflowMerge({ owner, repo, number }, { mergeHead, head, baseHead, state, mergeable }) {
-    if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return mergeHead;
+  async function resolveWorkflowRefs({ owner, repo, number }, facts) {
+    const { mergeHead, head, baseHead, baseSnapshot, state, mergeable } = facts;
+    if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return;
     const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
-    return verifiedMerge(result.data.repository?.object, head, baseHead);
+    const ref = result.data.repository?.object;
+    facts.mergeHead = verifiedMerge(ref, head, baseHead);
+    if (ref && verifiedMerge(ref, head, baseSnapshot) !== facts.staleMerge) facts.staleMerge = null;
   }
 
   const verifiedWorkflowTips = new Map();
@@ -138,9 +147,9 @@ export function createGitHub(executableOrClient, options) {
   // Equal endpoints alone miss a workflow edit followed by a revert. Follow
   // the base's first parents, not commits on branches merged along the way.
   // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
-  async function unchangedWorkflows({ owner, repo }, baseHead, mergeBase, behind) {
+  async function unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, behind) {
     const previous = verifiedWorkflowTips.get(mergeBase);
-    if (previous?.tip === baseHead) return true;
+    if (previous?.tip === baseHead) return previous.tree;
     let tip = baseHead;
     let tree = previous?.tree;
     for (let remaining = behind + 1; remaining > 0;) {
@@ -150,22 +159,22 @@ export function createGitHub(executableOrClient, options) {
       const count = Math.min(added > 0 ? added : remaining, 100);
       const page = await client.graphql(BASE_HISTORY, { owner, repo, tip, count });
       const nodes = page.data.repository?.object?.history?.nodes;
-      if (nodes?.[0]?.oid !== tip) return false;
+      if (nodes?.[0]?.oid !== tip) return null;
       for (const commit of nodes) {
         if (commit.oid !== tip) continue;
         tree ??= commit.file?.oid;
-        if (!tree || commit.file?.oid !== tree) return false;
+        if (!tree || commit.file?.oid !== tree) return null;
         const parent = commit.parents.nodes[0]?.oid;
         if (tip === mergeBase || (previous && parent === previous.tip)) {
           verifiedWorkflowTips.set(mergeBase, { tip: baseHead, tree, behind });
-          return true;
+          return tree;
         }
         tip = parent;
-        if (!tip) return false;
+        if (!tip) return null;
         remaining--;
       }
     }
-    return false;
+    return null;
   }
 
   async function commitCheckRuns({ owner, repo }, sha) {
@@ -175,7 +184,7 @@ export function createGitHub(executableOrClient, options) {
 
   return {
     commitCheckRuns,
-    workflowMerge,
+    resolveWorkflowRefs,
     /** State of the pull request and its review threads, in one snapshot per page. */
     async pullRequest(pr, { workflowRefs = false } = {}) {
       const pages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
@@ -222,7 +231,7 @@ export function createGitHub(executableOrClient, options) {
 
     async diffIdentity(pr, { workflowRefs = false } = {}) {
       const current = revisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
-      if (workflowRefs) current.mergeHead = await workflowMerge(pr, current);
+      if (workflowRefs) await resolveWorkflowRefs(pr, current);
       return current;
     },
 
@@ -232,19 +241,20 @@ export function createGitHub(executableOrClient, options) {
 
     // The immutable comparison's first page includes the full behind_by count.
     // https://docs.github.com/en/rest/commits/commits#compare-two-commits
-    async canInferPrWorkflows({ owner, repo }, { baseHead, baseSnapshot, head }) {
+    async workflowComparison({ owner, repo }, { baseHead, baseSnapshot, head }) {
       try {
         const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
-        if (result?.base_commit?.sha !== baseHead) return false;
-        if (result.behind_by === 0) return true;
+        if (result?.base_commit?.sha !== baseHead) return null;
+        if (result.behind_by === 0) return { canInferPr: true };
         // A PR opened behind can record the live tip rather than the common
         // ancestor. Check every workflow tree back to the three-dot diff base.
         const mergeBase = result.merge_base_commit?.sha;
-        if (!mergeBase || !(result.behind_by > 0)) return false;
-        if (baseSnapshot !== mergeBase && baseSnapshot !== baseHead) return false;
-        return unchangedWorkflows({ owner, repo }, baseHead, mergeBase, result.behind_by);
+        if (!mergeBase || !(result.behind_by > 0)) return null;
+        if (baseSnapshot !== mergeBase && baseSnapshot !== baseHead) return null;
+        const tree = await unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, result.behind_by);
+        return tree ? { canInferPr: true, tree } : null;
       } catch (error) {
-        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return false;
+        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return null;
         throw error;
       }
     },
@@ -384,14 +394,17 @@ export function createGitHub(executableOrClient, options) {
      * Enterprise Server releases use the PR base. Inspect both candidates there.
      * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
      */
-    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, canInferPr, url }) {
+    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, canInferPr, tree, url }) {
       const result = await client.graphql(WORKFLOWS, {
         owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, canInferPr,
-        merge: `${mergeHead}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+        source: `${mergeHead ?? head}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
         base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
+      // Without a current merge, use the head only when its actual workflow
+      // tree is identical to every base tree back through the merge base.
+      if (!mergeHead && (!tree || repository.pull_request?.oid !== tree || !repository.pull_request.entries)) return null;
       const files = (tree, event, canInfer = false) => (tree?.entries ?? [])
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
         .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));

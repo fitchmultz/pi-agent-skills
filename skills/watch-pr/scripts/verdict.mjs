@@ -316,7 +316,7 @@ export function assessReadiness({
   facts, checks, buckets, expected, reviewers, mergeWithoutApproval, reviewerRules, requiredChecksOnly,
 }, { firstLook }) {
   const absent = [];
-  if (!requiredChecksOnly && (!facts.mergeHead || !facts.defaultHead)) {
+  if (!requiredChecksOnly && ((!facts.mergeHead && !facts.workflowTree) || !facts.defaultHead)) {
     absent.push("cannot verify the merge or default-branch revision for workflow triggers");
   }
   if (!requiredChecksOnly && expected.unverified.length) {
