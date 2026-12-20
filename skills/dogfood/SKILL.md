@@ -16,7 +16,7 @@ Explore a user-facing product (web app, terminal UI, or native macOS desktop app
 - Findings are user-impactful, severity-ranked, and reproducible.
 - Every finding has steps, expected vs actual behavior, environment, and evidence paths.
 - The agent opened representative screenshots itself with an image-capable tool before making visual claims.
-- Motion claims are backed by a verified video plus agent-inspected contact sheets or focused frames, not final screenshots alone.
+- Motion claims are backed by a verified video plus agent-inspected contact sheets or focused frames, not final screenshots alone (report motion-only jank or flicker as unverified when continuous video capture is unavailable).
 - Console, page errors, failed requests, accessibility basics, responsive behavior, and important state changes were checked when relevant.
 - No recording, browser session, terminal helper, or app process started by the run was left active.
 - Untested areas and blockers are explicit.
@@ -78,7 +78,7 @@ When using `macuse` on macOS, preserve the user's browser, pre-existing tabs, an
 4. **Capture findings immediately**
    - Retry a possible issue once when safe.
    - One inspected screenshot is enough for a static issue. Reuse existing screenshots and motion evidence only when the build, session state, viewport, and tested flow still match; do not rerun unaffected flows merely to refresh timestamps.
-   - Use Visual Flight Recorder mode for flicker, streaming, animation, loading, redraw, or other transient behavior.
+   - Use Visual Flight Recorder mode on `agent_browser` web and terminal/TUI targets for flicker, streaming, animation, loading, redraw, or other transient behavior; on native macOS apps or `macuse` inactive-tab runs where VFR video capture is unavailable, inspect sequential static screenshots/OCR (or app-provided frame captures) and report motion-only jank/flicker claims as unverified.
 
 5. **Report and clean up**
    - If writing a report file, use the user's requested path without relocating it under the screenshot/video run directory.
@@ -88,7 +88,9 @@ When using `macuse` on macOS, preserve the user's browser, pre-existing tabs, an
 
 ## Visual Flight Recorder mode
 
-Use VFR when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
+VFR mode applies to `agent_browser` web targets and `ttyd`-wrapped terminal/TUI targets. Use it when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
+
+For native macOS `.app` windows or `macuse` inactive-tab runs where `agent_browser` VFR video recording is unavailable (`macuse_record_*` records Accessibility steps, not video), inspect sequential static screenshots/OCR via `macuse_observe` (or app-provided frame captures when available) for discrete state checks, and report continuous motion-only jank or flicker claims as unverified (low motion confidence).
 
 Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
 
