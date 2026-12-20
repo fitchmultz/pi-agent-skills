@@ -483,6 +483,14 @@ On the fork, use Enter, `session.steer()`, RPC `steer` or `pi.sendUserMessage()`
 
 ## Events and mutation
 
+Only the fork accepts a third argument to `pi.on` for these subscriptions:
+
+- `pi.on("message_update", handler, { assistantMessageEventTypes })` matches `event.assistantMessageEvent.type` against `assistantMessageEventTypes`<!-- fork-only -->, for example `["toolcall_start", "toolcall_end"]`.
+- `pi.on("provider_stream_event", handler, { providers: ["anthropic"] })` matches `event.provider` against exact provider IDs. For either stream filter, omitting the list or passing `[]` receives all events. Pi skips creating an extension context when no subscription matches.
+- `pi.on("context_with_system", handler, { readOnly: true })` gives the handler a deeply readonly `ReadonlyContextWithSystemEvent`<!-- fork-only -->. Never mutate `event.messages` or anything reachable from it, even after returning. To change the request, return `{ messages }` with a new array, copying only the entries and nested objects you change. Pi skips the deep copy only when every `context_with_system` handler opts in and there are no `context` listeners.
+
+On official Pi, use `pi.on(event, handler)` for all three. Filter inside each stream handler and return `{ messages }` from `context_with_system` for request-local changes.
+
 - Pi exports `AgentSessionEvent`, `AgentSessionEventListener`, and concrete agent/message/tool-execution lifecycle event types from the package root. Import them instead of copying event unions from prose docs.
 - `input` runs after extension commands are checked and before skill/template expansion. Transforms chain; `handled` short-circuits.
 - On both hosts, `BuildSystemPromptOptions.model` is an optional `SystemPromptModel` identity (`id`, `name`, `provider`). A `Model<Api>` satisfies that shape; the builder renders the identity in `<model>`. After a model switch, read `event.systemPromptOptions.model` in the next `before_agent_start`. The rendered `event.systemPrompt` and `ctx.getSystemPrompt()` include the section unless a handler forced a full replacement. Edit sections instead of returning a cached full prompt that names the old model. Editing prompt identity does not select a model.
