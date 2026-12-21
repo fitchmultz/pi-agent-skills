@@ -3,8 +3,8 @@
 // offline fixture; every scenario below replays GitHub API bodies.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -150,7 +150,8 @@ function createVerdictCliHandler(polls = [], fail) {
         const query = input?.query ?? field("query") ?? "";
         if (query.includes("reviewThreads")) poll += 1;
         const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
-        if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint))) {
+        if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint)) &&
+            (!state.fail.query || query.includes(state.fail.query))) {
           if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
           return failure(state.fail);
         }
@@ -201,6 +202,10 @@ function createVerdictCliHandler(polls = [], fail) {
             } } });
           } else if (query.includes("object(expression")) {
             print({ data: { repository: { object: state.mergeRef ?? null } } });
+          } else if (query.includes("object(oid:$oid)")) {
+            const oid = field("oid");
+            const commit = state.commitObjects && oid in state.commitObjects ? state.commitObjects[oid] : null;
+            print({ data: { repository: { object: commit } } });
           } else if (query.includes("headRefOid")) {
             print(pullRequest({
               state: state.pullRequest.state,
@@ -298,6 +303,7 @@ async function watch(polls, {
   fail,
   fastClock: useFastClock = true,
   subprocess = false,
+  cwd,
 } = {}) {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-verdict-"));
   try {
@@ -317,6 +323,7 @@ async function watch(polls, {
       const nodeArgs = useFastClock ? ["--import", fastClock, script, "418", "--repo", repo, ...args] : [script, "418", "--repo", repo, ...args];
       const result = spawnSync(process.execPath, nodeArgs, {
         encoding: "utf8",
+        ...(cwd ? { cwd } : {}),
         env: {
           PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
           WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log,
@@ -3324,4 +3331,101 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
   });
   assert.equal(missingEjection.code, 6, missingEjection.out);
   assert.equal(verdict(missingEjection)[0], "BLOCKED: ejected from merge queue before merging (queue commit 4bb79d3)");
+});
+
+test("--sha HEAD resolves once from the invoking git worktree and preserves remote-only usage", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-sha-head-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const git = (cwd, args) => {
+    const res = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", `core.hooksPath=${devNull}`, ...args], {
+      cwd, encoding: "utf8", env: gitEnv,
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")}: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  const repoDir = join(temp, "repo");
+  const nonGitDir = join(temp, "no-git");
+  mkdirSync(nonGitDir);
+  git(temp, ["init", repoDir]);
+  git(repoDir, ["commit", "--allow-empty", "--no-gpg-sign", "--no-verify", "-m", "init"]);
+  const localHead = git(repoDir, ["rev-parse", "HEAD"]);
+
+  const stale = { pullRequest: open({ headRefOid: OLD }) };
+  const landed = { pullRequest: open({ headRefOid: localHead }), checkRuns: reviewersPassed() };
+  const watched = await watch([stale, landed], { args: ["--sha", "HEAD"], subprocess: true, cwd: repoDir });
+  assert.equal(watched.code, 0, watched.out + watched.err);
+  assert.equal(verdict(watched)[0], "READY");
+  assert.equal(verdict(watched)[2], `commit: ${localHead} (head did not move during this watch)`);
+
+  const onceJson = await watch([stale], { args: ["--sha", "HEAD", "--once", "--json"], subprocess: true, cwd: repoDir });
+  assert.equal(onceJson.code, 5, onceJson.out + onceJson.err);
+  assert.equal(JSON.parse(onceJson.out).expectedHead, localHead);
+
+  const outside = await watch([landed], { args: ["--sha", "HEAD", "--once"], subprocess: true, cwd: nonGitDir });
+  assert.equal(outside.code, 64, outside.out + outside.err);
+  assert.match(outside.err, /cannot resolve --sha HEAD/);
+
+  assert.equal((await watch([landed], { args: ["--sha", "head", "--once"], subprocess: true, cwd: repoDir })).code, 64);
+  assert.equal((await watch([landed], { args: ["--sha", localHead.slice(0, 7), "--once"], subprocess: true, cwd: nonGitDir })).code, 0);
+  assert.equal((await watch([landed], { args: ["--once"], subprocess: true, cwd: nonGitDir })).code, 0);
+});
+
+test("legacy full --sha sharing short prefix with unchanged head fails fast on poll 2 when absent on GitHub", async () => {
+  const synthetic = `${HEAD.slice(0, 10)}${"0".repeat(30)}`;
+  const actual = { pullRequest: open(), checkRuns: reviewersPassed() };
+  const objectCalls = (res) => res.calls.filter((c) => c.argv[1] === "graphql" && c.argv.some((a) => a.includes("object(oid:$oid)")));
+
+  // Absent commit on poll 2 -> immediate exit 5 with actionable IDs (never waits 3600s).
+  const absent = await watch([actual, actual], { args: ["--sha", synthetic, "--timeout", "3600"] });
+  assert.equal(absent.code, 5, absent.out);
+  assert.equal(absent.sleeps.length, 1);
+  assert.equal(objectCalls(absent).length, 1);
+  assert.equal(
+    verdict(absent)[0],
+    `BLOCKED: --sha ${synthetic} does not exist on GitHub; PR head is ${HEAD} (pass --sha HEAD or a git-provided commit ID)`,
+  );
+
+  // --once preserves normal waiting verdict with zero object(oid) queries.
+  const onceRes = await watch([actual], { args: ["--sha", synthetic, "--once"] });
+  assert.equal(onceRes.code, 5, onceRes.out);
+  assert.equal(objectCalls(onceRes).length, 0);
+  assert.equal(onceRes.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${synthetic}: now ${HEAD}`);
+
+  // Real collision where commit exists on GitHub keeps waiting and checks existence at most once.
+  const collision = { pullRequest: open({ headRefOid: `${HEAD.slice(0, -1)}0` }), commitObjects: { [HEAD]: { oid: HEAD } } };
+  const realCollision = await watch([collision, collision, collision, actual], { args: ["--sha", HEAD, "--timeout", "3600"] });
+  assert.equal(realCollision.code, 0, realCollision.out);
+  assert.equal(objectCalls(realCollision).length, 1);
+
+  // Unrelated mismatch and superseded head make zero object(oid) queries.
+  const unrelated = await watch([{ pullRequest: open({ headRefOid: OLD }) }], { args: ["--sha", HEAD, "--interval", "0.05", "--timeout", "0.3"] });
+  assert.equal(unrelated.code, 5);
+  assert.equal(objectCalls(unrelated).length, 0);
+  const superseded = await watch([actual, { pullRequest: open({ headRefOid: "288112b999999999999999999999999999999999" }), checkRuns: reviewersPassed() }], {
+    args: ["--sha", synthetic, "--timeout", "3600"],
+  });
+  assert.equal(superseded.code, 0, superseded.out);
+  assert.equal(objectCalls(superseded).length, 0);
+
+  // Error handling preserved: transient 502 retries; non-retryable GraphQL error exits 7.
+  const retried = await watch([actual, { ...actual, fail: { query: "object(oid:$oid)", status: 502, stderr: "gh: HTTP 502" } }, actual], {
+    args: ["--sha", synthetic, "--timeout", "3600"],
+  });
+  assert.equal(retried.code, 5, retried.out);
+  assert.equal(objectCalls(retried).length, 2);
+  const forbidden = await watch([actual, {
+    ...actual,
+    fail: { query: "object(oid:$oid)", status: 200, body: { errors: [{ type: "FORBIDDEN", message: "Forbidden" }] }, stderr: "gh: Forbidden" },
+  }], { args: ["--sha", synthetic, "--timeout", "3600"] });
+  assert.equal(forbidden.code, 7, forbidden.out);
 });

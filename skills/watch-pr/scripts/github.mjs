@@ -59,6 +59,9 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
 const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
 }`;
+const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
+  repository(owner:$owner,name:$repo){object(oid:$oid){... on Commit{oid}}}
+}`;
 const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
     ${DIFF} ${workflowRefs ? `state mergeable mergeStateStatus ${POTENTIAL_MERGE}` : ""}
@@ -252,6 +255,19 @@ export function createGitHub(executableOrClient, options) {
 
     async head(pr) {
       return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
+    },
+
+    async commitExists({ owner, repo }, oid) {
+      const result = await client.graphql(COMMIT_EXISTS, { owner, repo, oid });
+      const repository = result?.data?.repository;
+      if (!repository || !Object.hasOwn(repository, "object")) {
+        throw new QueryError(`GitHub returned no repository for ${owner}/${repo}`);
+      }
+      if (repository.object === null) return false;
+      if (typeof repository.object !== "object") {
+        throw new QueryError(`GitHub returned an unexpected object for ${owner}/${repo}@${oid}`);
+      }
+      return repository.object.oid?.toLowerCase() === oid.toLowerCase();
     },
 
     // The immutable comparison's first page includes the full behind_by count.

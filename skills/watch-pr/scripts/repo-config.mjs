@@ -173,6 +173,25 @@ export function originRemote(cwd = process.cwd()) {
   });
 }
 
+/** Resolves `HEAD` to a full commit OID in `cwd`, or returns `{ error }`. */
+export function resolveHeadCommit({ cwd = process.cwd(), env = process.env } = {}) {
+  return new Promise((resolve) => {
+    execFile("git", ["rev-parse", "--verify", "HEAD^{commit}"], { cwd, env }, (error, stdout, stderr) => {
+      if (error) {
+        const detail = String(stderr || error.message).trim().split(/\r?\n/, 1)[0];
+        resolve({ error: `cannot resolve --sha HEAD in ${cwd}${detail ? `: ${detail}` : ""}` });
+        return;
+      }
+      const sha = stdout.trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        resolve({ error: `git rev-parse HEAD returned an unexpected commit ID: ${stdout.trim()}` });
+        return;
+      }
+      resolve({ sha });
+    });
+  });
+}
+
 /** Extracts `{ owner, repo }` from a GitHub HTTPS or SSH remote URL. */
 export function parseGitHubRepoUrl(remote) {
   const match = /github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/.exec(remote ?? "");

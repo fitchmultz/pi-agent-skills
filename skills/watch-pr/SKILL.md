@@ -17,14 +17,14 @@ All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and route through `watc
 
 ## Watch a PR (`watch-pr.mjs`)
 
-Run one `background_command` watcher per PR from the pushed worktree. Use the actual Git revision, not a manually expanded short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running. Do other work or end the turn; never poll the job. On hosts without `background_command`, use `bash` with `--timeout` below the tool deadline.
+Run one `background_command` watcher per PR from the pushed worktree. Use `--sha HEAD` (resolved once in the invoking worktree) or an actual Git commit ID, never a manually expanded short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running. Do other work or end the turn; never poll the job. On hosts without `background_command`, use `bash` with `--timeout` below the tool deadline.
 
 ```json
-{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha $(git rev-parse HEAD)"}
+{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha HEAD"}
 ```
 
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
-- **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha $(git rev-parse HEAD)` (wait for GitHub to reflect a fresh push; follows newer pushes automatically), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
+- **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha HEAD` or `--sha SHA` (wait for GitHub to reflect a fresh push; resolves `HEAD` once in the invoking worktree, follows newer pushes automatically, and accepts 7–40 hex digits for remote-only runs), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
 - **Completion notice:** exit `0` (`READY` or `MERGED`) prints no notice body; inspect the commit via `background_command` `status` if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
 - **Merge queue:** if queued in GitHub's merge queue, the watcher stays active until `MERGED` (`0`), queue check failure (`4`), or queue ejection (`4`/`6`).
 
@@ -34,7 +34,7 @@ Run one `background_command` watcher per PR from the pushed worktree. Use the ac
 | `2` | `BLOCKED: merge conflicts ...` | Rebase/merge base and resolve conflicts. |
 | `3` | `BLOCKED: ... threads / PR comments` | Address and resolve open inline threads (`PRRT_...`), reply to `[resolved, new reply]` threads, and minimize (`IC_...`) or link/quote-reply to blocking PR comments via `pr-threads.mjs`. |
 | `4` | `BLOCKED: N checks failed` | Inspect via `pr-logs.mjs`, fix, push, and restart watcher with `--sha`. |
-| `5` | `BLOCKED: timed out / not ready` | Check what remained pending (including rate-limit waits). |
+| `5` | `BLOCKED: timed out / not ready` | Check what remained pending (including rate-limit waits or a missing `--sha` commit). |
 | `6` | `BLOCKED: ...` | Draft, closed, changes requested, behind base branch, or missing required human approval. |
 | `7` | `BLOCKED: GitHub query failed` | Check network/auth for the reported GitHub CLI. |
 | `8` | `BLOCKED: NAME did not sign off` | Inspect the linked reviewer check run or review comment, remediate, and restart watcher. |

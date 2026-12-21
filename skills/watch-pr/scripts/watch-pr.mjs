@@ -24,6 +24,7 @@ import {
   parsePrTarget,
   parseSeconds,
   resolveGitHubCli,
+  resolveHeadCommit,
   settingsFor,
 } from "./repo-config.mjs";
 import { actionableThreads, unaddressedIssueComments } from "./threads.mjs";
@@ -39,7 +40,7 @@ import {
   verdictFields,
 } from "./verdict.mjs";
 
-const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA] [--required-checks-only] [--once]
+const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only] [--once]
        watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
 
 Waits until the pull request is ready to merge or blocked. The last output is the verdict.
@@ -49,21 +50,21 @@ Waits until the pull request is ready to merge or blocked. The last output is th
   --timeout               give up after this many seconds; defaults to configured timeoutSeconds
                           or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --interval              ${POLL_INTERVAL_HELP}
-  --sha                   evaluate only once the pull request head is this commit, full or short
+  --sha                   evaluate only once the pull request head is this commit (HEAD, or 7 to 40 hex digits)
   --required-checks-only  treat non-required checks as optional when pending or cancelled
                           (requires branch protection or rulesets to declare required checks)
   --once                  print the current verdict and exit; multiple PRs print one line each
   --json                  with --once, print a verdict object (array for multiple PRs)
 
 Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
-4 failed checks, 5 still waiting (timeout, --once, or a head that has not reached --sha), 6 draft,
+4 failed checks, 5 still waiting (timeout, --once, or --sha not reached / absent on GitHub), 6 draft,
 closed, changes requested, approval required or behind base, 7 GitHub query failed, 8 a required
 reviewer did not sign off, 9 unknown, 64 usage.
 `;
 
 class UsageError extends Error {}
 
-async function parse(argv) {
+async function parse(argv, env) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -98,9 +99,18 @@ async function parse(argv) {
     if (resolved.error) throw new UsageError(resolved.error);
     prs.push(resolved.pr);
   }
-  const sha = values.sha?.toLowerCase();
-  if (sha !== undefined && !/^[0-9a-f]{7,40}$/.test(sha)) {
-    throw new UsageError(`--sha must be the 7 to 40 hex digits of a commit, not: ${values.sha}`);
+  let sha;
+  if (values.sha !== undefined) {
+    if (values.sha === "HEAD") {
+      const resolved = await resolveHeadCommit({ env });
+      if (resolved.error) throw new UsageError(resolved.error);
+      sha = resolved.sha;
+    } else {
+      sha = values.sha.toLowerCase();
+      if (!/^[0-9a-f]{7,40}$/.test(sha)) {
+        throw new UsageError(`--sha must be HEAD or the 7 to 40 hex digits of a commit, not: ${values.sha}`);
+      }
+    }
   }
   return {
     prs,
@@ -114,7 +124,7 @@ async function parse(argv) {
 }
 
 async function main(argv, env) {
-  const options = await parse(argv);
+  const options = await parse(argv, env);
   if (options === null) {
     process.stdout.write(USAGE);
     return 0;
@@ -172,6 +182,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   // With --sha, GitHub can still report the head before the push for a few
   // seconds; nothing is judged until the requested commit is the head.
   let headReached = sha === undefined;
+  let checkedMissingCommit = false;
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
   const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
@@ -193,8 +204,9 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       if (facts.head.startsWith(sha)) {
         headReached = true;
       } else if (initialObservedHead === null || facts.head === initialObservedHead) {
+        const repeatedWaitingHead = initialObservedHead !== null;
         initialObservedHead ??= facts.head;
-        return { ...view, waitingForHead: true };
+        return { ...view, waitingForHead: true, repeatedWaitingHead };
       } else {
         headReached = true;
         supersededShaMove = { from: initialObservedHead, to: facts.head };
@@ -313,8 +325,22 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         if (view.waitingForHead) {
           const [requested, current] = displayShas(sha, view.facts.head);
           const reason = `the head to reach ${requested}: now ${current}`;
-          if (once || timedOut()) {
-            const outcome = stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`);
+          let outcome = once || timedOut()
+            ? stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`)
+            : null;
+          if (!outcome && view.repeatedWaitingHead && !checkedMissingCommit &&
+              sha.length === 40 && sha.startsWith(view.facts.head.slice(0, 7))) {
+            const exists = await github.commitExists(pr, sha);
+            checkedMissingCommit = true;
+            if (!exists) {
+              outcome = {
+                kind: "blocked",
+                exitCode: EXIT.timeout,
+                reason: `--sha ${sha} does not exist on GitHub; PR head is ${view.facts.head} (pass --sha HEAD or a git-provided commit ID)`,
+              };
+            }
+          }
+          if (outcome) {
             const fields = { ...verdictFields(view, outcome), expectedHead: sha };
             return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
           }
