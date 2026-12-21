@@ -24,7 +24,7 @@ Versions at the last verification. Treat them as floors too, and resolve the cur
 | `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable`, `pi-env`, and `chord` | `1.10.0`. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
 | TypeBox bundled with Pi | `dependencies.typebox` in the selected `pi-coding-agent` package pins the exact version. Resolve `typebox` from that package on each host. Use APIs present in both copies for shared code. |
 | Node and npm | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 || ^24.22.3 || >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 || >=26.13.1`; the current Node 24 release is `24.24.0`, and npm is `12.2.3`. Node `24.24.0` bundles npm `11.21.3`. |
-| `@fitchmultz/pi-subagents` | `0.52.162` on npm; `0.52.163` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-authoring-guide.md#optional-subagents-overseer). |
+| `@fitchmultz/pi-subagents` | `0.52.170` on npm; `0.52.171` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-authoring-guide.md#optional-subagents-overseer). |
 | `@fitchmultz/pi-change-working-dir` | `0.6.2` on npm; `0.6.3` on the archived Git repository's `main`. Use the standalone package on official Pi. Fitch Pi's CLI supplies the actively maintained built-in extension. |
 | `oxlint`, `tsrs`, `oxfmt` | `1.98.0`, `7.1.0`, `0.83.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
 | TypeScript (`tsc`) | `7.1.2` |
@@ -130,7 +130,7 @@ Give official Pi a complete path for the same capability, such as running the to
 
 ## After official Pi 1.10.0
 
-This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers both changes merged through Upstream `a48e3bd958` and fork-specific behavior, such as preserving shell scrollback when `Ctrl+G` opens the external editor.
+This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers both changes merged through Upstream `dadd95045c` and fork-specific behavior, such as preserving shell scrollback when `Ctrl+G` opens the external editor.
 
 | Surface | Official Pi `1.10.0` or published companion | Synced fork |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers
 | [Google AI Ultra](provider-model-guide.md#google-ai-ultra-plan) | Defaults to Hydrogen. | Defaults to Helium. For GenerateContent and Vertex, use [catalog flags](provider-model-guide.md#gemini-helium) for versionless names. |
 | [Request identity](provider-model-guide.md#auth-and-model-runtime-rules) | No automatic product suffix. | Client-specific `User-Agent` suffixes. Custom MCP hosts can also supply [OAuth fetch](runtime-authoring-guide.md#native-tools-and-deferred-tool-discovery). |
 | [Durable](runtime-authoring-guide.md#optional-durable-integration) | No nested subject or script parking. | Abort returns withdrawn inputs. Successful nested calls can supply outcomes to subject callbacks. Codemode can suspend the VM while all nested calls are parked. |
-| [Chord](runtime-authoring-guide.md#chord-remote-contracts) | Member and derive watches reject on initial failure. | Without a first value they wait through failures until a value, end or abort. |
+| [Chord](runtime-authoring-guide.md#chord-remote-contracts) | Member and derive watches reject on initial failure; store schema is version 3. | Without a first value they wait through failures until a value, end or abort; store schema is version 4 (v3 refuses stores opened by v4). |
 
 ## Shared contracts
 
