@@ -130,7 +130,7 @@ Give official Pi a complete path for the same capability, such as running the to
 
 ## After official Pi 1.10.0
 
-This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers both changes merged through Upstream `a48e3bd958` and fork-specific behavior, such as preserving shell scrollback when `Ctrl+G` opens the external editor.
+This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers both changes merged through Upstream `dadd95045c` and fork-specific behavior, such as preserving shell scrollback when `Ctrl+G` opens the external editor.
 
 | Surface | Official Pi `1.10.0` or published companion | Synced fork |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ This table compares official Pi `1.10.0` with current Fitch Pi `main`. It covers
 | [Google AI Ultra](provider-model-guide.md#google-ai-ultra-plan) | Defaults to Hydrogen. | Defaults to Helium. For GenerateContent and Vertex, use [catalog flags](provider-model-guide.md#gemini-helium) for versionless names. |
 | [Request identity](provider-model-guide.md#auth-and-model-runtime-rules) | No automatic product suffix. | Client-specific `User-Agent` suffixes. Custom MCP hosts can also supply [OAuth fetch](runtime-authoring-guide.md#native-tools-and-deferred-tool-discovery). |
 | [Durable](runtime-authoring-guide.md#optional-durable-integration) | No nested subject or script parking. | Abort returns withdrawn inputs. Successful nested calls can supply outcomes to subject callbacks. Codemode can suspend the VM while all nested calls are parked. |
-| [Chord](runtime-authoring-guide.md#chord-remote-contracts) | Member and derive watches reject on initial failure. | Without a first value they wait through failures until a value, end or abort. |
+| [Chord](runtime-authoring-guide.md#chord-remote-contracts) | Member and derive watches reject on initial failure; store schema is version 3. | Without a first value they wait through failures until a value, end or abort; store schema is version 4 (v3 refuses stores opened by v4). |
 
 ## Shared contracts
 
