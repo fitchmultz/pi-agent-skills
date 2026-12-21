@@ -257,7 +257,8 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     await github.resolveWorkflowRefs(pr, facts);
     if ((!facts.mergeHead && !facts.staleMerge) || !facts.defaultHead) return;
     const comparison = facts.mergeState !== "BEHIND" && await cached(
-      comparisons, `${facts.baseHead}...${facts.head}:${facts.baseSnapshot}`, () => github.workflowComparison(pr, facts),
+      comparisons, `${facts.baseHead}...${facts.head}:${facts.baseSnapshot}:${facts.staleBase}`,
+      () => github.workflowComparison(pr, facts),
     );
     const { canInferPr = false, tree } = comparison || {};
     if (!facts.mergeHead && !tree) return;

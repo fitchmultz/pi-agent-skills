@@ -1354,8 +1354,9 @@ test("merge verification follows the PR base branch when baseRefOid lags behind"
 const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
 
 function intermediateBase(snapshot = "mid", tip = BASE) {
+  const pullRequest = open({ baseRefOid: snapshot, baseRef: ref(tip) });
   return {
-    pullRequest: open({ baseRefOid: snapshot, baseRef: ref(tip) }),
+    pullRequest, mergeRef: pullRequest.potentialMergeCommit,
     comparison: { ...comparison(2, tip), merge_base_commit: { sha: OLD } },
     workflowHistory: { [tip]: [commit(tip, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")] },
     workflowTrees: { [HEAD]: "same" },
@@ -1366,7 +1367,7 @@ function intermediateBase(snapshot = "mid", tip = BASE) {
 
 test("a test merge on an intermediate base is valid only on the unchanged first-parent path", async () => {
   const state = intermediateBase();
-  const ready = await watch([{ ...state, mergeRef: state.pullRequest.potentialMergeCommit }]);
+  const ready = await watch([state]);
   assert.equal(ready.code, 0, ready.out);
 
   const [tip, mid, ancestor] = state.workflowHistory[BASE];
@@ -1384,6 +1385,44 @@ test("a test merge on an intermediate base is valid only on the unchanged first-
     assert.equal(unknown.code, 9, unknown.out);
     assert.match(unknown.lines[0], /cannot verify the merge/);
   }
+});
+
+test("the test merge can lag the tip independently of the recorded PR base", async () => {
+  const state = intermediateBase();
+  const [tip, , ancestor] = state.workflowHistory[BASE];
+  const mid = commit("mid", "snapshot", "same");
+  const snapshot = commit("snapshot", OLD, "same");
+  const pr = {
+    ...state, pullRequest: { ...state.pullRequest, baseRefOid: "snapshot" },
+    comparison: { ...comparison(3), merge_base_commit: { sha: OLD } },
+    workflowHistory: { [BASE]: [tip, mid, snapshot, ancestor] },
+  };
+  for (const baseRefOid of ["snapshot", BASE]) {
+    const ready = await watch([{ ...pr, pullRequest: { ...pr.pullRequest, baseRefOid } }]);
+    assert.equal(ready.code, 0, ready.out);
+  }
+
+  const offChain = merge("off-chain", "side");
+  const unrelated = { ...pr, pullRequest: { ...pr.pullRequest, potentialMergeCommit: offChain }, mergeRef: offChain };
+  const wrongHead = merge("stale", "mid", "other");
+  for (const change of [
+    { mergeRef: null }, { mergeRef: merge("different", "mid") }, { mergeRef: merge("merge", "snapshot") },
+    { mergeRef: merge("merge", "mid", "other") },
+    { pullRequest: { ...pr.pullRequest, potentialMergeCommit: wrongHead }, mergeRef: wrongHead },
+    { pullRequest: { ...pr.pullRequest, baseRefOid: "unrelated" } },
+    unrelated,
+    { comparison: { ...comparison(4), merge_base_commit: { sha: OLD } },
+      workflowHistory: { [BASE]: [commit(BASE, "edit", "same"), commit("edit", "mid", "edited"), mid, snapshot, ancestor] } },
+  ]) {
+    const unknown = await watch([{ ...pr, ...change }]);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.match(unknown.lines[0], /cannot verify the merge/);
+  }
+
+  const pending = { ...pr, checkRuns: [...reviewersPassed(), check("build", null)] };
+  const changed = await watch([pending, unrelated], { args: ["--timeout", "120"] });
+  assert.equal(changed.code, 9, changed.out);
+  assert.match(verdict(changed)[0], /cannot verify the merge/);
 });
 
 test("cached workflow history proves only the same recorded base on a connected tip", async () => {
@@ -1414,6 +1453,7 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
   const history = [commit(BASE, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")];
   const state = {
     pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: stale, changedFiles: 1 }),
+    mergeRef: stale,
     comparison: { ...comparison(2), merge_base_commit: { sha: OLD } },
     workflowHistory: { [BASE]: history },
     workflowTrees: { [HEAD]: "same" },
@@ -1423,12 +1463,11 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
     },
     prFiles: [{ filename: "src/main.ts" }], checkRuns: reviewersPassed(), runs: [ciRun("pull_request", "success", [])],
   };
-  for (const mergeRef of [null, stale]) {
-    const ready = await watch([{ ...state, mergeRef }], { subprocess: mergeRef === null });
-    assert.equal(ready.code, 0, ready.out);
-    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
-  }
+  const ready = await watch([state], { subprocess: true });
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
   for (const change of [
+    { mergeRef: null },
     { workflowTrees: {} }, { workflowTrees: { [HEAD]: "edited" } },
     { workflowHistory: { [BASE]: [history[0], commit("mid", OLD, "edited"), history[2]] } },
     { workflowHistory: { [BASE]: [history[0], history[2]] } },
