@@ -77,7 +77,7 @@ Sources: fork `src/core/{extensions/types,agent-session,scoped-instructions,tool
 - Prefer `create*Tool()` for SDK custom tools or when adapting an `AgentTool`.
 - Bash overrides that use `createBashToolDefinition`/`createBashTool` inherit session env injection (`PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`) unless `exposeSessionEnvironment: false` disables it or custom operations replace the env entirely; user-entered `!`/`!!` commands never receive these variables. Fork `background_command` bypasses `user_bash` but receives this injection unless `exposeSessionEnvironment: false`.
 - Use built-in operation interfaces (`ReadOperations`, `BashOperations`, etc.) or `spawnHook` for remotes, sandboxes, and wrappers.
-- Test custom path probes with a missing and an inaccessible exact spelling. On the fork, reject with code `ENOENT` for missing `read`/`edit` (`access`) and `grep` (`isDirectory`); return `false` from `exists` for missing `ls`/`find`. A file is a valid `isDirectory: false` answer. Propagate other errors. See [native file paths](runtime-authoring-guide.md#native-file-paths).
+- Test custom path probes with a missing and an inaccessible exact spelling. On both hosts, reject with code `ENOENT` for missing `read`/`edit` (`access`) and `grep` (`isDirectory`); return `false` from `exists` for missing `ls`/`find`. A file is a valid `isDirectory: false` answer. Propagate other errors. See [native file paths](runtime-authoring-guide.md#native-file-paths).
 - Use `createLocalBashOperations()` instead of reimplementing local shell/process-tree behavior.
 - Built-in result/details shape is preserved.
 - Prompt metadata is re-declared; it is not inherited.

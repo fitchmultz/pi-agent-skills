@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@dagrejs/graphlib": "4.1.0",
-    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "fast-xml-parser": "5.12.1",
     "filing-cabinet": "6.0.0",
     "iconv-lite": "0.7.3",
