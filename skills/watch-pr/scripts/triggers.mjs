@@ -125,6 +125,7 @@ function filtersOf(event, filters) {
 
 const KEY = /^("[^"]*"|'[^']*'|[^\s:'"&*!|>{[-][^:]*?)\s*:(?:\s+(.*))?$/;
 const isItem = (text) => /^-(\s|$)/.test(text);
+const isFlowCollection = (text) => text[0] === "[" || text[0] === "{";
 
 function readOn(text, selectedEvent) {
   const lines = [];
@@ -142,7 +143,7 @@ function readOn(text, selectedEvent) {
   // A tab elsewhere in the file, such as in a job's script, does not change the triggers.
   if (section.some((line) => line.tab)) throw new Unreadable("tab indentation");
   const rest = section[0].text.replace(/^[^:]*:/, "").trim();
-  if (rest !== "" || section.length === 1 || isItem(section[1].text)) {
+  if (rest !== "" || section.length === 1 || isItem(section[1].text) || isFlowCollection(section[1].text)) {
     const [value, next] = mappingValue(section, 0, rest);
     if (next !== section.length) throw new Unreadable("unexpected indentation");
     return eventsOf(value);
@@ -189,10 +190,10 @@ function mappingValue(lines, at, rest) {
     const nested = child !== undefined && (child.indent > lines[at].indent ||
       (child.indent === lines[at].indent && isItem(child.text) && !isItem(lines[at].text)));
     if (!nested) return [null, next];
-    if (child.text.startsWith("[") || child.text.startsWith("{")) return mappingValue(lines, next, child.text);
+    if (isFlowCollection(child.text)) return mappingValue(lines, next, child.text);
     return block(lines, next);
   }
-  if (rest[0] === "[" || rest[0] === "{") {
+  if (isFlowCollection(rest)) {
     // A flow collection may continue on the following lines.
     while (!balanced(rest) && next < lines.length) {
       rest += ` ${lines[next].text}`;

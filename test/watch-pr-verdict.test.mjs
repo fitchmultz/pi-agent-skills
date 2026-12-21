@@ -1804,6 +1804,15 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });
 
+test("flow collections below on identify pull request events and filters", () => {
+  const classify = (events) => classifyWorkflow(
+    { event: "pull_request", text: `on:\n  ${events}\n` }, "main", { changedFiles: ["README.md"] },
+  );
+  assert.equal(classify("{pull_request: {paths: ['src/**']}}"), "never");
+  assert.equal(classify("[push, workflow_dispatch]"), "never");
+  assert.equal(classify("[push, pull_request]"), "always");
+});
+
 test("flow collections below trigger keys preserve branch and path filters", () => {
   const text = `on:
   pull_request:
