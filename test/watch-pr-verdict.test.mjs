@@ -1562,6 +1562,14 @@ test("an advancing base preserves path skips only across an unchanged workflow h
   const history = advanced.calls.filter(({ argv }) => argv.some((arg) => arg.startsWith("tip=")));
   assert.deepEqual(history.map(({ argv }) => argv.find((arg) => arg.startsWith("tip="))), [`tip=${BASE}`, `tip=${OLD}`, "tip=next"]);
   assert.ok(history.at(-1).argv.includes("count=1"));
+  // A recorded snapshot tracking each new tip must also reuse the previous walk.
+  const tracking = await watch([
+    { ...pending, pullRequest: openedBehind.pullRequest },
+    { ...next, pullRequest: { ...next.pullRequest, baseRefOid: "next" } },
+  ], { args: ["--timeout", "120"] });
+  assert.equal(tracking.code, 0, tracking.out);
+  const read = tracking.calls.find(({ argv }) => argv.includes("tip=next"));
+  assert.equal(read.argv.find((arg) => arg.startsWith("count=")), "count=1");
   const edited = await watch([pending, {
     ...next, workflowHistory: { ...next.workflowHistory, next: [commit("next", BASE, "edited")] },
   }], { args: ["--timeout", "120"] });
