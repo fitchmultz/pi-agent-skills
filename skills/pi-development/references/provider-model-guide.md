@@ -253,6 +253,17 @@ These fork additions and carried upstream-draft ports are present at the pinned 
 
   Observe the same raw hook/callback and use an existing guarded UI surface with cleanup, or keep normal working status. Do not require the fork flag/subscription, invent a new event or private session access, or claim actual server progress was qualified by source checks. Sources: `packages/ai/src/api/openai-completions.ts`, `src/core/{sdk,agent-session,prompt-progress}.ts`.
 
+### Assistant stream timing
+
+Both hosts can report `durationMs` on the final assistant message, including errors. On the fork, inspect optional `AssistantMessage.streamTiming`<!-- fork-only --> (`AssistantStreamTiming`<!-- fork-only -->) to locate a stall. Times use the stream’s monotonic clock and include local processing. Missing means unobserved, not zero. A steered successor starts a new clock.
+
+- `firstResponseMs`<!-- fork-only --> is the first observed HTTP response, even a failed attempt. A WebSocket start does not count.
+- `firstOutputMs`<!-- fork-only --> and `lastOutputMs`<!-- fork-only --> track nonempty text, thinking or tool argument deltas and tool call starts. `maxOutputGapMs`<!-- fork-only --> measures only gaps **between** updates. For the trailing wait, subtract `lastOutputMs` from `durationMs`.
+- `retryCount`<!-- fork-only --> counts provider retries after backoff. `retryDelayMs` includes interrupted waits. Neither covers agent retries or route changes.
+- On Google Interactions and Codex Responses, `lastEventMs`<!-- fork-only --> includes lifecycle and error events. `terminal` describes the stream ending (`completed`, `error`, `eof` or `interrupted`), not generation success. Check `stopReason` for the outcome.
+
+Keep these diagnostics out of provider replay. On official Pi, time observed `message_update` deltas and tool call starts locally if you need gaps; leave unobserved transport details unknown. See `docs/message-types.md#stream-timing`<!-- fork-only -->.
+
 ### Responses WebSockets and live steering
 
 On the fork, `openai-responses` can use WebSockets for `openai` and the Cloudflare AI Gateway [OpenAI passthrough](https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/#openai-responses-api) at `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openai`. A gateway BYOK alias must be absent or `default`; named aliases stay on HTTP. The gateway’s `/compat` route and gateway cache warming stay on HTTP. Explicit SSE, a caller’s custom fetch, background requests and provider summaries also exclude this transport. The SDK’s own transport and command-auth observation preserve eligibility.
