@@ -263,7 +263,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     );
     const { canInferPr = false, tree } = comparison || {};
     if (!facts.mergeHead && !tree) return;
-    const source = facts.mergeHead ?? `${facts.head}:${facts.baseHead}:${tree}`;
+    const source = facts.mergeHead ?? `${facts.head}:${facts.baseHead}:${tree}:${facts.staleMerge}`;
     const files = await cached(workflowFiles, `${source}:${facts.defaultHead}:${canInferPr}`,
       () => github.workflowFiles(pr, { ...facts, canInferPr, tree }));
     if (!files) return;

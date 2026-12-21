@@ -86,12 +86,14 @@ if (argv[1] === "graphql") {
     // GitHub lists tree entries in name order.
     const tree = (key) => {
       const sha = field(key).split(":")[0];
+      if (state.workflowTrees?.[sha] === null) return null;
       const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
       const entries = Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } }));
       return { oid: state.workflowTrees?.[sha], entries };
     };
     print({ data: { repository: {
       ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
+      ...(field("checkStale") === "true" ? { stale: { oid: tree("stale")?.oid } } : {}),
       pull_request: tree("source"), pull_request_target: tree("target"),
       ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
     } } });
