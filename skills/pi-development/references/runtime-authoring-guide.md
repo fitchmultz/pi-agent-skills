@@ -190,7 +190,7 @@ On both hosts, keep a leading `@` and Unicode spaces. `write` uses the given spe
 
 Only absence permits another spelling. Local lookup uses `lstat`: even a directory or dangling link wins. Custom `access` (read/edit) and `isDirectory` (grep) reject with code `ENOENT` for absence; `exists` (ls/find) returns `false`. A false directory test means a file, not absence. Propagate errors such as `ENOTDIR` and permission denial for the spelling that failed.
 
-Extension and resource paths also preserve Unicode spaces. A custom operations backend sees the resolved path, not the original argument. Sources: `src/core/tools/{path-utils,read,edit,write,ls,grep,find}.ts`.
+Extension and resource paths also preserve internal Unicode spaces. A custom operations backend sees the resolved path, not the original argument. Only the CLI attachment syntax consumes a leading `@`: pass `@@types/global.d.ts` on the command line to attach `@types/global.d.ts`. The editor’s [completion trigger](tui-authoring-guide.md#editor-shortcuts-autocomplete-and-raw-input) is separate. Sources: `src/cli/args.ts` and `src/core/tools/{path-utils,read,edit,write,ls,grep,find}.ts`.
 
 ### File operations and deferred discovery
 

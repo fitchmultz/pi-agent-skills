@@ -15,7 +15,7 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
 - Every extension supports both distributions. A matching version string does not make them the same artifact.
 - Do not write code, shims, or fallbacks for anything older than a floor.
-- Official Pi `1.11.0` is Upstream `968e93846beaa5c881d32ed95dd8b7be072e323f`. See [changes after the release](#after-official-pi-1110) and the stamped fork’s `FORK.md` for the merged baseline and retained differences.
+- Official Pi `1.11.0` is Upstream `968e93846beaa5c881d32ed95dd8b7be072e323f`. The fork includes that release and later changes through Upstream `617e7da0bd6958c390fb4c2fa78b03a7fb4313e1`. See [fork-only capabilities](#fork-only-capabilities) and the stamped fork’s `FORK.md` for retained differences.
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
@@ -132,15 +132,7 @@ Detect a fork seam structurally at the call site, as `pi-subagents` does:
 
 Give official Pi a complete path for the same capability, such as running the tool in the foreground. Reach fork-only exports through the loaded module object, because official types reject a named import of them (`TS2305`).
 
-## After official Pi 1.11.0
-
-Official Pi `1.11.0` and the stamped fork share changes through Upstream `dadd95045c`. Check these remaining differences separately from the fork inventory.
-
-| Surface | Official Pi `1.11.0` or published companion | Synced fork |
-| --- | --- | --- |
-| [External editor](tui-authoring-guide.md#editor-shortcuts-autocomplete-and-raw-input) | Fullscreen `Ctrl+G` clears scrollback before printing the transcript. | Preserves earlier shell scrollback. |
-| [Request identity](provider-model-guide.md#auth-and-model-runtime-rules) | Adds the client token to first-party requests only. | Also appends it for other destinations. |
-| [Durable](runtime-authoring-guide.md#optional-durable-integration) | Code mode module version 3. | Module version 5. Match the recorded runtime before resuming. |
+The fork preserves earlier shell scrollback when opening the [external editor](tui-authoring-guide.md#editor-shortcuts-autocomplete-and-raw-input) in fullscreen; official Pi clears it. For [Durable](runtime-authoring-guide.md#optional-durable-integration), match the recorded code mode module before resuming: version 5 on the fork, 3 in the published companion.
 
 ## Shared contracts
 
