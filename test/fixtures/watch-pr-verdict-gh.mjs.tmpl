@@ -45,7 +45,8 @@ const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(na
 const query = input?.query ?? field("query") ?? "";
 if (query.includes("reviewThreads")) writeFileSync(counter, String(++poll));
 const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
-if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint))) {
+if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint)) &&
+    (!state.fail.query || query.includes(state.fail.query))) {
   if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
   failure(state.fail);
 }
@@ -99,6 +100,10 @@ if (argv[1] === "graphql") {
     } } });
   } else if (query.includes("object(expression")) {
     print({ data: { repository: { object: state.mergeRef ?? null } } });
+  } else if (query.includes("object(oid:$oid)")) {
+    const oid = field("oid");
+    const commit = state.commitObjects && oid in state.commitObjects ? state.commitObjects[oid] : null;
+    print({ data: { repository: { object: commit } } });
   } else if (query.includes("headRefOid")) {
     print(pullRequest({
       state: state.pullRequest.state,
