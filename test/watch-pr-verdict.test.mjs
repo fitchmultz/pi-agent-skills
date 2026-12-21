@@ -188,12 +188,14 @@ function createVerdictCliHandler(polls = [], fail) {
           } else if (query.includes("pull_request:object(expression")) {
             const tree = (key) => {
               const sha = field(key).split(":")[0];
+              if (state.workflowTrees?.[sha] === null) return null;
               const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
               const entries = Object.entries(workflows).sort().map(([name, text]) => ({ name, type: "blob", object: { text } }));
               return { oid: state.workflowTrees?.[sha], entries };
             };
             print({ data: { repository: {
               ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
+              ...(field("checkStale") === "true" ? { stale: { oid: tree("stale")?.oid } } : {}),
               pull_request: tree("source"), pull_request_target: tree("target"),
               ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
             } } });
@@ -1385,6 +1387,67 @@ test("a test merge on an intermediate base is valid only on the unchanged first-
     assert.equal(unknown.code, 9, unknown.out);
     assert.match(unknown.lines[0], /cannot verify the merge/);
   }
+});
+
+function editedWorkflows() {
+  const state = intermediateBase();
+  const edited = { "ci.yml": "on: pull_request" };
+  return {
+    ...state,
+    workflowTrees: { [HEAD]: "edited", merge: "edited", [BASE]: "same" },
+    workflowsByRevision: { [HEAD]: edited, merge: edited, [BASE]: { "ci.yml": "on: push" } },
+  };
+}
+
+test("a matching stale test merge verifies the PR's edited workflow triggers", async () => {
+  const state = editedWorkflows();
+  const ready = await watch([state], { subprocess: true });
+  assert.equal(ready.code, 0, ready.out);
+  assert.match(ready.lines[0], /^READY/);
+
+  const waiting = await watch([{ ...state, runs: [] }]);
+  assert.equal(waiting.code, 5, waiting.out);
+  assert.match(waiting.lines[0], /no run of 1 workflow \(ci.yml\)/);
+
+  const added = { ...state.workflowsByRevision[HEAD], "extra.yml": "on: pull_request" };
+  const withAddition = await watch([{
+    ...state, workflowsByRevision: { ...state.workflowsByRevision, [HEAD]: added, merge: added },
+  }]);
+  assert.equal(withAddition.code, 5, withAddition.out);
+  assert.match(withAddition.lines[0], /no run of 1 workflow \(extra.yml\)/);
+});
+
+test("edited workflows require an intact base history and a matching, readable test-merge tree", async () => {
+  const state = editedWorkflows();
+  const [, mid, ancestor] = state.workflowHistory[BASE];
+  for (const change of [
+    { workflowTrees: { ...state.workflowTrees, merge: "different" } },
+    { workflowTrees: { ...state.workflowTrees, merge: null } },
+    { workflowTrees: { ...state.workflowTrees, [HEAD]: null, merge: null } },
+    { workflowHistory: { [BASE]: [commit(BASE, "mid", "changed"), mid, ancestor] } },
+    { pullRequest: { ...state.pullRequest, potentialMergeCommit: null }, mergeRef: null },
+  ]) {
+    const unknown = await watch([{ ...state, ...change }]);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.match(unknown.lines[0], /^UNKNOWN: cannot verify the merge/);
+  }
+});
+
+test("a replaced stale test merge invalidates edited workflow proof during and between polls", async () => {
+  const state = editedWorkflows();
+  const replacement = merge("replacement", "mid");
+  const moved = await watch([{ ...state, confirmMerge: replacement, mergeRef: null }]);
+  assert.equal(moved.code, 5, moved.out);
+  assert.match(moved.lines[0], /workflow revision changed during the read/);
+
+  const pending = { ...state, checkRuns: [...reviewersPassed(), check("build", null)] };
+  const changed = {
+    ...state, pullRequest: { ...state.pullRequest, potentialMergeCommit: replacement }, mergeRef: replacement,
+    workflowTrees: { ...state.workflowTrees, replacement: "different" },
+  };
+  const unknown = await watch([pending, changed], { args: ["--timeout", "120"] });
+  assert.equal(unknown.code, 9, unknown.out);
+  assert.match(verdict(unknown)[0], /cannot verify the merge/);
 });
 
 test("the test merge can lag the tip independently of the recorded PR base", async () => {

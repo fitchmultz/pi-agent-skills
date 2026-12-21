@@ -72,10 +72,12 @@ const BASE_HISTORY = `query($owner:String!,$repo:String!,$tip:GitObjectID!,$coun
     history(first:$count){nodes{oid parents(first:1){nodes{oid}} file(path:".github/workflows"){oid}}}
   }}}
 }`;
-const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$source:String!,$target:String!,$base:String!,$checkBase:Boolean!,$canInferPr:Boolean!){
+const WORKFLOWS = `query($owner:String!,$repo:String!,$head:String!,$source:String!,$target:String!,$base:String!,
+  $checkBase:Boolean!,$canInferPr:Boolean!,$stale:String,$checkStale:Boolean!){
   repository(owner:$owner,name:$repo){
     head:object(expression:$head) @skip(if:$canInferPr){...workflows}
     pull_request:object(expression:$source){...workflows}
+    stale:object(expression:$stale) @include(if:$checkStale){... on Tree{oid}}
     pull_request_target:object(expression:$target){...workflows}
     base:object(expression:$base) @include(if:$checkBase){...workflows}
   }
@@ -407,17 +409,22 @@ export function createGitHub(executableOrClient, options) {
      * Enterprise Server releases use the PR base. Inspect both candidates there.
      * https://docs.github.com/en/enterprise-server@3.19/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
      */
-    async workflowFiles(pr, { head, mergeHead, defaultHead, baseHead, canInferPr, tree, url }) {
+    async workflowFiles(pr, { head, mergeHead, staleMerge, defaultHead, baseHead, canInferPr, tree, url }) {
       const result = await client.graphql(WORKFLOWS, {
         owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, canInferPr,
         source: `${mergeHead ?? head}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
+        stale: staleMerge ? `${staleMerge}:.github/workflows` : undefined, checkStale: Boolean(staleMerge),
         base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
-      // Without a current merge, use the head only when its actual workflow
-      // tree is identical to every base tree back through the merge base.
-      if (!mergeHead && (!tree || repository.pull_request?.oid !== tree || !repository.pull_request.entries)) return null;
+      // With unchanged base history, PR edits are safe to read from the head
+      // only if the test merge on that history preserved its exact tree.
+      if (!mergeHead) {
+        const source = repository.pull_request;
+        if (!tree || !source?.oid || !source.entries) return null;
+        if (source.oid !== tree && (!staleMerge || repository.stale?.oid !== source.oid)) return null;
+      }
       const files = (tree, event, canInfer = false) => (tree?.entries ?? [])
         .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
         .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));
