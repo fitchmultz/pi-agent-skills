@@ -1398,15 +1398,17 @@ test("the test merge can lag the tip independently of the recorded PR base", asy
     workflowHistory: { [BASE]: [tip, mid, snapshot, ancestor] },
   };
   for (const baseRefOid of ["snapshot", BASE]) {
-    const ready = await watch([{ ...pr, pullRequest: { ...pr.pullRequest, baseRefOid } }]);
-    assert.equal(ready.code, 0, ready.out);
+    for (const mergeRef of [null, pr.mergeRef]) {
+      const ready = await watch([{ ...pr, mergeRef, pullRequest: { ...pr.pullRequest, baseRefOid } }]);
+      assert.equal(ready.code, 0, ready.out);
+    }
   }
 
   const offChain = merge("off-chain", "side");
   const unrelated = { ...pr, pullRequest: { ...pr.pullRequest, potentialMergeCommit: offChain }, mergeRef: offChain };
   const wrongHead = merge("stale", "mid", "other");
   for (const change of [
-    { mergeRef: null }, { mergeRef: merge("different", "mid") }, { mergeRef: merge("merge", "snapshot") },
+    { mergeRef: merge("different", "mid") }, { mergeRef: merge("merge", "snapshot") },
     { mergeRef: merge("merge", "mid", "other") },
     { pullRequest: { ...pr.pullRequest, potentialMergeCommit: wrongHead }, mergeRef: wrongHead },
     { pullRequest: { ...pr.pullRequest, baseRefOid: "unrelated" } },
@@ -1463,11 +1465,12 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
     },
     prFiles: [{ filename: "src/main.ts" }], checkRuns: reviewersPassed(), runs: [ciRun("pull_request", "success", [])],
   };
-  const ready = await watch([state], { subprocess: true });
-  assert.equal(ready.code, 0, ready.out);
-  assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  for (const mergeRef of [null, stale]) {
+    const ready = await watch([{ ...state, mergeRef }], { subprocess: mergeRef === null });
+    assert.equal(ready.code, 0, ready.out);
+    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  }
   for (const change of [
-    { mergeRef: null },
     { workflowTrees: {} }, { workflowTrees: { [HEAD]: "edited" } },
     { workflowHistory: { [BASE]: [history[0], commit("mid", OLD, "edited"), history[2]] } },
     { workflowHistory: { [BASE]: [history[0], history[2]] } },

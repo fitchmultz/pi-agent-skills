@@ -141,7 +141,7 @@ export function createGitHub(executableOrClient, options) {
     const ref = result.data.repository?.object;
     const testBase = testMergeBase(ref, head);
     facts.mergeHead = testBase === baseHead ? ref.oid : null;
-    if (testBase !== facts.staleBase || ref?.oid !== facts.staleMerge) {
+    if (ref && (testBase !== facts.staleBase || ref.oid !== facts.staleMerge)) {
       facts.staleMerge = null;
       facts.staleBase = null;
     }
