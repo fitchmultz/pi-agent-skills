@@ -926,7 +926,7 @@ test("watch-pr takes the repo timeout by default and lets --timeout override it,
   assert.match(verdict(explicit)[0], /timed out after 20 s/);
   const unlimited = await watch([pending, complete], { config, args: ["--timeout", "0"] });
   assert.equal(unlimited.code, 0, unlimited.out);
-  assert.deepEqual(unlimited.sleeps, [60_000]);
+  assert.deepEqual(unlimited.sleeps, [15_000]);
 });
 
 test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", async () => {
@@ -1502,6 +1502,24 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
     assert.equal(moved.code, 5, moved.out);
     assert.match(moved.lines[0], /changed during the read/);
   }
+});
+
+test("an intermediate base preserves proven path skips, not missing workflow runs", async () => {
+  const state = {
+    ...intermediateBase(),
+    pullRequest: open({ baseRefOid: "mid", baseRef: ref(BASE), potentialMergeCommit: merge("current"), changedFiles: 1 }),
+    workflows: {
+      ...PI_WORKFLOWS,
+      "firmware.yml": "on:\n  pull_request:\n    paths-ignore: &not-firmware\n      - '**.md'\n  push:\n    paths-ignore: *not-firmware\n",
+    },
+    prFiles: [{ filename: "README.md" }],
+    runs: [ciRun("pull_request", "success", [])],
+  };
+  const ready = await watch([state]);
+  assert.equal(ready.code, 0, ready.out);
+  const missing = await watch([{ ...state, prFiles: [{ filename: "src/main.c" }] }]);
+  assert.equal(missing.code, 5, missing.out);
+  assert.match(missing.lines[0], /no run of 1 workflow \(firmware.yml\)/);
 });
 
 test("an advancing base preserves path skips only across an unchanged workflow history and diff", async () => {
@@ -2507,25 +2525,22 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.match(paginated.out, /Grok Bot \(PR Review\)/);
 });
 
-test("watch-pr defaults --interval to 60s and clamps positive intervals below 30s to 30s without error", async () => {
+test("watch-pr starts at 15s by default and clamps explicit intervals to at least 10s", async () => {
   const pending = { pullRequest: open(), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] };
   const ready = { pullRequest: open(), checkRuns: reviewersPassed() };
 
   const clamped = await watch([pending, ready], { args: ["--interval", "5"] });
   assert.equal(clamped.code, 0, clamped.out + clamped.err);
   assert.equal(clamped.err, "");
-  assert.equal(clamped.sleeps.length, 1);
-  assert.ok(clamped.sleeps[0] >= 29_900 && clamped.sleeps[0] <= 30_000, `expected 30s clamped sleep, got ${clamped.sleeps[0]}ms`);
+  assert.deepEqual(clamped.sleeps, [10_000]);
 
   const defaultInterval = await watch([pending, ready], { args: [] });
   assert.equal(defaultInterval.code, 0, defaultInterval.out + defaultInterval.err);
-  assert.equal(defaultInterval.sleeps.length, 1);
-  assert.ok(defaultInterval.sleeps[0] >= 59_900 && defaultInterval.sleeps[0] <= 60_000, `expected 60s default sleep, got ${defaultInterval.sleeps[0]}ms`);
+  assert.deepEqual(defaultInterval.sleeps, [15_000]);
 
   const custom = await watch([pending, ready], { args: ["--interval", "45"] });
   assert.equal(custom.code, 0, custom.out + custom.err);
-  assert.equal(custom.sleeps.length, 1);
-  assert.ok(custom.sleeps[0] >= 44_900 && custom.sleeps[0] <= 45_000, `expected 45s custom sleep, got ${custom.sleeps[0]}ms`);
+  assert.deepEqual(custom.sleeps, [45_000]);
 });
 
 test("resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply", async () => {
