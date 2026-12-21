@@ -4,13 +4,14 @@
 
 import { parseArgs } from "node:util";
 import {
-  DEFAULT_INTERVAL_SECONDS,
   MAX_QUERY_FAILURES,
+  POLL_INTERVAL_HELP,
   QueryError,
   clampInterval,
   createGhClient,
   createProgressLogger,
   createRateLimitBackoff,
+  nextPollAt,
   readTogether,
   waitUntilElapsed,
 } from "./gh-client.mjs";
@@ -47,7 +48,7 @@ Waits until the pull request is ready to merge or blocked. The last output is th
   --repo                  OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
   --timeout               give up after this many seconds; defaults to configured timeoutSeconds
                           or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
-  --interval              seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
+  --interval              ${POLL_INTERVAL_HELP}
   --sha                   evaluate only once the pull request head is this commit, full or short
   --required-checks-only  treat non-required checks as optional when pending or cancelled
                           (requires branch protection or rulesets to declare required checks)
@@ -73,7 +74,7 @@ async function parse(argv) {
         owner: { type: "string" },
         pr: { type: "string" },
         timeout: { type: "string" },
-        interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
+        interval: { type: "string" },
         sha: { type: "string" },
         "required-checks-only": { type: "boolean", default: false },
         once: { type: "boolean", default: false },
@@ -104,7 +105,7 @@ async function parse(argv) {
   return {
     prs,
     timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
-    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
+    interval: values.interval === undefined ? undefined : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
     sha,
     requiredChecksOnly: values["required-checks-only"],
     once: values.once,
@@ -284,7 +285,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     }
   }
 
-  const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
+  const sleep = (deadline = nextPollAt(elapsed(), interval)) => waitUntilElapsed(deadline, { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
   const logProgress = createProgressLogger(log, elapsed);
   function queryBlocked(exitCode, reason) {
@@ -379,7 +380,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       }
       const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
       logProgress(line);
-      let wake = elapsed() + interval;
+      let wake = nextPollAt(elapsed(), interval);
       if (outcome.onlyTimedWaits) {
         const firstSeen = headFirstSeenAt.get(view.facts.head);
         const deadlines = view.reviewers

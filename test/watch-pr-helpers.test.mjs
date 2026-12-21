@@ -9,6 +9,7 @@ import {
   QueryError,
   createGhClient,
   createRateLimitBackoff,
+  nextPollAt,
   rateLimitOf,
   readTogether,
   sanitizedEnv,
@@ -156,6 +157,24 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("ordinary polls slow down at three and ten minutes unless an interval is explicit", () => {
+  for (const [elapsed, seconds] of [[0, 15], [179.9, 15], [180, 30], [599.9, 30], [600, 60], [3600, 60]]) {
+    assert.equal(nextPollAt(elapsed), elapsed + seconds);
+    assert.equal(nextPollAt(elapsed, 60), elapsed + 60);
+    assert.equal(nextPollAt(elapsed, 10), elapsed + 10);
+  }
+});
+
+test("adaptive polling preserves primary reset waits and secondary backoff", () => {
+  const now = 1_000_000;
+  const backoff = createRateLimitBackoff({ now: () => now });
+  assert.equal(backoff.onRateLimit({ kind: "primary", notBefore: now + 95_000 }).waitSeconds, 95);
+  assert.equal(backoff.onRateLimit({ kind: "primary", notBefore: now }).waitSeconds, 60);
+  const limited = { kind: "secondary", notBefore: now + 45_000 };
+  assert.equal(backoff.onRateLimit(limited).waitSeconds, 45);
+  assert.equal(backoff.onRateLimit(limited).waitSeconds, 90);
 });
 
 test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate-limit backoff", async () => {

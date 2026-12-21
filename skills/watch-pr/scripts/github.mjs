@@ -154,6 +154,9 @@ export function createGitHub(executableOrClient, options) {
   // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
   async function unchangedWorkflowTree({ owner, repo }, { baseHead, baseSnapshot, staleBase }, mergeBase, behind) {
     const missingBases = new Set(staleBase ? [staleBase, baseSnapshot] : [baseSnapshot]);
+    // The walk proves both endpoints. Only intermediate snapshots need their own cache key.
+    missingBases.delete(baseHead);
+    missingBases.delete(mergeBase);
     const key = [mergeBase, ...missingBases].join(":");
     const previous = verifiedWorkflowTips.get(key);
     if (previous?.tip === baseHead) return previous.tree;

@@ -18,9 +18,8 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 /** Consecutive failed polls before a watcher gives up. */
 export const MAX_QUERY_FAILURES = 5;
-/** Default and mandatory minimum polling interval (seconds) for GitHub API watchers. */
-export const DEFAULT_INTERVAL_SECONDS = 60;
-export const MIN_INTERVAL_SECONDS = 30;
+export const MIN_INTERVAL_SECONDS = 10;
+export const POLL_INTERVAL_HELP = `fixed seconds between polls (minimum ${MIN_INTERVAL_SECONDS}); default: 15s for 3 min, 30s until 10 min, then 60s`;
 /**
  * Per-request timeout (30s), shared with `gh` and `depot` subprocesses because
  * both CLIs leave Go `http.Client.Timeout` unset (`cli/go-gh` `pkg/api/http_client.go:129`,
@@ -38,6 +37,11 @@ const GITHUB_API_VERSION = "2022-11-28";
 
 /** Clamps any positive polling interval below the mandatory minimum up to `MIN_INTERVAL_SECONDS`. */
 export const clampInterval = (seconds) => Math.max(MIN_INTERVAL_SECONDS, seconds);
+
+/** Ordinary polls use elapsed watch time. Rate-limit waits have their own deadlines. */
+export function nextPollAt(elapsed, interval) {
+  return elapsed + (interval ?? (elapsed < 180 ? 15 : elapsed < 600 ? 30 : 60));
+}
 
 export function createProgressLogger(log, elapsed) {
   let progress, lastProgressAt;
@@ -204,8 +208,9 @@ export async function waitUntilElapsed(elapsedDeadline, { elapsed, remaining, sl
  * Shared retry and rate-limit backoff state machine for polling scripts.
  * Tracks ordinary consecutive failures, bounded single auth-recovery retries,
  * and repeated secondary rate-limit exponential backoff separately.
+ * Keep the 60s fallback for an expired reset time even during fast polling.
  */
-export function createRateLimitBackoff({ interval, maxFailures = MAX_QUERY_FAILURES, now = () => Date.now() }) {
+export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_FAILURES, now = () => Date.now() }) {
   let failures = 0;
   let authFailures = 0;
   let secondaryFailures = 0;

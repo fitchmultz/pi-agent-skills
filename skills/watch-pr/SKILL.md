@@ -13,16 +13,18 @@ Use the four read-only/helper scripts under `scripts/` instead of custom `gh` po
 
 All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and route through `watch-pr.json` (`~/.pi/agent/watch-pr.json` or `WATCH_PR_CONFIG`; see [config.example.json](config.example.json)).
 
+**Polling:** Both watchers poll every 15 seconds for the first 3 minutes, every 30 seconds until 10 minutes, then every 60 seconds. Use `--interval SECONDS` for a fixed interval (positive values below 10 clamp to 10; `--interval 60` stays fixed). Eligible GitHub REST reads reuse ETags. GitHub rate-limit waits take precedence.
+
 ## Watch a PR (`watch-pr.mjs`)
 
 Run one `background_command` watcher per PR from the pushed worktree. Use the actual Git revision, not a manually expanded short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running. Do other work or end the turn; never poll the job. On hosts without `background_command`, use `bash` with `--timeout` below the tool deadline.
 
 ```json
-{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha $(git rev-parse HEAD) --interval 60"}
+{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha $(git rev-parse HEAD)"}
 ```
 
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
-- **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha $(git rev-parse HEAD)` (wait for GitHub to reflect a fresh push; follows newer pushes automatically), `--interval 60` (default `60`, clamped `>= 30`), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
+- **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha $(git rev-parse HEAD)` (wait for GitHub to reflect a fresh push; follows newer pushes automatically), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
 - **Completion notice:** exit `0` (`READY` or `MERGED`) prints no notice body; inspect the commit via `background_command` `status` if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
 - **Merge queue:** if queued in GitHub's merge queue, the watcher stays active until `MERGED` (`0`), queue check failure (`4`), or queue ejection (`4`/`6`).
 
@@ -73,9 +75,9 @@ Prints failed jobs/steps, annotations, last N failure lines (default `20`), and 
 ## Watch a workflow run (`watch-run.mjs`)
 
 ```json
-{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-run.mjs https://github.com/OWNER/REPO/actions/runs/123 --interval 60"}
+{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-run.mjs https://github.com/OWNER/REPO/actions/runs/123"}
 ```
 
-Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--interval` (default `60`, min `30`), `--timeout` (default `3600`, `0` = unlimited), `--until-job NAME` (repeatable), `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate), `--wait-for-approval`, and `--once`.
+Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (default `3600`, `0` = unlimited), `--until-job NAME` (repeatable), `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate), `--wait-for-approval`, and `--once`.
 
 Exit codes: `0` `PASSED` / `SETTLED`, `4` `FAILED` / `CANCELLED`, `6` `BLOCKED` (deployment approval gate on this run or concurrency holder), `7` `UNKNOWN`, `8` `TIMEOUT` / `PENDING` (`--once`), `64` usage/config error.

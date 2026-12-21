@@ -6,13 +6,14 @@ import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { DepotError, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 import {
-  DEFAULT_INTERVAL_SECONDS,
   MAX_QUERY_FAILURES,
+  POLL_INTERVAL_HELP,
   QueryError,
   clampInterval,
   createGhClient,
   createProgressLogger,
   createRateLimitBackoff,
+  nextPollAt,
   waitUntilElapsed,
 } from "./gh-client.mjs";
 import {
@@ -51,7 +52,7 @@ Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a co
 
   <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
-  --interval         seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
+  --interval         ${POLL_INTERVAL_HELP}
   --timeout          give up after this many seconds; defaults to configured timeoutSeconds
                      or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
@@ -95,7 +96,7 @@ async function parse(argv) {
         repo: { type: "string" },
         owner: { type: "string" },
         run: { type: "string" },
-        interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
+        interval: { type: "string" },
         timeout: { type: "string" },
         "until-job": { type: "string", multiple: true, default: [] },
         "stop-at-waiting": { type: "boolean", default: false },
@@ -127,7 +128,7 @@ async function parse(argv) {
   return {
     target: resolved.target,
     depot,
-    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
+    interval: values.interval === undefined ? undefined : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
     timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
     untilJobs,
     stopAtWaiting: values["stop-at-waiting"] && !values["wait-for-approval"],
@@ -561,7 +562,7 @@ async function main(argv, env) {
   const elapsed = () => performance.now() / 1000 - started;
   const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
   const timedOut = () => remaining() === 0;
-  const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
+  const sleep = () => waitUntilElapsed(nextPollAt(elapsed(), interval), { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
   const logProgress = createProgressLogger(log, elapsed);
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });

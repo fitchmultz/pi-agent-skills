@@ -819,18 +819,21 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.ok(Buffer.byteLength(bounded.out) <= 2048, `expected <= 2048 bytes, got ${Buffer.byteLength(bounded.out)}`);
   assert.ok(bounded.verdict.some((line) => /^\s+\.\.\. \d+ more failed jobs$/.test(line)), bounded.out);
   assert.ok(bounded.verdict.some((line) => /^\s+\.\.\. \d+ more waiting jobs$/.test(line)), bounded.out);
+});
 
-  // Positive intervals below 30s silently clamp to 30s without error; default is 60s.
+test("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
   const inProgress = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("Build", "in_progress", null)] };
   const finished = { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] };
   const clamped = await watchRun([inProgress, finished], { args: [RUN_URL, "--interval", "5"] });
   assert.equal(clamped.code, 0, clamped.out + clamped.err);
   assert.equal(clamped.err, "");
-  assert.equal(clamped.sleeps.length, 1);
-  assert.ok(clamped.sleeps[0] >= 29_900 && clamped.sleeps[0] <= 30_000, `expected 30s clamped sleep, got ${clamped.sleeps[0]}ms`);
+  assert.deepEqual(clamped.sleeps, [10_000]);
 
-  const defaultWait = await watchRun([inProgress, finished], { args: [RUN_URL] });
+  const fixed = await watchRun([inProgress, finished], { args: [RUN_URL, "--interval", "60"] });
+  assert.equal(fixed.code, 0, fixed.out + fixed.err);
+  assert.deepEqual(fixed.sleeps, [60_000]);
+
+  const defaultWait = await watchRun([...Array(27).fill(inProgress), finished], { args: [RUN_URL] });
   assert.equal(defaultWait.code, 0, defaultWait.out + defaultWait.err);
-  assert.equal(defaultWait.sleeps.length, 1);
-  assert.ok(defaultWait.sleeps[0] >= 59_900 && defaultWait.sleeps[0] <= 60_000, `expected 60s default sleep, got ${defaultWait.sleeps[0]}ms`);
+  assert.deepEqual(defaultWait.sleeps, [...Array(12).fill(15_000), ...Array(14).fill(30_000), 60_000]);
 });

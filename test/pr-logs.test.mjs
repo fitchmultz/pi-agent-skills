@@ -392,7 +392,7 @@ test("watch-run uses Depot's parent run ID and keeps the native watcher exit cod
   const polled = await run(t, "watch-run.mjs", [depotRunUrl, "--interval", "1"], responses, { clock: true });
   assert.equal(polled.status, 0, polled.stdout);
   assert.match(polled.stdout, /^PASSED$/m);
-  assert.deepEqual(polled.sleeps, [30_000]);
+  assert.deepEqual(polled.sleeps, [10_000]);
   assert.equal(polled.calls.filter(({ key }) => key === depotCommand("run", "show", runId)).length, 1);
 });
 
