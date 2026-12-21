@@ -188,7 +188,9 @@ function mappingValue(lines, at, rest) {
     // YAML lets a sequence under a mapping key start at the key's own indentation.
     const nested = child !== undefined && (child.indent > lines[at].indent ||
       (child.indent === lines[at].indent && isItem(child.text) && !isItem(lines[at].text)));
-    return nested ? block(lines, next) : [null, next];
+    if (!nested) return [null, next];
+    if (child.text.startsWith("[") || child.text.startsWith("{")) return mappingValue(lines, next, child.text);
+    return block(lines, next);
   }
   if (rest[0] === "[" || rest[0] === "{") {
     // A flow collection may continue on the following lines.
