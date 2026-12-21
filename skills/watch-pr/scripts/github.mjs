@@ -147,11 +147,13 @@ export function createGitHub(executableOrClient, options) {
   // Equal endpoints alone miss a workflow edit followed by a revert. Follow
   // the base's first parents, not commits on branches merged along the way.
   // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
-  async function unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, behind) {
-    const previous = verifiedWorkflowTips.get(mergeBase);
+  async function unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, baseSnapshot, behind) {
+    const key = `${mergeBase}:${baseSnapshot}`;
+    const previous = verifiedWorkflowTips.get(key);
     if (previous?.tip === baseHead) return previous.tree;
     let tip = baseHead;
     let tree = previous?.tree;
+    let sawSnapshot = false;
     for (let remaining = behind + 1; remaining > 0;) {
       // The distance only sizes the read. A rewritten branch still has to
       // reach the verified tip or the merge base by exact OID.
@@ -164,9 +166,12 @@ export function createGitHub(executableOrClient, options) {
         if (commit.oid !== tip) continue;
         tree ??= commit.file?.oid;
         if (!tree || commit.file?.oid !== tree) return null;
+        if (tip === baseSnapshot) sawSnapshot = true;
+        // Only joining the exact cached tip inherits its snapshot proof.
+        if (tip === mergeBase && !sawSnapshot) return null;
         const parent = commit.parents.nodes[0]?.oid;
         if (tip === mergeBase || (previous && parent === previous.tip)) {
-          verifiedWorkflowTips.set(mergeBase, { tip: baseHead, tree, behind });
+          verifiedWorkflowTips.set(key, { tip: baseHead, tree, behind });
           return tree;
         }
         tip = parent;
@@ -246,12 +251,11 @@ export function createGitHub(executableOrClient, options) {
         const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
         if (result?.base_commit?.sha !== baseHead) return null;
         if (result.behind_by === 0) return { canInferPr: true };
-        // A PR opened behind can record the live tip rather than the common
-        // ancestor. Check every workflow tree back to the three-dot diff base.
+        // The recorded base can be anywhere between the three-dot diff base
+        // and the live tip if the branch advanced before and after opening.
         const mergeBase = result.merge_base_commit?.sha;
-        if (!mergeBase || !(result.behind_by > 0)) return null;
-        if (baseSnapshot !== mergeBase && baseSnapshot !== baseHead) return null;
-        const tree = await unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, result.behind_by);
+        if (!mergeBase || !baseSnapshot || !(result.behind_by > 0)) return null;
+        const tree = await unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, baseSnapshot, result.behind_by);
         return tree ? { canInferPr: true, tree } : null;
       } catch (error) {
         if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return null;

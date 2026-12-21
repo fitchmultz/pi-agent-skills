@@ -1353,6 +1353,62 @@ test("merge verification follows the PR base branch when baseRefOid lags behind"
 
 const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
 
+function intermediateBase(snapshot = "mid", tip = BASE) {
+  return {
+    pullRequest: open({ baseRefOid: snapshot, baseRef: ref(tip) }),
+    comparison: { ...comparison(2, tip), merge_base_commit: { sha: OLD } },
+    workflowHistory: { [tip]: [commit(tip, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")] },
+    workflowTrees: { [HEAD]: "same" },
+    workflows: { "ci.yml": "on: pull_request" },
+    checkRuns: reviewersPassed(), runs: [ciRun("pull_request")],
+  };
+}
+
+test("a test merge on an intermediate base is valid only on the unchanged first-parent path", async () => {
+  const state = intermediateBase();
+  const ready = await watch([{ ...state, mergeRef: state.pullRequest.potentialMergeCommit }]);
+  assert.equal(ready.code, 0, ready.out);
+
+  const [tip, mid, ancestor] = state.workflowHistory[BASE];
+  for (const change of [
+    intermediateBase("unrelated"),
+    { ...intermediateBase("side"), comparison: { ...comparison(3), merge_base_commit: { sha: OLD } },
+      workflowHistory: { [BASE]: [tip, commit("side", OLD, "same"), mid, ancestor] } },
+    { workflowHistory: { [BASE]: [commit(BASE, "mid", "edited"), mid, ancestor] } },
+    { comparison: { ...comparison(3), merge_base_commit: { sha: OLD } },
+      workflowHistory: { [BASE]: [commit(BASE, "edit", "same"), commit("edit", "mid", "edited"), mid, ancestor] } },
+    { workflowHistory: { [BASE]: [tip, mid, commit(OLD, "earlier", "edited")] } },
+    { pullRequest: { ...state.pullRequest, potentialMergeCommit: merge("stale", "mid", "other") } },
+  ]) {
+    const unknown = await watch([{ ...state, ...change }]);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.match(unknown.lines[0], /cannot verify the merge/);
+  }
+});
+
+test("cached workflow history proves only the same recorded base on a connected tip", async () => {
+  const pending = { ...intermediateBase(), checkRuns: [...reviewersPassed(), check("build", null)] };
+  const advanced = {
+    ...intermediateBase("mid", "next"),
+    comparison: { ...comparison(3, "next"), merge_base_commit: { sha: OLD } },
+    workflowHistory: { next: [commit("next", BASE, "same")] },
+  };
+  const options = { args: ["--timeout", "120"] };
+  const ready = await watch([pending, advanced], options);
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.calls.some(({ argv }) => argv.includes("tip=next") && argv.includes("count=1")));
+
+  const rewritten = intermediateBase("mid", "rewritten");
+  rewritten.workflowHistory.rewritten = [
+    commit("rewritten", "other", "same"), commit("other", OLD, "same"), commit(OLD, "earlier", "same"),
+  ];
+  for (const next of [intermediateBase("unrelated"), rewritten]) {
+    const unknown = await watch([pending, next], options);
+    assert.equal(unknown.code, 9, unknown.out);
+    assert.match(verdict(unknown)[0], /cannot verify the merge/);
+  }
+});
+
 test("a stale test merge cannot supply workflows, but identical trees on both sides can", async () => {
   const stale = merge("stale", OLD);
   const history = [commit(BASE, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")];
