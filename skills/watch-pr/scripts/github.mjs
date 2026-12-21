@@ -111,10 +111,10 @@ export function createGitHub(executableOrClient, options) {
     return node;
   }
 
-  function verifiedMerge(commit, head, baseHead) {
+  function testMergeBase(commit, head) {
     const parents = commit?.parents?.nodes;
-    return head && baseHead && parents?.length === 2 && parents[0]?.oid === baseHead && parents[1]?.oid === head
-      ? commit.oid : null;
+    return commit?.oid && head && parents?.length === 2 && parents[1]?.oid === head
+      ? parents[0]?.oid ?? null : null;
   }
 
   function revisions(page, pr, workflowRefs) {
@@ -124,22 +124,27 @@ export function createGitHub(executableOrClient, options) {
     const identity = { head, baseRef, baseHead, baseSnapshot, state, mergeable };
     if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
-    const mergeHead = verifiedMerge(node.potentialMergeCommit, head, baseHead);
-    // A test merge against the recorded base can identify this race, but
-    // never supplies workflow files or proves that the PR is mergeable.
-    const staleMerge = state === "OPEN" && mergeable === "MERGEABLE" && node.mergeStateStatus === "CLEAN" &&
-      baseRef && baseHead && baseHead !== baseSnapshot
-      ? verifiedMerge(node.potentialMergeCommit, head, baseSnapshot) : null;
-    return { ...identity, mergeHead, staleMerge, defaultHead };
+    const testBase = testMergeBase(node.potentialMergeCommit, head);
+    const mergeHead = baseHead && testBase === baseHead ? node.potentialMergeCommit.oid : null;
+    // The test merge can be newer than baseRefOid but still trail the live
+    // base. It identifies the race, never a source of workflow files.
+    const staleBase = state === "OPEN" && mergeable === "MERGEABLE" && node.mergeStateStatus === "CLEAN" &&
+      baseRef && baseHead && testBase !== baseHead ? testBase : null;
+    const staleMerge = staleBase ? node.potentialMergeCommit.oid : null;
+    return { ...identity, mergeHead, staleMerge, staleBase, defaultHead };
   }
 
   async function resolveWorkflowRefs({ owner, repo, number }, facts) {
-    const { mergeHead, head, baseHead, baseSnapshot, state, mergeable } = facts;
+    const { mergeHead, head, baseHead, state, mergeable } = facts;
     if (mergeHead || !head || !baseHead || state !== "OPEN" || mergeable !== "MERGEABLE") return;
     const result = await client.graphql(MERGE_REF, { owner, repo, expression: `refs/pull/${number}/merge` });
     const ref = result.data.repository?.object;
-    facts.mergeHead = verifiedMerge(ref, head, baseHead);
-    if (ref && verifiedMerge(ref, head, baseSnapshot) !== facts.staleMerge) facts.staleMerge = null;
+    const testBase = testMergeBase(ref, head);
+    facts.mergeHead = testBase === baseHead ? ref.oid : null;
+    if (ref && (testBase !== facts.staleBase || ref.oid !== facts.staleMerge)) {
+      facts.staleMerge = null;
+      facts.staleBase = null;
+    }
   }
 
   const verifiedWorkflowTips = new Map();
@@ -147,8 +152,10 @@ export function createGitHub(executableOrClient, options) {
   // Equal endpoints alone miss a workflow edit followed by a revert. Follow
   // the base's first parents, not commits on branches merged along the way.
   // https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
-  async function unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, behind) {
-    const previous = verifiedWorkflowTips.get(mergeBase);
+  async function unchangedWorkflowTree({ owner, repo }, { baseHead, baseSnapshot, staleBase }, mergeBase, behind) {
+    const missingBases = new Set(staleBase ? [staleBase, baseSnapshot] : [baseSnapshot]);
+    const key = [mergeBase, ...missingBases].join(":");
+    const previous = verifiedWorkflowTips.get(key);
     if (previous?.tip === baseHead) return previous.tree;
     let tip = baseHead;
     let tree = previous?.tree;
@@ -164,9 +171,12 @@ export function createGitHub(executableOrClient, options) {
         if (commit.oid !== tip) continue;
         tree ??= commit.file?.oid;
         if (!tree || commit.file?.oid !== tree) return null;
+        missingBases.delete(tip);
+        // Only joining the exact cached tip inherits proof of both bases.
+        if (tip === mergeBase && missingBases.size) return null;
         const parent = commit.parents.nodes[0]?.oid;
         if (tip === mergeBase || (previous && parent === previous.tip)) {
-          verifiedWorkflowTips.set(mergeBase, { tip: baseHead, tree, behind });
+          verifiedWorkflowTips.set(key, { tip: baseHead, tree, behind });
           return tree;
         }
         tip = parent;
@@ -241,17 +251,17 @@ export function createGitHub(executableOrClient, options) {
 
     // The immutable comparison's first page includes the full behind_by count.
     // https://docs.github.com/en/rest/commits/commits#compare-two-commits
-    async workflowComparison({ owner, repo }, { baseHead, baseSnapshot, head }) {
+    async workflowComparison({ owner, repo }, facts) {
+      const { baseHead, baseSnapshot, head } = facts;
       try {
         const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
         if (result?.base_commit?.sha !== baseHead) return null;
         if (result.behind_by === 0) return { canInferPr: true };
-        // A PR opened behind can record the live tip rather than the common
-        // ancestor. Check every workflow tree back to the three-dot diff base.
+        // The recorded base can be anywhere between the three-dot diff base
+        // and the live tip if the branch advanced before and after opening.
         const mergeBase = result.merge_base_commit?.sha;
-        if (!mergeBase || !(result.behind_by > 0)) return null;
-        if (baseSnapshot !== mergeBase && baseSnapshot !== baseHead) return null;
-        const tree = await unchangedWorkflowTree({ owner, repo }, baseHead, mergeBase, result.behind_by);
+        if (!mergeBase || !baseSnapshot || !(result.behind_by > 0)) return null;
+        const tree = await unchangedWorkflowTree({ owner, repo }, facts, mergeBase, result.behind_by);
         return tree ? { canInferPr: true, tree } : null;
       } catch (error) {
         if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return null;
