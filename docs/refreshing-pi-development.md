@@ -185,7 +185,7 @@ Read all of these diffs completely:
 
 ```bash
 # The fork: package changelogs, then the fork inventory, docs, and schemas.
-git -C "$fork_dir" diff "$stamp_fork" "$fork" -- 'packages/*/CHANGELOG.md'
+git -C "$fork_dir" diff "$stamp_fork" "$fork" -- 'packages/*/CHANGELOG.md' 'packages/*/FORK_CHANGELOG.md'
 git -C "$fork_dir" diff "$stamp_fork" "$fork" -- FORK.md packages/coding-agent/docs packages/coding-agent/schemas
 
 # Official Pi: the release notes of every release after the stamp, with docs and schemas.
@@ -193,7 +193,16 @@ git -C "$fork_dir" diff "$stamp_fork" "$fork" -- FORK.md packages/coding-agent/d
 git -C "$fork_dir" diff "v$stamp_official" "v$official" -- 'packages/*/CHANGELOG.md' packages/coding-agent/docs packages/coding-agent/schemas
 ```
 
-A changelog entry is one bullet that a diff adds, changes, or removes. List every entry. The list becomes the body of the pull request in step 6.
+A changelog entry is one bullet that a diff adds, changes, or removes. List every entry. The list becomes the body of the pull request in step 6. On the fork, `CHANGELOG.md` carries upstream releases. Read fork notes under `## [Unreleased]` in the same package's `FORK_CHANGELOG.md` where present. Before the split, the package's `CHANGELOG.md` held both.
+
+When a package first splits its notes, compare the old combined file directly with the new fork file **in addition to** the full diffs above. For example, for `coding-agent`:
+
+```bash
+pkg=packages/coding-agent
+git -C "$fork_dir" diff "$stamp_fork:$pkg/CHANGELOG.md" "$fork:$pkg/FORK_CHANGELOG.md"
+```
+
+Repeat for each split package. Use Git's unchanged blocks to confirm which complete bullets disappeared from `CHANGELOG.md` and reappeared unchanged under the same heading in `FORK_CHANGELOG.md`. Record that move once per package, naming both paths. Count duplicate bullets separately: a copy left in the upstream file is not a move. Check links in moved notes against the new file location. List edits, additions, removals and changes of section individually, including any edits made during the split. Read the full upstream file diff for release changes; its release history is not supposed to appear in the fork file.
 
 Read source in the same clone when you check a statement:
 
@@ -281,7 +290,7 @@ Refresh `pi-development` from official Pi `<official release of the stamp on mai
 
 | Source | Entry | Skill change |
 | --- | --- | --- |
-| fork `packages/coding-agent/CHANGELOG.md` | <the entry in one line> | `references/<file>.md:<line>`: <what changed> |
+| fork `packages/coding-agent/FORK_CHANGELOG.md` | <the entry in one line> | `references/<file>.md:<line>`: <what changed> |
 | official `packages/ai/CHANGELOG.md` | <the entry in one line> | no change needed: <reason> |
 
 ## Docs, schemas, and FORK.md

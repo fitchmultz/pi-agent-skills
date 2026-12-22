@@ -138,7 +138,7 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
     """The stamp beside the installed host, and what to read or do when they differ."""
     stamp_version, stamp_commit = read_stamp()
     changelog = root / "CHANGELOG.md"
-    host_wins = f"The installed host wins over the skill: read {{sections}} of {changelog} before you copy an API from the skill."
+    host_wins = "The installed host wins over the skill: read {sections} before you copy an API from the skill."
     installed, stamped = release_number(version), release_number(stamp_version)
     if installed and stamped and installed < stamped:
         match = False
@@ -148,11 +148,18 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
         )
     elif fork_commit:
         match = fork_commit == stamp_commit
+        fork_changelog = root / "FORK_CHANGELOG.md"
+        sections = f"the [Unreleased] section and the newer version sections of {changelog}"
+        if not match and fork_changelog.is_file():
+            sections = f"the [Unreleased] section of {fork_changelog}"
+            if version != stamp_version and changelog.is_file():
+                sections += f" and the releases after {stamp_version} in {changelog}"
+            changelog = fork_changelog
         note = (
             "The installed fork commit equals the stamp."
             if match
             else f"The installed fork commit {fork_commit} differs from the stamp {stamp_commit}. "
-            + host_wins.format(sections="the [Unreleased] section and the newer version sections")
+            + host_wins.format(sections=sections)
             + " If the installed commit is older than the stamp, update the host first: `pi update --fork`."
         )
     else:
@@ -162,7 +169,7 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
             "so no fork commit was compared."
             if match
             else f"The installed version {version} differs from the stamp {stamp_version}. "
-            + host_wins.format(sections=f"the version sections that are newer than {stamp_version}")
+            + host_wins.format(sections=f"the version sections that are newer than {stamp_version} of {changelog}")
         )
     return {
         "forkCommit": fork_commit,

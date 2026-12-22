@@ -43,14 +43,15 @@ test("resolver honors PI_PACKAGE_DIR without pi on PATH", () => {
 
 // The layout that the fork installer writes: <release>/fork-release.json beside
 // <release>/node_modules/@earendil-works/pi-coding-agent.
-function installedHost(t, { version, forkCommit }) {
+function installedHost(t, { version, forkCommit, split = false }) {
   const release = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-release-")));
   t.after(() => rmSync(release, { recursive: true, force: true }));
   const packageRoot = path.join(release, "node_modules", "@earendil-works", "pi-coding-agent");
   mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
   writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
   writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
-  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n");
+  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), `# Changelog\n\n## [Unreleased]\n\n## [${version}]\n`);
+  if (split) writeFileSync(path.join(packageRoot, "FORK_CHANGELOG.md"), "# Fork changes\n\n## [Unreleased]\n");
   if (forkCommit) writeFileSync(path.join(release, "fork-release.json"), JSON.stringify({ commit: forkCommit }));
   const result = resolvePi([], { PI_PACKAGE_DIR: packageRoot }, systemPath);
   assert.equal(result.status, 0, result.stderr);
@@ -74,6 +75,30 @@ test("resolver compares the installed host with the stamp and names its changelo
   assert.equal(newer.output.forkCommit, null);
   assert.equal(newer.output.stampMatch, false);
   assert.equal(newer.output.changelog, path.join(newer.packageRoot, "CHANGELOG.md"));
+});
+
+test("a changed fork points to its own notes and names upstream releases when the version also advances", (t) => {
+  const forkCommit = "0123456789abcdef0123456789abcdef01234567";
+  for (const version of [stamp.official, "999.0.0"]) {
+    const { output, packageRoot } = installedHost(t, { version, forkCommit, split: true });
+    assert.equal(output.stampMatch, false);
+    assert.equal(output.changelog, path.join(packageRoot, "FORK_CHANGELOG.md"));
+    assert.ok(output.stampNote.includes(output.changelog), output.stampNote);
+    assert.match(output.stampNote, /\[Unreleased\]/);
+    assert.equal(output.stampNote.includes(path.join(packageRoot, "CHANGELOG.md")), version !== stamp.official);
+  }
+});
+
+test("a fork changelog alone does not identify a fork or change a matching stamp", (t) => {
+  const same = installedHost(t, { version: stamp.official, forkCommit: stamp.fork, split: true }).output;
+  assert.equal(same.stampMatch, true);
+  assert.equal(same.changelog, null);
+  assert.doesNotMatch(same.stampNote, /CHANGELOG/);
+
+  const { output, packageRoot } = installedHost(t, { version: "999.0.0", split: true });
+  assert.equal(output.forkCommit, null);
+  assert.equal(output.changelog, path.join(packageRoot, "CHANGELOG.md"));
+  assert.doesNotMatch(output.stampNote, /FORK_CHANGELOG/);
 });
 
 test("resolver tells the user to update a host that is older than the stamp", (t) => {
