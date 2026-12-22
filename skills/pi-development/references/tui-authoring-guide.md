@@ -174,6 +174,15 @@ Both hosts' `@earendil-works/pi-tui` exports `formatProgramResume()`, `formatPro
 
 Fullscreen `TuiAltScreen` routes standard SGR 1006 reports on both hosts, including touch scrolling from clients such as PocketMux when they send wheel reports. Regular `TuiMainScreen` leaves mouse input and scrollback to the terminal. Keep the regular-mode keyboard path. Do not add raw mouse capture or patch Pi core.
 
+### Expanding rows
+
+Let Pi manage its own transcript. To keep a heading under the pointer as rows open below it in your own fullscreen viewport, import `ScrollView` from `@earendil-works/pi-tui`, not the fork’s primitives subpath.
+
+- **Fork:** feature-detect `ScrollView.holdPosition()`<!-- fork-only --> and call it on the view just before expanding, as Pi does for Activity headings. It keeps the current top row for the next layout; it does not request a render. With `follow: "end"`, following resumes if the content still fits or collapsing brings the view back to the bottom.
+- **Official Pi:** if `view.isFollowingEnd`, call `view.scrollTo(view.scrollTop, { disableFollow: true })` before expanding. This suppresses following even if the content fits. Once the expanded rows have been laid out, call `view.scrollTo(view.scrollTop)` without the option to resume following only if still at the bottom. Skip both calls if the reader had scrolled up.
+
+For a `MouseRegion` that leaves `press` unhandled so readers can drag-select, return `{ handled: true }` on left `click`. Fork fullscreen clears the text-selection click history, so a quick second click toggles again instead of selecting and copying the label. Official Pi can treat it as a word selection. For a dedicated button on either host, handle the left `press` too and activate only on `click`; this reserves the gesture, so a selection drag cannot start there. Test two quick clicks inside the label and a drag over selectable text.
+
 ### Wheel scrolling and row taps
 
 - **Handle wheel input on every scrollable or selectable custom component.** Implement or forward `handleMouse` for `event.type === "wheel" && event.wheelDelta` in pickers, lists, dialogs, overlays, text viewports, and their render wrappers. Keep Up, Down, Page Up, and Page Down working.
