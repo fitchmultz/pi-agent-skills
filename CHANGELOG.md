@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove the standalone `clef` skill. Pi’s native classifier and model access remain unchanged (PAS-255).
+
 - Add `spin-off` to start a project in its own named Pi session through tmux, with an optional PocketMux link. The coordinator inherits the conversation and starts work independently. `handoff` still writes a prompt without launching anything.
 
 - `code-smells`: an independent Gemini Helium High source review replaces Clef scoring. The primary reviewer verifies and ranks both sets of findings. Clone detection now includes JavaScript scripts starting with `#!`, and the dependency scan distinguishes missing `.mjs` and `.cjs` imports from files outside the review (PAS-253).
