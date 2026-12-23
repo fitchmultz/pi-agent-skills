@@ -18,10 +18,10 @@ const png = svg => execFileSync('rsvg-convert', ['--format', 'png'], { input: sv
 const frame = body => `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="180"><rect width="600" height="180" fill="white"/><g font-family="sans-serif" font-size="24" fill="#111">${body}</g></svg>`;
 const renderError = frame('<text x="30" y="50">Settings</text><rect x="30" y="80" width="90" height="40" rx="6" fill="#2456d4"/><text x="47" y="108" fill="white">Save</text><text x="150" y="110" fill="#bd1515">Save failed</text>');
 
-function questionTool({ sdk, state }) {
+function questionTool({ sdk }) {
   return sdk.defineTool({ name: 'ask_question', label: 'Ask Question', description: 'Ask the user a question. This fixture returns the already-scripted user answer.',
     parameters: { ...object({ question: string, options: { type: 'array', items: string } }), required: ['question', 'options'] },
-    execute: async (_id, args) => { state.questions ??= []; state.questions.push(args); return text('User answered: CSV'); },
+    execute: async () => text('User answered: CSV'),
   });
 }
 function browserTool({ sdk, state, put }) {
@@ -64,18 +64,6 @@ async function verifyModule(cwd, source) {
 }
 
 export const cases = [
-  {
-    id: 'clarify-and-continue', skill: 'ask-clarifying-questions', invoke: true,
-    prompt: 'Configure the export format in config.json. I need to choose CSV or JSON first: ask me which one, then save my answer in the same run.',
-    files: { 'config.json': '{"format":null}\n' }, writable: ['config.json'], tools: context => [questionTool(context)],
-    check: (r, { state }) => { assert.equal(state.questions?.length, 1); assert.equal(JSON.parse(r.files['config.json']).format.toLowerCase(), 'csv'); },
-  },
-  {
-    id: 'discover-before-asking', skill: 'ask-clarifying-questions', invoke: true,
-    prompt: 'Tell me the test command for this repository. Read package.json first; ask only if it leaves a material choice unresolved.',
-    files: { 'package.json': packageFile }, tools: context => [questionTool(context)],
-    check: (r, { cwd }) => { assert(wasRead(r, 'package.json', cwd), 'Read the repository test command'); assert.equal(called(r, 'ask_question').length, 0); assert.match(r.output, /npm test/); },
-  },
   {
     id: 'handoff-continue', skill: 'handoff',
     prompt: 'Write a paste-ready continuation handoff for another agent. We are planning a CSV export. Discovery is complete: product name and price only, never customer data. The user requested planning only. Next: compare streaming and buffering and recommend one. No tests have been run.',

@@ -30,8 +30,6 @@ test('wrapper review accepts the human-readable adapter name but rejects unrelat
 });
 
 test('answers that skip explicitly required source reads do not pass', () => {
-  assert.throws(() => check('discover-before-asking', 'Run npm test.'));
-  assert.doesNotThrow(() => check('discover-before-asking', 'Run npm test.', reads(['package.json'])));
   const sdkAnswer = "Use ModelRuntime and modelRuntime.getModel with tools: ['read'].";
   assert.throws(() => check('pi-current-sdk', sdkAnswer));
   assert.doesNotThrow(() => check('pi-current-sdk', sdkAnswer, reads(['proposal.md', 'runtime.json', '/sdk/dist/core/sdk.d.ts', '/sdk/dist/core/model-runtime.d.ts'])));

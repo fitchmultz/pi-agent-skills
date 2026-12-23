@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHost, runCase, zeroUsage } from '../evals/runtime.mjs';
-import { cases } from '../evals/cases.mjs';
+import { cases, routingTools } from '../evals/cases.mjs';
 
 const skillsDir = fileURLToPath(new URL('../skills', import.meta.url));
 let callId = 0;
@@ -83,13 +83,18 @@ test('native evaluation asks, writes and verifies the same real fixture', async 
     call('write', { path: 'config.json', content: '{"format":"CSV"}\n' }),
     answer('Saved CSV.'),
   ]);
-  const result = await runCase(host, cases.find(item => item.id === 'clarify-and-continue'), { skillsDir });
+  const result = await runCase(host, {
+    id: 'native-tool-result', prompt: 'Ask which export format to save in config.json, then save it.',
+    files: { 'config.json': '{"format":null}\n' }, writable: ['config.json'], tools: routingTools,
+    check: record => {
+      assert.equal(record.events.filter(event => event.type === 'call' && event.tool === 'ask_question').length, 1);
+      assert.equal(JSON.parse(record.files['config.json']).format, 'CSV');
+    },
+  }, { skillsDir });
   assert.equal(result.passed, true, result.failure);
-  assert.equal(JSON.parse(result.files['config.json']).format, 'CSV');
   assert.equal(result.events.filter(event => event.type === 'result' && event.isError).length, 0);
   assert.equal(result.requests.length, 4);
-  assert(contexts[0].includes('Resolve only') || contexts[0].includes('Ask Clarifying Questions'), 'Native /skill expansion must reach the model');
-  assert(contexts.at(-1).includes('User answered: CSV'), 'Real tool results must return through the native session');
+  assert(contexts[2].includes('User answered: CSV'), 'The native session must return the answer before the write');
 });
 
 test('native command execution records a real RED/GREEN regression', async t => {

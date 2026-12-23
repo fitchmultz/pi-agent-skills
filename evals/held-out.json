@@ -1,5 +1,4 @@
 [
-  {"skill":"ask-clarifying-questions","query":"We need to permanently delete either the old archive or the current export. Nobody has chosen which, and the repository cannot answer that. Resolve that choice before touching the data.","should_trigger":true},
   {"skill":"deslop","query":"Strip the obvious AI narration and pointless wrappers out of my uncommitted diff; keep exactly the same behavior.","should_trigger":true},
   {"skill":"diagram-creation","query":"Turn these verified service relationships into an editable architecture image and a PNG I can put in the design doc.","should_trigger":true},
   {"skill":"dogfood","query":"Walk through the settings page like a customer, press Save, and capture evidence of any visible bugs.","should_trigger":true},

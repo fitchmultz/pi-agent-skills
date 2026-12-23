@@ -1,6 +1,6 @@
 # pi-agent-skills
 
-Give [Pi](https://pi.dev) 17 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
+Give [Pi](https://pi.dev) 16 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
 
 ![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
@@ -23,7 +23,6 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 
 | Skill | Use it for |
 | --- | --- |
-| [`ask-clarifying-questions`](skills/ask-clarifying-questions/SKILL.md) | Settle a decision that could change what gets built. |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Check whether a performance measurement is repeatable and relevant. |
 | [`code-smells`](skills/code-smells/SKILL.md) | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway. |
 | [`deslop`](skills/deslop/SKILL.md) | Remove AI-generated noise from a branch or PR. |
