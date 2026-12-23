@@ -14,7 +14,6 @@ const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 const expectedSkills = [
   "ask-clarifying-questions",
   "benchmark-checklist",
-  "clef",
   "code-smells",
   "deslop",
   "diagram-creation",
