@@ -117,4 +117,4 @@ Use `ctx.hasUI` for dialog-capable flows that can work through RPC. Use `ctx.mod
 
 If an action’s only authorization path is an interactive confirmation, define what happens without UI. For automation extensions, explicit non-interactive config/CLI/env policy is a valid design; do not add blanket blocking that defeats the requested workflow. The house rules for notices, permission questions, and reports without a UI are in [Without a UI](house-conventions-ux.md#without-a-ui).
 
-`@earendil-works/pi-agent-core` exports only `Agent`, `agentLoop`/`agentLoopContinue`, `streamProxy`, the host hook `setDefaultStreamFn`, and agent types. **Ordinary extensions use the `pi-coding-agent` SDK, `SessionManager`, and runtime, or stdio RPC.** Only an explicitly durable requirement warrants `@earendil-works/pi-durable` and its separate storage contract.
+For `@earendil-works/pi-agent-core` exports and why ordinary extensions use the coding-agent SDK, `SessionManager`, runtime, or stdio RPC instead of `@earendil-works/pi-durable`, see [Removed experimental harness and remote sessions](runtime-cli-rpc-durable.md#removed-experimental-harness-and-remote-sessions).
