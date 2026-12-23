@@ -121,7 +121,7 @@ async function graphEvidence(files, root, tsConfig, modules) {
       const imports = precinct(ast ?? file.text, { ...detectiveOptions, type });
       result.files.push(file.path);
       for (const specifier of imports) {
-        if (specifier.startsWith('node:') || isBuiltin(specifier)) continue;
+        if (typeof specifier !== 'string' || specifier.startsWith('node:') || isBuiltin(specifier)) continue;
         try {
           const target = cabinet({ partial: specifier, filename, directory: root, ast, tsConfig });
           if (!target) result.unresolvedImports.push({ path: file.path, specifier });
