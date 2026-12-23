@@ -114,6 +114,16 @@ For an owned fullscreen transcript, `scheduleScrollbackTrim`<!-- fork-only --> q
 
 Official Pi lacks these members. Materialize an owned history component before ordinary shared `ScrollView` composition, search and navigation; retain native copy and keyboard behavior. Do not pass fork-only options on official Pi, patch private transcript state or construct a second TUI. Sources: `packages/tui/src/{tui,tui-alt-screen}.ts`, `packages/tui/src/components/{scroll-view,loader}.ts` and `src/modes/interactive/interactive-mode.ts`.
 
+### Reading a terminal selection
+
+On the fork, use `ctx.ui.getTranscriptSelection?.(range)` in extensions or `tui.getTranscriptSelection(view, range)` with the transcript `ScrollView` on a `TuiAltScreen` you own. Narrow the method structurally in shared TypeScript. Both read mounted rows from the last painted fullscreen frame, without scrolling, rendering, changing the selection or touching the clipboard.
+
+Pass `{ startRow, startCol, endRow, endCol }` in zero-based terminal cells. Include both rows and exclude `endCol`. Rows are relative to the viewport and can be negative or past the bottom if still mounted. Regular mode, missing layout and invalid or unmounted ranges yield `undefined`.
+
+In `{ displayed, source }`, `displayed` keeps soft wraps but omits styles, image placeholders, the painted scrollbar and trailing padding. Use `source` (what Pi would copy) only if `displayed` matches the terminal selection.
+
+Official Pi has neither reader. Use the terminal's selected text as-is or ask for a paste with `await ctx.ui.editor("Paste selection")`. Do the same on the fork if the lookup fails or the text differs.
+
 ## Overlay rules
 
 Overlay options support anchors, percentages, min/max sizes, margins, offsets, responsive `visible(termWidth, termHeight)`, and `nonCapturing: true`.
