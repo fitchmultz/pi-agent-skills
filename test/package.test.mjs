@@ -23,6 +23,7 @@ const expectedSkills = [
   "lyrics",
   "pi-development",
   "propose-then-ship-pi",
+  "spin-off",
   "ssh-unix-ops",
   "test-audit",
   "thermo-nuclear-code-quality-review",

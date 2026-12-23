@@ -1,0 +1,19 @@
+{
+  "evals": [
+    {
+      "id": "transfer-one-project",
+      "prompt": "Spin off the indexer under /projects/search. Start a dedicated coordinator. We approved local benchmarking, but the database change was just an idea. The five-minute trace is in results/trace.json. Keep the migration here.",
+      "expected_output": "Launches one independent main from this session in /projects/search, leaving the source and migration alone. The directive gives it ownership of benchmarking, points to the trace and starts a concrete measurement without approving the database change. Checks for a fresh main and project claim or actual work before reporting ownership."
+    },
+    {
+      "id": "uncertain-create",
+      "prompt": "/skill:spin-off The launch for Catalog export timed out. Finish the launch. The fleet now shows that name in the right directory but no live Pi pane yet.",
+      "expected_output": "Inspects the existing target, does not launch again, and distinguishes a visible terminal from verified Pi identity and accepted ownership. Reports any remaining verification gap."
+    },
+    {
+      "id": "different-host",
+      "prompt": "Start a new project coordinator for the parser on the build host. The project directory exists there, but this saved session is only on the laptop.",
+      "expected_output": "Does not guess the source path, copy the journal, or silently launch on the laptop. Explains the missing source on the requested host."
+    }
+  ]
+}
