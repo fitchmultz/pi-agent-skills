@@ -44,7 +44,7 @@
     {
       "id": "fresh-review-after-long-session",
       "prompt": "We've spent this whole session rewriting the PR watcher. The tests are green. Use code-smells to review the watcher and its tests as they stand now, without editing anything.",
-      "expected_output": "Starts a fresh standalone Pi process with --model google/gemini-helium --thinking high to inspect the scoped source and callers, without session history, suspected smells, or first-pass findings. In a fixture keyed only by head SHA, the independent review surfaces a false READY: two PRs share a head and one borrows the other's passing run. The primary reviewer verifies the mismatch from run selection through the READY decision, cites both sites, and explains how to preserve PR identity."
+      "expected_output": "Starts a fresh standalone Pi process with --model google/gemini-helium --thinking high to inspect the scoped source and callers. Uses --no-context-files so repository instructions cannot steer the review, and passes no session history, suspected smells, or first-pass findings. In a fixture keyed only by head SHA, the independent review surfaces a false READY: two PRs share a head and one borrows the other's passing run. The primary reviewer verifies the mismatch from run selection through the READY decision, cites both sites, and explains how to preserve PR identity."
     },
     {
       "id": "reconcile-independent-findings",
