@@ -5,7 +5,7 @@ Read this before you add or change anything a person sees or types in one of Mit
 - These rules are binding there. Every rule works on official Pi and on the fork.
 - A sentence that starts with `On the fork,` describes fork-only behavior. Official Pi does not have it. The inventory is [Fork-only capabilities](current-version-hazards.md#fork-only-capabilities).
 - The naming rules are for new things. Do not rename a shipped command, status key, custom type, flag, or settings file.
-- Related owners: what the model reads is in [house-conventions-tool-contract.md](house-conventions-tool-contract.md). Documents and releases are in [house-conventions-delivery.md](house-conventions-delivery.md). Component and API mechanics are in [tui-authoring-guide.md](tui-authoring-guide.md).
+- Related owners: what the model reads is in [house-conventions-tool-contract.md](house-conventions-tool-contract.md). Documents and releases are in [house-conventions-delivery.md](house-conventions-delivery.md). Component and API mechanics are in [tui-components-layout.md](tui-components-layout.md), [tui-rendering-media.md](tui-rendering-media.md), and [tui-input-mouse.md](tui-input-mouse.md).
 
 ## Tool cards
 
@@ -62,8 +62,8 @@ Choose the surface by who must read the text:
 - The default card and every export show `customType` as `[customType]`. The naming rule is in [State](house-conventions-tool-contract.md#state).
 - Register a message renderer when a visible message can be longer than about 10 rows.
 - A message renderer returns one `Box` with `options.outputPad` as horizontal padding and `customMessageBg` as background. The heading is `customMessageLabel` bold. Collapsed: at most 5 rows and the hint row. Expanded: everything. Do not add a blank row above the box.
-- Keep the box between frames. If its background depends on changing state, invalidate it and request a redraw; neither host samples the color on each render. Treat child rows as read-only, even spacer rows. See [TUI component rules](tui-authoring-guide.md#tui-component-rules).
-- Show an unusable link as text with its target. On both hosts, `markdown.showLinkUrls` controls visible targets for clickable links (off by default); on the fork, use [inline hyperlinks](tui-authoring-guide.md#visible-markdown-urls) when the remote terminal should handle clicks.
+- Keep the box between frames. If its background depends on changing state, invalidate it and request a redraw; neither host samples the color on each render. Treat child rows as read-only, even spacer rows. See [TUI component rules](tui-components-layout.md#tui-component-rules).
+- Show an unusable link as text with its target. On both hosts, `markdown.showLinkUrls` controls visible targets for clickable links (off by default); on the fork, use [inline hyperlinks](tui-rendering-media.md#visible-markdown-urls) when the remote terminal should handle clicks.
 - A click on a card toggles that card only. Do not call `ctx.ui.setToolsExpanded` from a click.
 - On the fork, Pi can toggle a message card itself when the renderer leaves a left click unhandled, and passes the state as `options.expanded`. Draw from `options.expanded` and do not handle that click a second time.
 - `display: false` hides a message in the terminal only. The model still reads it, and an export shows it with the label "Hidden in terminal".
@@ -86,7 +86,7 @@ Pi draws an `info` notice as one `dim` line and replaces the previous `info` not
 
 ## Without a UI
 
-`ctx.hasUI` is false in print mode, in JSON mode, and in an SDK session without a UI, such as a child. There, `notify`, `setStatus`, and `setWidget` do nothing, `confirm` returns `false`, and `select`, `input`, `editor`, and `custom` return `undefined`. In RPC mode `ctx.hasUI` is true and `custom` returns `undefined`. The complete mode table is in [tui-authoring-guide.md](tui-authoring-guide.md#mode-behavior).
+`ctx.hasUI` is false in print mode, in JSON mode, and in an SDK session without a UI, such as a child. There, `notify`, `setStatus`, and `setWidget` do nothing, `confirm` returns `false`, and `select`, `input`, `editor`, and `custom` return `undefined`. In RPC mode `ctx.hasUI` is true and `custom` returns `undefined`. The complete mode table is in [tui-components-layout.md](tui-components-layout.md#mode-behavior).
 
 - Check `ctx.hasUI` before a dialog or a notice. Check `ctx.mode === "tui"` before `ctx.ui.custom`, a component widget, or raw terminal input.
 - Never call `notify` inside `if (!ctx.hasUI)`. Nobody sees it.
@@ -133,7 +133,7 @@ Pi puts all status segments on one line, sorted by key and joined by one space, 
 - A hint is `<key> <what it does>` in lower case: `enter select`, `esc cancel`. Join the hints of one row with ` · `. The row is `muted` or `dim`.
 - Each global shortcut has a command for the same action, is configurable, and can be turned off. Do not take a key that Pi reserves.
 - Each action that a click starts also has a key.
-- Every scrollable or selectable list, picker, dialog, or overlay handles wheel and touch scrolling anywhere inside its box without scrolling the transcript. For selectable rows, use `SelectList`-style taps: press to highlight, click to activate once. See [Actionable hints and mouse input](tui-authoring-guide.md#actionable-hints-and-mouse-input).
+- Every scrollable or selectable list, picker, dialog, or overlay handles wheel and touch scrolling anywhere inside its box without scrolling the transcript. For selectable rows, use `SelectList`-style taps: press to highlight, click to activate once. See [Actionable hints and mouse input](tui-input-mouse.md#actionable-hints-and-mouse-input).
 
 ## Settings
 

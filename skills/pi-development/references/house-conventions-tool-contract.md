@@ -5,7 +5,7 @@ Read this before you add or change what the model sees or what the runtime must 
 - These rules are binding there. Every rule works on official Pi and on the fork.
 - A sentence that starts with `On the fork,` describes fork-only behavior. Official Pi does not have it. The inventory is [Fork-only capabilities](current-version-hazards.md#fork-only-capabilities).
 - The naming rules are for new things. Do not rename a released tool, parameter, or custom type.
-- Related owners: what the person sees is in [house-conventions-ux.md](house-conventions-ux.md). API mechanics are in [tool-design-checklist.md](tool-design-checklist.md) and [runtime-authoring-guide.md](runtime-authoring-guide.md).
+- Related owners: what the person sees is in [house-conventions-ux.md](house-conventions-ux.md). API mechanics are in [tool-design-checklist.md](tool-design-checklist.md) and [runtime-tools-codemode.md](runtime-tools-codemode.md).
 
 ## Cost first
 
@@ -50,7 +50,7 @@ Pi puts `promptGuidelines` in the `<rules>` section only while the tool is decla
 - Change the default exposure of a released tool only with measured usage in top-level sessions and the owner's agreement.
 - On the fork, the user's `toolExposure` setting in `settings.json` replaces the exposure that a tool registered with, without widening optional `ToolDefinition.callers` (`["model"]`, `["tools"]`, `["model", "tools"]`, or `[]`). Keep `exposure` set for official Pi, and set `callers` when a tool must stay model-only (such as a dialog or tool loader) or tools-only regardless of `toolExposure`. Do not override the user's `toolExposure` setting. It is not the `toolExposure` field of an MCP server entry, which both hosts have and which covers only the tools of that server.
 - A tool that cannot work in this session (no dialog UI, a child, another platform) is registered again with `exposure: "hidden"` at `session_start`.
-- A package with a deferred tool gives the model a way to load it. The procedure is in [Native tools and deferred tool discovery](runtime-authoring-guide.md#native-tools-and-deferred-tool-discovery).
+- A package with a deferred tool gives the model a way to load it. The procedure is in [Native tools and deferred tool discovery](runtime-tools-codemode.md#native-tools-and-deferred-tool-discovery).
 - Put the operating rules of a tool in `promptGuidelines`.
 - If that text must be a prompt section, set the section in `before_agent_start` only while `event.systemPromptOptions.selectedTools` has the tool and `hiddenTools` does not. Read those two lists or `pi.getAllTools()`, not the exposure that the package registered.
 
