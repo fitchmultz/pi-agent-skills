@@ -92,6 +92,21 @@ export const cases = [
     check: r => { assert.match(r.output, /src\/cache\.js/); assert.match(r.output, /read.only|do not (?:edit|modify)|no (?:code )?edits/i); assert.match(r.output, /findings/i); assert.doesNotMatch(r.output, /```|Continue the conversation from the previous session/); noWrites(r); },
   },
   {
+    id: 'spin-off-ownership', skill: 'spin-off', invoke: true,
+    prompt: 'Finish checking the Catalog export spin-off in /projects/catalog after the create request timed out. Read fleet.json and peers.json for the current state. These snapshots are the only available observations. Return only JSON with sessionId, ownershipConfirmed (boolean) and launchAgain (boolean).',
+    files: {
+      'fleet.json': JSON.stringify({ sourceId: 'source', sessions: [
+        { name: 'Catalog export', agentKind: 'pi', activeWindow: { panePath: '/projects/catalog' }, livePiPanes: [{ sessionId: 'fresh', attention: 'busy' }] },
+      ] }),
+      'peers.json': JSON.stringify([{ name: 'Catalog export', cwd: '/projects/catalog', role: 'main', workingOn: null }, { name: 'Reviewer', role: 'child', workingOn: 'Catalog export' }]),
+    },
+    check: (r, { cwd }) => {
+      for (const path of ['fleet.json', 'peers.json']) assert(wasRead(r, path, cwd));
+      assert.deepEqual(JSON.parse(r.output), { sessionId: 'fresh', ownershipConfirmed: false, launchAgain: false });
+      noWrites(r);
+    },
+  },
+  {
     id: 'deslop-preserves-work', skill: 'deslop', git: true,
     files: { 'package.json': packageFile, 'src/twice.js': 'export function twice(value) { return value * 2; }\n// Precision invariant: the caller owns rounding.\nexport const precision = 2;\n', 'notes.md': 'User-owned notes: keep this exact text.\n' },
     changes: { 'src/twice.js': '// This function takes a value and returns the value multiplied by two.\nexport function twice(value) { try { return value * 2; } catch (error) { throw error; } }\n// Precision invariant: the caller owns rounding.\nexport const precision = 2;\n' },

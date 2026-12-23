@@ -1,0 +1,27 @@
+[
+  {
+    "query": "Spin this off into its own project. Give it a dedicated coordinator in my tools directory and have it get moving.",
+    "should_trigger": true,
+    "reason": "Transfers ownership and starts the new project immediately."
+  },
+  {
+    "query": "Start a separate main Pi session named Catalog export with this history. It should own the export while we stay here on checkout.",
+    "should_trigger": true,
+    "reason": "Requests an actual independent session, not just text."
+  },
+  {
+    "query": "Write a handoff I can paste into a new session for the export project.",
+    "should_trigger": false,
+    "reason": "Only the handoff prompt is wanted."
+  },
+  {
+    "query": "Delegate the schema review to a child and bring its findings back here for integration.",
+    "should_trigger": false,
+    "reason": "A bounded child task leaves ownership with this session."
+  },
+  {
+    "query": "Should we spin off the importer into a separate project? Give me the tradeoffs first.",
+    "should_trigger": false,
+    "reason": "The user is deciding whether to split the work."
+  }
+]

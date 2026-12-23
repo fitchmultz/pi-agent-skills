@@ -1,6 +1,6 @@
 # pi-agent-skills
 
-Give [Pi](https://pi.dev) 18 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
+Give [Pi](https://pi.dev) 19 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
 
 ![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
@@ -34,6 +34,7 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 | [`lyrics`](skills/lyrics/SKILL.md) | Find and respell lyrics for vocal synthesis. Command only: `/skill:lyrics`. |
 | [`pi-development`](skills/pi-development/SKILL.md) | Build, debug, review, or package Pi extensions. |
 | [`propose-then-ship-pi`](skills/propose-then-ship-pi/SKILL.md) | Research improvements, get your direction, then deliver a verified PR. Command only: `/skill:propose-then-ship-pi`. |
+| [`spin-off`](skills/spin-off/SKILL.md) | Launch a named, independent Pi coordinator for a project with a copy of this session’s history. Requires a saved session and tmux. |
 | [`ssh-unix-ops`](skills/ssh-unix-ops/SKILL.md) | Work on Linux, macOS, or WSL2 hosts over SSH. |
 | [`test-audit`](skills/test-audit/SKILL.md) | Find brittle or redundant tests and check the value of new tests. |
 | [`thermo-nuclear-code-quality-review`](skills/thermo-nuclear-code-quality-review/SKILL.md) | Review a branch or PR for maintainability problems. |
