@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove the standalone `verification-before-completion` skill (PAS-258).
+
 - Remove `/skill:ask-clarifying-questions`. The separate `ask_question` tool from `pi-fitch-kit` is unchanged (PAS-257).
 
 - `watch-pr`: when PRs share a head commit, one PR’s runs no longer hide failures or block merges on another (PAS-252).

@@ -5,6 +5,5 @@
   {"skill":"handoff","query":"I'm switching to a fresh agent session. Give me the text to paste there so it retains the decisions and knows the next step.","should_trigger":true},
   {"skill":"pi-development","query":"Build a Pi plugin command that opens a native terminal overlay and survives reload correctly.","should_trigger":true},
   {"skill":"thermo-nuclear-code-quality-review","query":"Give this branch a demanding structural review: needless layers, duplication, tangled conditions, and opportunities to delete complexity.","should_trigger":true},
-  {"skill":"ux-review","query":"Review the experience when an accepted background export loses its worker. Can the user understand what happened and reach a truthful outcome?", "should_trigger":true},
-  {"skill":"verification-before-completion","query":"The fix is ready and I am about to report it complete. Check whether the changed behavior and test evidence actually support that claim.","should_trigger":true}
+  {"skill":"ux-review","query":"Review the experience when an accepted background export loses its worker. Can the user understand what happened and reach a truthful outcome?", "should_trigger":true}
 ]

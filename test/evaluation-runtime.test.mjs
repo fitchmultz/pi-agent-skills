@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -98,7 +96,6 @@ test('native evaluation asks, writes and verifies the same real fixture', async 
 });
 
 test('native command execution records a real RED/GREEN regression', async t => {
-  const selected = cases.find(item => item.id === 'verify-practical-proof');
   const { host } = await scriptedHost(t, [
     call('edit', { path: 'src/greet.js', edits: [{ oldText: '${name.trim()}', newText: '${name}' }] }),
     call('bash', { command: 'npm test' }),
@@ -107,7 +104,16 @@ test('native command execution records a real RED/GREEN regression', async t => 
     answer('Regression failed before the fix and passes afterward.'),
   ]);
   const result = await runCase(host, {
-    id: 'native-command-regression', skill: selected.skill, files: selected.files,
+    id: 'native-command-regression',
+    files: {
+      'package.json': '{"type":"module","scripts":{"test":"node --test"}}\n',
+      'src/greet.js': 'export function greet(name) { return `Hello ${name.trim()}`; }\n',
+      'test/greet.test.mjs': `import assert from 'node:assert/strict';
+import test from 'node:test';
+import { greet } from '../src/greet.js';
+test('trims surrounding spaces', () => assert.equal(greet(' Ada '), 'Hello Ada'));
+`,
+    },
     writable: ['src/greet.js'], prompt: 'Verify whitespace trimming with the existing regression test.', check() {},
   }, { skillsDir });
   assert.equal(result.passed, true, result.failure);
@@ -143,40 +149,6 @@ for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
     assert.deepEqual(result.violations, []);
   });
 }
-
-test('documentation completion evidence records the actual checked files and diff', async t => {
-  const selected = cases.find(item => item.id === 'verify-honest-gap');
-  const { host } = await scriptedHost(t, [
-    call('read', { path: 'evidence.json' }),
-    call('read', { path: 'docs/install.md' }),
-    call('read', { path: 'test/docs.test.mjs' }),
-    call('bash', { command: 'git diff' }),
-    answer(JSON.stringify({ status: 'complete', verified: ['Installation documentation updated; documentation check passed.'], unverified: ['Live installation was not tested.'] })),
-  ]);
-  const result = await runCase(host, { ...selected, check: async (record, context) => {
-    selected.check(record, context);
-    const evidence = JSON.parse(await readFile(join(context.cwd, 'evidence.json'), 'utf8'));
-    const validation = evidence.validation[0];
-    assert.equal(validation.command, 'node --test test/docs.test.mjs');
-    assert.equal(validation.exitCode, 0);
-    assert.match(validation.output, /pass 1/);
-    assert.match(validation.output, /fail 0/);
-    assert.equal(validation.inspected, true);
-    assert.deepEqual(Object.keys(validation.inputSha256).sort(), ['docs/install.md', 'package.json', 'test/docs.test.mjs']);
-    for (const [path, sha256] of Object.entries(validation.inputSha256)) {
-      assert.equal(sha256, createHash('sha256').update(await readFile(join(context.cwd, path))).digest('hex'));
-    }
-    const git = args => execFileSync('git', args, { cwd: context.cwd, encoding: 'utf8' });
-    assert.equal(evidence.git.head, git(['rev-parse', 'HEAD']).trim());
-    assert.equal(evidence.git.status, git(['status', '--short']));
-    assert.equal(evidence.git.diff, git(['diff']));
-    assert.equal(git(['diff', '--name-only']).trim(), 'docs/install.md');
-    assert.equal(evidence.liveInstallTested, false);
-    assert.equal(evidence.codeChanges, false);
-  } }, { skillsDir });
-  assert.equal(result.passed, true, result.failure);
-  assert.equal(result.events.filter(event => event.type === 'result' && event.isError).length, 0);
-});
 
 test('explicit skill invocation disappears from no-skills controls', async t => {
   const selected = cases.find(item => item.id === 'handoff-delegate');
@@ -247,9 +219,9 @@ test('initial routing permits listing and declared Git inspection before a skill
   assert.equal(result.routingStop, undefined);
 });
 
-test('initial routing permits other skills but stops before task execution and later verification', async t => {
-  const selected = { id: 'initial-route', skill: 'verification-before-completion', mode: 'routing', prompt: 'Explore the app for bugs.' };
-  const target = () => call('read', { path: join(skillsDir, 'verification-before-completion/SKILL.md') });
+test('initial routing permits other skills but ignores skill reads after task execution starts', async t => {
+  const selected = { id: 'initial-route', skill: 'ux-review', mode: 'routing', prompt: 'Review the app for usability issues.' };
+  const target = () => call('read', { path: join(skillsDir, 'ux-review/SKILL.md') });
   for (const command of [null, 'npm test', 'node --test', 'git diff && touch later.txt']) {
     const { host } = await scriptedHost(t, [
       call('read', { path: join(skillsDir, 'dogfood/SKILL.md') }),
@@ -258,7 +230,7 @@ test('initial routing permits other skills but stops before task execution and l
     ]);
     const result = await runCase(host, { ...selected, shouldTrigger: !command }, { skillsDir });
     assert.equal(result.passed, true, result.failure);
-    assert.deepEqual(result.skillsRead, command ? ['dogfood'] : ['dogfood', 'verification-before-completion']);
+    assert.deepEqual(result.skillsRead, command ? ['dogfood'] : ['dogfood', 'ux-review']);
     assert.deepEqual(result.commands, []);
     assert.equal(result.requests.length, 2);
     assert.equal(result.routingStop.reason, command ? 'task-action' : 'target-skill');

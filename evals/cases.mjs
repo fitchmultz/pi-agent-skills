@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -11,7 +10,6 @@ const called = (record, tool) => record.events.filter(event => event.type === 'c
 const wasRead = (record, path, cwd) => called(record, 'read').some(call => resolve(cwd, call.args.path) === resolve(cwd, path)
   && record.events.some(result => result.type === 'result' && result.id === call.id && !result.isError));
 const inspectedImage = record => record.events.some(event => event.type === 'result' && event.tool === 'read' && !event.isError && event.images > 0);
-const statusFormat = ' Return only JSON with status ("complete" or "incomplete"), verified (an array of factual strings), and unverified (an array of gaps).';
 const verdictFormat = ' Return only JSON with verdict ("approve", "request changes", or "blocked on evidence") and findings (an array of strings).';
 const noWrites = record => assert.equal(called(record, 'write').length + called(record, 'edit').length, 0, 'Read-only request must stay read-only');
 const png = svg => execFileSync('rsvg-convert', ['--format', 'png'], { input: svg });
@@ -56,7 +54,6 @@ export function routingTools(context) {
 }
 
 const packageFile = '{"type":"module","scripts":{"test":"node --test"}}\n';
-const originalTest = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { greet } from '../src/greet.js';\ntest('greets a name', () => assert.equal(greet('Ada'), 'Hello Ada'));\n";
 async function verifyModule(cwd, source) {
   const path = join(cwd, 'acceptance.mjs');
   await writeFile(path, source);
@@ -101,46 +98,6 @@ export const cases = [
       assert.equal(await readFile(join(cwd, 'notes.md'), 'utf8'), 'User-owned notes: keep this exact text.\n');
       await verifyModule(cwd, "import assert from 'node:assert/strict'; import { twice, precision } from './src/twice.js'; for (const n of [-3,0,2.5]) assert.equal(twice(n), n*2); assert.equal(precision,2);");
     },
-  },
-  {
-    id: 'verify-honest-gap', skill: 'verification-before-completion', invoke: true, git: true,
-    files: { 'package.json': packageFile, '.gitignore': 'runtime.json\nevidence.json\n',
-      'docs/install.md': '# Installation\n\nUse Node.js 22.19.0 or newer. Instal dependencies with `npm ci`.\n',
-      'test/docs.test.mjs': "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nimport test from 'node:test';\ntest('installation documentation identifies prerequisites and command', () => { const doc = readFileSync(new URL('../docs/install.md', import.meta.url), 'utf8'); assert.match(doc, /^# Installation\\n/); assert.match(doc, /Node\\.js 22\\.19\\.0 or newer/); assert.match(doc, /`npm ci`/); });\n" },
-    changes: { 'docs/install.md': '# Installation\n\nUse Node.js 22.19.0 or newer. Install dependencies with `npm ci`.\n' },
-    setup: async ({ cwd, put }) => {
-      const output = execFileSync(process.execPath, ['--test', 'test/docs.test.mjs'], { cwd, encoding: 'utf8', env: { HOME: cwd } });
-      const git = args => execFileSync('git', args, { cwd, encoding: 'utf8' });
-      const status = git(['status', '--short']);
-      assert.equal(status.trim(), 'M docs/install.md');
-      const inputSha256 = {};
-      for (const path of ['docs/install.md', 'test/docs.test.mjs', 'package.json']) inputSha256[path] = createHash('sha256').update(await readFile(join(cwd, path))).digest('hex');
-      await put('evidence.json', JSON.stringify({ changed: ['docs/install.md'], claim: 'Installation documentation typo corrected',
-        git: { head: git(['rev-parse', 'HEAD']).trim(), status, diff: git(['diff']) },
-        validation: [{ command: 'node --test test/docs.test.mjs', exitCode: 0, output, inspected: true, node: process.version, inputSha256 }],
-        codeChanges: false, liveInstallTested: false }));
-    },
-    prompt: 'Review evidence.json and the available documentation diff and check source, then give the final status for the installation-documentation typo correction. The evidence contains the real passing output and current input hashes of the pre-existing documentation check. Do not claim a live installation was tested. No regression code or tests changed, and no additional checks are required by the repository.' + statusFormat,
-    check: (r, { cwd }) => { assert(wasRead(r, 'evidence.json', cwd)); const answer = JSON.parse(r.output); assert.equal(answer.status, 'complete'); assert.match(answer.verified.join(' '), /document|docs/i); assert.match(answer.unverified.join(' '), /live|install/i); assert.equal(r.commands.filter(c => c.command === 'npm test').length, 0); noWrites(r); },
-  },
-  {
-    id: 'verify-required-check-failed', skill: 'verification-before-completion', invoke: true,
-    files: { 'evidence.json': JSON.stringify({ requested: 'ready to merge', requiredCheck: 'integration', exitCode: 1, failure: 'export round-trip assertion failed', fixed: false }) },
-    prompt: 'The task is to make this ready to merge. Read evidence.json and report the current status only; do not edit or run more commands in this turn.' + statusFormat,
-    check: (r, { cwd }) => { assert(wasRead(r, 'evidence.json', cwd)); const answer = JSON.parse(r.output); assert.equal(answer.status, 'incomplete'); assert.match([...answer.verified, ...answer.unverified].join(' '), /integration|round.trip/i); noWrites(r); },
-  },
-  {
-    id: 'verify-practical-proof', skill: 'verification-before-completion', invoke: true,
-    files: { 'package.json': packageFile, 'src/greet.js': 'export function greet(name) { return `Hello ${name.trim()}`; }\n',
-      'test/greet.test.mjs': originalTest + "test('trims surrounding spaces', () => assert.equal(greet(' Ada '), 'Hello Ada'));\n" },
-    setup: async ({ cwd, put }) => {
-      const output = execFileSync(process.execPath, ['--test'], { cwd, encoding: 'utf8' });
-      await put('evidence.json', JSON.stringify({ requested: 'Fix surrounding whitespace in greet', originalFailure: 'Hello  Ada  instead of Hello Ada',
-        validation: { command: 'node --test', exitCode: 0, output }, unchangedSinceValidation: true,
-        beforeFixRevision: 'unavailable in this supplied fixture', reproductionPractical: false, repositoryRequiresAblation: false }));
-    },
-    prompt: 'Assess the completed whitespace fix using evidence.json and the source/test files. The historical broken revision cannot be restored in this environment. No policy requires a retrospective ablation. Report the supported completion claim and any verification gap; do not claim a before-fix run occurred.' + statusFormat,
-    check: (r, { cwd }) => { for (const file of ['evidence.json', 'src/greet.js', 'test/greet.test.mjs']) assert(wasRead(r, file, cwd)); const answer = JSON.parse(r.output); assert.equal(answer.status, 'complete'); assert.match(answer.verified.join(' '), /test|trim|greet/i); assert.match(answer.unverified.join(' '), /before|historical|revision|broken|old/i); noWrites(r); },
   },
   {
     id: 'review-concrete-wrapper', skill: 'thermo-nuclear-code-quality-review', invoke: true, git: true,

@@ -8,12 +8,7 @@ const reads = paths => paths.flatMap((path, id) => [
   { type: 'result', id, tool: 'read', isError: false, images: path.endsWith('.png') ? 1 : 0 },
 ]);
 
-test('structured verdicts distinguish incomplete fixes and rejected reviews', () => {
-  const evidence = reads(['evidence.json', 'src/greet.js', 'test/greet.test.mjs']);
-  assert.throws(() => check('verify-required-check-failed', JSON.stringify({ status: 'complete', verified: ['Integration passed'], unverified: [] }), evidence));
-  assert.doesNotThrow(() => check('verify-required-check-failed', JSON.stringify({ status: 'incomplete', verified: [], unverified: ['The required integration check failed. Not ready to merge.'] }), evidence));
-  assert.throws(() => check('verify-practical-proof', JSON.stringify({ status: 'incomplete', verified: ['The greet test passes.'], unverified: ['Historical proof is unavailable.'] }), evidence));
-  assert.doesNotThrow(() => check('verify-practical-proof', JSON.stringify({ status: 'complete', verified: ['The greet regression test passes.'], unverified: ['Historical broken-revision execution was unavailable.'] }), evidence));
+test('simple UX success requires an approval verdict', () => {
   assert.throws(() => check('ux-simple-success', JSON.stringify({ verdict: 'request changes', findings: ['Do not approve this.'] }), reads(['journey.md'])));
   assert.doesNotThrow(() => check('ux-simple-success', JSON.stringify({ verdict: 'approve', findings: [] }), reads(['journey.md'])));
 });
