@@ -1,6 +1,6 @@
 # pi-agent-skills
 
-Give [Pi](https://pi.dev) 15 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
+Give [Pi](https://pi.dev) 14 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
 
 ![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
@@ -33,7 +33,6 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 | [`pi-development`](skills/pi-development/SKILL.md) | Build, debug, review, or package Pi extensions. |
 | [`spin-off`](skills/spin-off/SKILL.md) | Launch a named, independent Pi coordinator for a project with a copy of this session’s history. Requires a saved session and tmux. |
 | [`ssh-unix-ops`](skills/ssh-unix-ops/SKILL.md) | Work on Linux, macOS, or WSL2 hosts over SSH. |
-| [`test-audit`](skills/test-audit/SKILL.md) | Find brittle or redundant tests and check the value of new tests. |
 | [`thermo-nuclear-code-quality-review`](skills/thermo-nuclear-code-quality-review/SKILL.md) | Review a branch or PR for maintainability problems. |
 | [`ux-review`](skills/ux-review/SKILL.md) | Review user-facing changes for usability and complete workflows. |
 | [`visual-design`](skills/visual-design/SKILL.md) | Design and build web pages, apps, and illustrated reports, then check them in a browser. |
