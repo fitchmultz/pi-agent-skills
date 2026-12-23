@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove the standalone `/skill:propose-then-ship-pi` command (PAS-256).
+
 - Remove the standalone `clef` skill. Pi’s native classifier and model access remain unchanged (PAS-255).
 
 - Add `spin-off` to start a project in its own named Pi session through tmux, with an optional PocketMux link. The coordinator inherits the conversation and starts work independently. `handoff` still writes a prompt without launching anything.
