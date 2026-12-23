@@ -12,7 +12,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skillsDir = path.join(root, "skills");
 const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 const expectedSkills = [
-  "ask-clarifying-questions",
   "benchmark-checklist",
   "code-smells",
   "deslop",

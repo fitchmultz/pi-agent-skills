@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove `/skill:ask-clarifying-questions`. The separate `ask_question` tool from `pi-fitch-kit` is unchanged (PAS-257).
+
 - `watch-pr`: when PRs share a head commit, one PR’s runs no longer hide failures or block merges on another (PAS-252).
 
 - Remove the standalone `/skill:propose-then-ship-pi` command (PAS-256).
