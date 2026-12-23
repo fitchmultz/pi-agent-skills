@@ -111,7 +111,6 @@ export function runMatchesPrEvent(run, { prNumber, baseRef }) {
 }
 
 const workflowKey = (run) => `${run.path} ${run.event}`;
-const hardFailure = (item) => stateOf(item) === "failed" && item.conclusion !== "cancelled";
 
 // Both the workflow and its jobs can omit PR associations (notably for forks).
 // A different source rules a PR out, but a matching source can target several
@@ -128,24 +127,19 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
   const excluded = new Set();
   const unverified = new Set();
   const jobs = Map.groupBy(checkRuns, (check) => check.check_suite?.id);
-  const adverse = (item) => {
-    const state = stateOf(item);
-    return state === "pending" || state === "failed";
-  };
-  const candidates = runs.filter((run) => run.event === "pull_request" || run.event === "pull_request_target");
-  for (const run of candidates) {
+  const ambiguous = [];
+  for (const run of runs) {
+    if (run.event !== "pull_request" && run.event !== "pull_request_target") continue;
     if (!run.pullRequests?.length) {
       const associations = jobs.get(run.suite)?.flatMap((job) => pullRequests(job) ?? []);
       if (associations?.length) run.pullRequests = associations;
     }
     if (foreignRun(run, target)) excluded.add(run.suite);
+    else if (!run.pullRequests?.length) ambiguous.push(run);
   }
 
-  // A failed, cancelled or pending result may be a sibling's, as may the
-  // apparent recovery. Investigate both before selecting the newest results.
-  const relevant = candidates.filter((run) => !excluded.has(run.suite));
-  const contested = new Set(relevant.filter((run) => adverse(run) || jobs.get(run.suite)?.some(adverse)).map(workflowKey));
-  const ambiguous = relevant.filter((run) => !run.pullRequests?.length && contested.has(workflowKey(run)));
+  // Even a lone green run could satisfy a required check or expected workflow
+  // for the wrong PR. Ask once per unresolved run, not once per job.
   await readTogether(ambiguous.map(async (run) => {
     try {
       const detail = await readRun(run.id);
@@ -166,14 +160,16 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
 }
 
 // Replay reruns in ID order, separately for each workflow and each job name.
-// An unverified replacement cannot erase a failure. A subsequent verified
-// recovery still counts even if the failed run itself lacked an association.
+// Unverified greens cannot erase failures or confirmed PR cancellations.
+// Fork runs with no associations on either side can still restart after cancellation.
 function latestByKey(items, key, suite, unverified) {
   const latest = new Map();
   for (const [name, group] of Map.groupBy(items, key)) {
     latest.set(name, group.sort((a, b) => a.id - b.id).reduce((previous, next) => {
-      if (hardFailure(previous) && suite(previous) !== suite(next) && unverified?.has(suite(next))) return previous;
-      return next;
+      if (!unverified?.has(suite(next)) || suite(previous) === suite(next) || stateOf(previous) !== "failed") return next;
+      if (previous.conclusion !== "cancelled") return previous;
+      if (unverified.has(suite(previous))) return next;
+      return stateOf(next) === "failed" && next.conclusion !== "cancelled" ? next : previous;
     }));
   }
   return latest;

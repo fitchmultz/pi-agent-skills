@@ -792,24 +792,26 @@ test("a commit whose CI has not started is never READY", async () => {
   ]);
 });
 
+const watchedPr = { number: 418, base: { ref: "main" }, head: { sha: HEAD } };
+const siblingPr = { ...watchedPr, number: 419 };
+
 test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", async () => {
   const state = {
     pullRequest: open(), checkRuns: [...reviewersPassed(), check("lint", "success", CI_SUITE)],
     workflows: { "ci.yml": "on: [push, pull_request, workflow_dispatch]\n" },
   };
-  for (const run of [
-    ciRun("push"),
-    ciRun("pull_request", "success", [{ number: 419, base: { ref: "main" }, head: { sha: HEAD } }]),
-    ciRun("pull_request", "success", [{ number: 418, base: { ref: "release" }, head: { sha: HEAD } }]),
+  const sibling = ciRun("pull_request", "success", [siblingPr]);
+  for (const [run, detail = run] of [
+    [ciRun("push")],
+    [sibling],
+    [ciRun("pull_request", "success", []), sibling],
+    [ciRun("pull_request", "success", [{ ...watchedPr, base: { ref: "release" } }])],
   ]) {
-    const missing = await watch([{ ...state, runs: [run] }]);
+    const missing = await watch([{ ...state, runs: [run], runDetails: { [run.id]: detail } }]);
     assert.equal(missing.code, 5, missing.out);
     assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
   }
 });
-
-const watchedPr = { number: 418, base: { ref: "main" }, head: { sha: HEAD } };
-const siblingPr = { ...watchedPr, number: 419 };
 
 function nextCiRun(previous, conclusion, pullRequests) {
   const id = previous.id + 1;
@@ -907,17 +909,19 @@ for (const [earlier, later, association, code] of [
   });
 }
 
-test("shared commit: a sibling success identified by run details cannot erase a cancellation", async () => {
+test("shared commit: only a verified success can clear the watched PR's cancellation", async () => {
   const state = sharedCommit("cancelled", "success", []);
   const [run, watched] = state.runs;
   const alone = await watch([{ ...state, runs: [watched], checkRuns: state.checkRuns.slice(1) }]);
   assert.equal(alone.code, 4, alone.out);
 
-  state.runDetails = { [run.id]: { ...run, pull_requests: [siblingPr] } };
-  const result = await watch([state]);
-  assert.equal(result.code, alone.code, result.out);
-  assert.match(result.out, /failed: build \(cancelled\)/);
-  assert.ok(result.calls.some(({ argv }) => argv[1] === `repos/fitchmultz/pi/actions/runs/${run.id}`));
+  for (const [pull_requests, code] of [[[watchedPr], 0], [[siblingPr], alone.code], [[], alone.code]]) {
+    state.runDetails = { [run.id]: { ...run, pull_requests } };
+    const result = await watch([state]);
+    assert.equal(result.code, code, result.out);
+    if (code === alone.code) assert.match(result.out, /failed: build \(cancelled\)/);
+    assert.ok(result.calls.some(({ argv }) => argv[1] === `repos/fitchmultz/pi/actions/runs/${run.id}`));
+  }
 });
 
 test("shared commit: a failure on a separate workflow can belong to another PR", async () => {
@@ -960,12 +964,16 @@ test("shared commit: an unlinked success cannot clear a workflow failure without
 });
 
 test("shared commit: a sibling's job cannot satisfy a required check", async () => {
-  const state = sharedCommit("success", "success");
-  state.checkRuns[1].name = "test";
-  state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
-  const result = await watch([state], { args: ["--once", "--required-checks-only"] });
-  assert.equal(result.code, 5, result.out);
-  assert.match(result.lines[0], /build/);
+  for (const listed of [[siblingPr], []]) {
+    const state = sharedCommit("success", "success", listed);
+    const [run] = state.runs;
+    state.runDetails = { [run.id]: { ...run, pull_requests: [siblingPr] } };
+    state.checkRuns[1].name = "test";
+    state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
+    const result = await watch([state], { args: ["--once", "--required-checks-only"] });
+    assert.equal(result.code, 5, result.out);
+    assert.match(result.lines[0], /required check not reported \(build\)/);
+  }
 });
 
 test("shared commit: push and manual workflows still count regardless of PR associations", async () => {
