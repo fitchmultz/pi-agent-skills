@@ -174,13 +174,15 @@ async function duplicateEvidence(files, output, modules, overrides) {
       const [language, inputs] = entries[groupIndex];
       const directory = path.join(output, `cpd-${language}`);
       await mkdir(directory);
-      // A lossless safe-name snapshot avoids PMD manifest comma/newline/trim semantics
-      // and OS argv limits without splitting clone groups or changing their contents.
+      // Safe names avoid PMD manifest comma/newline/trim semantics and OS argv limits.
       const mapping = {};
       for (const [index, file] of inputs.entries()) {
         const alias = `${index}.${file.extension}`;
-        await writeFile(path.join(directory, alias), file.text, { flag: 'wx' });
+        // PMD rejects JS hashbangs (pmd/pmd#1756). Keep positions and the original source hash.
+        const text = language === 'ecmascript' ? file.text.replace(/^#!/, '//') : file.text;
+        await writeFile(path.join(directory, alias), text, { flag: 'wx' });
         mapping[alias] = { path: file.path, sha256: file.sha256, encoding: file.encoding };
+        if (text !== file.text) mapping[alias].hashbangAsComment = true;
       }
       await json(path.join(directory, 'paths.json'), mapping);
       await writeFile(path.join(directory, 'files.txt'), `${Object.keys(mapping).join('\n')}\n`, { flag: 'wx' });

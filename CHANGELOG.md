@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `code-smells`: Gemini Helium High reviews the source independently instead of scoring a list of suspected problems with Clef. The primary reviewer verifies and ranks both sets of findings. Clone detection now includes JavaScript command-line scripts starting with `#!` (PAS-253).
+
 - `pi-development`: the resolver points to `FORK_CHANGELOG.md` when the installed fork has separate notes and its commit differs from the skill stamp. If the release also advances, it points to upstream release notes too (PIF-422).
 
 - Graduate `watch-pr` (including `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, `watch-run.mjs`, shared helpers, `config.example.json`, and full unit/HTTPS/verdict test suites) and `benchmark-checklist` from the retired `pi-pstack` package.

@@ -8,7 +8,6 @@ const testDir = path.join(root, "test");
 
 // Test suites that depend on the selected Pi host (PI_HOST_INDEX / PI_PACKAGE_DIR / PI_COMPAT_HOST).
 export const RUNTIME_TESTS = [
-  "code-smells-classify.test.mjs",
   "discovery.test.mjs",
   "evaluation-runtime.test.mjs",
   "pi-development-facts.test.mjs",

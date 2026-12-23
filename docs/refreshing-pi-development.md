@@ -22,7 +22,7 @@ No other place records the pair. These places repeat a stamp value, and `npm tes
 | --- | --- |
 | `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table | Official release, fork commit |
 | `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent` | Official release |
-| `README.md`, `skills/clef/SKILL.md`, and `skills/code-smells/references/clef-gateway.md`. The test also reads `AGENTS.md` and every other Markdown file under `docs/` and `skills/` for the text `Pi X.Y.Z`. | Official release |
+| Mentions of `Pi X.Y.Z` in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below | Official release |
 
 `CHANGELOG.md`, `docs/evaluation-results.md`, and the prompts in `skills/pi-development/evals/*.json` keep the versions that they describe. The tests do not read them.
 

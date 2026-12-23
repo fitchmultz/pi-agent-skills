@@ -91,6 +91,7 @@ test('CLI keeps large files, every clone occurrence, languages, unusual paths an
   }
   sources['comma,dir/ leading\nname.py'] = implementations.py;
   sources['large.js'] = `//${'padding'.repeat(160_000)}\n${implementations.js}`;
+  sources['cli.mjs'] = `#!/usr/bin/env node\n${implementations.js}`;
   sources['suppressed.js'] = '// CPD-OFF\nconst secret = 420;\n// CPD-ON\n';
   sources['bad.py'] = 'def broken():\n    """unterminated\n';
   sources['widget.tsx'] = 'export const Widget = () => <div />;\n';
@@ -107,13 +108,21 @@ test('CLI keeps large files, every clone occurrence, languages, unusual paths an
   for (const [extension, language] of [['js', 'ecmascript'], ['ts', 'typescript'], ['py', 'python'], ['rs', 'rust'], ['cpp', 'cpp']]) {
     const group = clones.groups.find(group => group.language === language);
     const expected = ['one', 'two', 'three', 'four'].map(name => `${name}.${extension}`);
-    if (extension === 'js') expected.push('large.js');
+    if (extension === 'js') expected.push('large.js', 'cli.mjs');
     if (extension === 'py') expected.push('comma,dir/ leading\nname.py');
     assert.ok(group.duplications.some(duplication => Number(duplication.lines) >= 6 && expected.every(filename => duplication.file.some(file => file.path === filename))), `${language}: all full implementation occurrences must survive`);
     for (const filename of expected) assert.ok(group.files.some(file => file.path === filename && Number(file.totalNumberOfTokens) > 0), filename);
     assert.ok(readFileSync(path.join(result.output, group.report), 'utf8').includes('<pmd-cpd'));
     assert.match(group.pmdVersion, /^\d+\.\d+\.\d+/);
   }
+  const js = clones.groups.find(group => group.language === 'ecmascript');
+  assert.equal(js.status, 'complete');
+  assert.ok(js.duplications.some(group => group.file.some(file => file.path === 'cli.mjs' && file.line === '2' && file.endline === '8')));
+  const paths = JSON.parse(readFileSync(path.join(result.output, js.manifest), 'utf8'));
+  const normalized = Object.values(paths).filter(entry => 'hashbangAsComment' in entry);
+  assert.deepEqual(normalized.map(entry => entry.path), ['cli.mjs']);
+  assert.equal(normalized[0].sha256, input.files.find(file => file.path === 'cli.mjs').sha256);
+  assert.equal(readFileSync(path.join(input.root, 'cli.mjs'), 'utf8'), sources['cli.mjs']);
   const python = clones.groups.find(group => group.language === 'python');
   assert.equal(python.command.exitCode, 5);
   assert.ok(python.errors.some(error => error.filename === 'bad.py'));
