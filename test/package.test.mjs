@@ -25,7 +25,6 @@ const expectedSkills = [
   "test-audit",
   "thermo-nuclear-code-quality-review",
   "ux-review",
-  "verification-before-completion",
   "visual-design",
   "watch-pr",
 ];
