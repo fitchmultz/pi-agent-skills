@@ -32,8 +32,7 @@ Honor requested evidence paths. Otherwise use a unique project-root `.dogfood/` 
 Choose the surface that fits the target and host OS (Linux, macOS, or Windows):
 
 - **Default (`agent_browser` across Linux, macOS, and Windows):** Use `agent_browser` as the primary tool for web app QA, localhost dev servers, responsive viewport testing, console/network/error inspection, and Visual Flight Recorder (VFR) video or terminal/TUI capture.
-- **Authenticated web apps & anti-bot walls on macOS (`macuse`):** When `agent_browser` hits SSO/Okta/Google login walls, WebAuthn/passkeys, or Cloudflare Access / Turnstile challenges—and VFR video recording or synthetic viewport emulation is not required—check whether `macuse` is available (`tool_search({ query: "macuse" })` if deferred). If available, test inside an inactive tab of the user's already-signed-in linked Chrome, Brave, or Safari browser without stealing focus: list linked profiles with `macuse_list({ includeBrowserTabs: true, includeWindows: false, includeApps: false })` (or include windows for Safari `windowId` + `tabIndex`), then open an inactive linked tab via `page_open` (or pin an existing Safari tab) and drive it with `page_*` actions (`page_read`, `page_click`, `page_fill`, `page_wait`, `page_close`) using `allowFocus: false`. This only reuses an already-authenticated session that opens directly to the target app; it never solves challenges or bypasses the Cloudflare product guard below.
-- **Native macOS GUI / Metal desktop apps (`macuse`):** When dogfooding a native macOS `.app` window rather than a web app or TUI, check whether `macuse` is available (`tool_search({ query: "macuse" })` if deferred) and keep work in the background with `allowFocus: false`. Launch `.app` bundles via `macuse_act` `launch_app` (`activate: false`, plus optional `args` when supported by the tool schema) rather than executing raw GUI binaries in `bash` (self-activating GPU/game apps may also need their own unfocused/headless flag). Inspect with `macuse_observe` for Accessibility (AX) trees, OCR, and saved window screenshots (for `axAccessible: false` or Metal/GPU windows, pass exact `windowId` with `includeAx: false` plus `screenshot: true` or OCR). Interact via `macuse_act` with `allowFocus: false` using background AX actions or background pointer/hover+hold clicks (`click`, `hover`, `mouse_down`/`mouse_up` with `durationMs`, or OCR refs). Background pointer/OCR clicks return `verified: false`; verify the effect once with `macuse_observe` or `macuse_wait`, and if an unfocused GPU/Metal canvas ignores background input, do not retry or steal focus—use the app's headless/IPC harness if available or report `focus_required`.
+- **macOS (`macuse`):** Use `macuse` for native `.app` windows. For signed-in web apps, switch to `macuse` when `agent_browser` hits an SSO, Okta, Google, or passkey prompt and you need neither VFR video nor synthetic viewport emulation. If deferred, use `tool_search({ query: "macuse" })`. Follow the `macuse` skill and live tool schema for tab pinning, authorized sign-in and passkeys, app launches, AX, OCR, screenshots, and when to use background actions or brief native focus. `macuse` never bypasses the Cloudflare product guard below.
 
 ## Tool and safety rules
 
@@ -42,7 +41,7 @@ Choose the surface that fits the target and host OS (Linux, macOS, or Windows):
 - Use the separately installed `agent_browser` tool for permitted default browser actions (and separately installed `macuse` tools on macOS when routed there above). Host `toolExposure` may defer `agent_browser` or `macuse`: if a needed tool is not active, load it with `tool_search` (and use the schema exposed on the next model request) or call it from `codemode` before reporting it unavailable. Searching does not install an extension or grant access; both tools remain extension-provided on official Pi and forks. If the required tool remains unavailable after checking, report that prerequisite; never shell out to `agent-browser` or launch raw GUI binaries in `bash` as a substitute.
 - For `agent_browser`, use `open` → `snapshot -i` → visible refs or semantic actions → fresh snapshot after navigation, scrolling, or rerender.
 - Use absolute paths at the evidence location selected above.
-- Check command success and the file at the requested absolute path. For `agent_browser` screenshots, compare `screenshotPath` (or `details.screenshotPaths` when available) with the requested path; for `macuse` screenshots, pass `saveImagePath` and check `savedImage`. Open the saved file with `read`.
+- Check command success and the file at the requested absolute path. For `agent_browser` screenshots, compare `screenshotPath` (or `details.screenshotPaths` when available) with the requested path; for `macuse` screenshots, verify the saved path against the request. Open the saved file with `read`.
 - The agent is the visual reviewer. Open generated screenshots, contact sheets, and anomaly frames with `read`; do not ask the user to interpret them.
 - Do not use target source code as evidence for a UI finding.
 - Do not cross irreversible purchase, order, delete, post, or submit boundaries without applicable explicit permission. Honor existing standing authorization and explicit holds; a skill supplies neither new permission nor an exception.
@@ -53,7 +52,7 @@ Use a fresh managed browser session for a capture run unless the user supplied a
 
 For each recording you start, attempt `record stop` exactly once before cleanup. Even if stop fails, close the run-owned browser and leave caller-owned sessions open. A failed stop rules out using the video as evidence; preserve screenshots and report the failure. Never start again while recording or use `record restart` as recovery. A recording dependency warning blocks capture.
 
-When using `macuse` on macOS, preserve the user's browser, pre-existing tabs, and focus (`allowFocus: false`). Close only inactive tabs (`page_close`) or desktop app instances (`app_quit` or `window_close`) started by this run.
+Follow the `macuse` skill's focus and session rules. Preserve the user's browser and pre-existing tabs. Close only tabs or desktop app instances started by this run.
 
 ## Workflow
 
@@ -78,7 +77,7 @@ When using `macuse` on macOS, preserve the user's browser, pre-existing tabs, an
 4. **Capture findings immediately**
    - Retry a possible issue once when safe.
    - One inspected screenshot is enough for a static issue. Reuse existing screenshots and motion evidence only when the build, session state, viewport, and tested flow still match; do not rerun unaffected flows merely to refresh timestamps.
-   - Use Visual Flight Recorder mode on `agent_browser` web and terminal/TUI targets for flicker, streaming, animation, loading, redraw, or other transient behavior; on native macOS apps or `macuse` inactive-tab runs where VFR video capture is unavailable, inspect sequential static screenshots/OCR (or app-provided frame captures) and report motion-only jank/flicker claims as unverified.
+   - Use Visual Flight Recorder mode for transient behavior on `agent_browser` web and `ttyd` terminal/TUI targets. On native macOS apps or `macuse` browser tabs without continuous video, inspect sequential screenshots, OCR results, or app-provided frames and report motion-only jank or flicker as unverified.
 
 5. **Report and clean up**
    - If writing a report file, use the user's requested path without relocating it under the screenshot/video run directory.
@@ -90,7 +89,7 @@ When using `macuse` on macOS, preserve the user's browser, pre-existing tabs, an
 
 VFR mode applies to `agent_browser` web targets and `ttyd`-wrapped terminal/TUI targets. Use it when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
 
-For native macOS `.app` windows or `macuse` inactive-tab runs where `agent_browser` VFR video recording is unavailable (`macuse_record_*` records Accessibility steps, not video), inspect sequential static screenshots/OCR via `macuse_observe` (or app-provided frame captures when available) for discrete state checks, and report continuous motion-only jank or flicker claims as unverified (low motion confidence).
+When continuous video is unavailable for a native macOS app or `macuse` browser tab, inspect sequential screenshots, OCR results, or app-provided frame captures for discrete state changes. Report motion-only jank or flicker as unverified (low motion confidence).
 
 Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
 
@@ -100,7 +99,7 @@ If ffmpeg is unavailable, do not start recording. Install or update it when curr
 
 ## Report format
 
-When writing a report file, put full detail (target, scope, environment, coverage, repro steps, expected vs actual, exact evidence paths, untested areas, and separate steady-state vs motion confidence, using `templates/dogfood-report-template.md` for larger passes and colons instead of em/en dashes) in the report file and keep the chat reply to a terse 3–6 bullet summary of findings, blockers/untested areas, and the report path—never dump the full template into chat. In chat-only runs with no report file, still keep chat concise while including compact per-finding repro steps, expected vs actual behavior, exact evidence paths, untested areas, and steady-state vs motion confidence so every finding stays reproducible.
+When writing a report file, put full detail (target, scope, environment, coverage, repro steps, expected vs actual, exact evidence paths, untested areas, and separate steady-state vs motion confidence, using `templates/dogfood-report-template.md` for larger passes and colons instead of em/en dashes) in the report file and keep the chat reply to a terse 3–6 bullet summary of findings, blockers/untested areas, and the report path. Never dump the full template into chat. In chat-only runs with no report file, still keep chat concise while including compact per-finding repro steps, expected vs actual behavior, exact evidence paths, untested areas, and steady-state vs motion confidence so every finding stays reproducible.
 
 ## Stop rules
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `dogfood`: defer macOS browser and desktop interaction to `macuse`, including authorized sign-in and brief native focus when needed (PAS-261).
+
 - `benchmark-checklist`: compare randomized pairs and report uncertainty instead of dismissing gains smaller than run-to-run variation (PAS-260).
 
 - Remove the standalone `test-audit` skill (PAS-259).
