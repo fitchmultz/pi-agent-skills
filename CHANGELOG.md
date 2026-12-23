@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `watch-pr`: when PRs share a head commit, one PR’s runs no longer hide failures or block merges on another (PAS-252).
+
 - Remove the standalone `/skill:propose-then-ship-pi` command (PAS-256).
 
 - Remove the standalone `clef` skill. Pi’s native classifier and model access remain unchanged (PAS-255).

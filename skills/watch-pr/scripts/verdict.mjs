@@ -3,6 +3,7 @@
 
 import { basename } from "node:path";
 import { login } from "./gh-client.mjs";
+import { runMatchesPrEvent } from "./github.mjs";
 import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
 import {
   GREPTILE_STATUS_MARKER,
@@ -119,13 +120,6 @@ export function partitionChecks(checks, {
  * - `unverified`: missing runs whose trigger at dispatch cannot be established.
  * - `unreadable`: workflows whose triggers the watcher cannot read and that have no run.
  */
-function runMatchesPrEvent(run, { prNumber, baseRef }) {
-  if (prNumber == null) return false;
-  return Array.isArray(run.pullRequests) && run.pullRequests.some(
-    (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
-  );
-}
-
 export function expectedChecks({ files, baseRef, prNumber = null, runs, required, checks }, diff) {
   const expected = {
     workflows: [], required, missingWorkflows: [], missingRequired: [],

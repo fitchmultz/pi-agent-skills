@@ -25,6 +25,7 @@ Run one `background_command` watcher per PR from the pushed worktree. Use `--sha
 
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
 - **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha HEAD` or `--sha SHA` (wait for GitHub to reflect a fresh push; resolves `HEAD` once in the invoking worktree, follows newer pushes automatically, and accepts 7–40 hex digits for remote-only runs), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
+- **Shared commits:** When PRs share a head commit, `watch-pr.mjs` and `pr-logs.mjs` automatically check which runs belong to the requested PR. A newer passing run can clear a known failure only if the scripts can tie it to that PR.
 - **Completion notice:** exit `0` (`READY` or `MERGED`) prints no notice body; inspect the commit via `background_command` `status` if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
 - **Merge queue:** if queued in GitHub's merge queue, the watcher stays active until `MERGED` (`0`), queue check failure (`4`), or queue ejection (`4`/`6`).
 
