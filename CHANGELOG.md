@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove the standalone `test-audit` skill (PAS-259).
+
 - Remove the standalone `verification-before-completion` skill (PAS-258).
 
 - Remove `/skill:ask-clarifying-questions`. The separate `ask_question` tool from `pi-fitch-kit` is unchanged (PAS-257).
