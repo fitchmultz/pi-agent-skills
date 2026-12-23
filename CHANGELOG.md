@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `benchmark-checklist`: compare randomized pairs and report uncertainty instead of dismissing gains smaller than run-to-run variation (PAS-260).
+
 - Remove the standalone `test-audit` skill (PAS-259).
 
 - Remove the standalone `verification-before-completion` skill (PAS-258).
