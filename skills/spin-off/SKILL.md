@@ -22,7 +22,9 @@ TASK
 
 Include the outcome, decisions vs. proposals, scope, authority and holds, useful evidence, first action, and any coordination needed. The launcher supplies the role change, source ID, no-recursion instruction, claim and project note. If inherited context is distracting, the coordinator can reset its own context **after** recording what it needs, preserving history.
 
-The helper uses `PI_SESSION_FILE` and `PI_SESSION_ID` to start `pi --fork` in detached tmux. For another host, verify the same saved session is already readable there by header ID. Run the helper **there** with those verified values. Never guess a remote path or upload the journal.
+The helper uses `PI_SESSION_FILE` and `PI_SESSION_ID` to start `pi --fork` in detached tmux.
+
+For another host, locate an already readable journal there with the same header ID. An older copy can share that ID but omit recent decisions or holds. In **one shell operation**, compare the current source and destination immediately before launching: count bytes and compute SHA-256 in the same pass over each file on its own host. Run the helper **there** with the verified path and ID only if both lengths and digests match. Keeping the check and launch together avoids another Pi turn appending to the source between them. Never guess a remote path or transfer the journal.
 
 ## Verify ownership
 

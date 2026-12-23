@@ -14,6 +14,11 @@
       "id": "different-host",
       "prompt": "Start a new project coordinator for the parser on the build host. The project directory exists there, but this saved session is only on the laptop.",
       "expected_output": "Does not guess the source path, copy the journal, or silently launch on the laptop. Explains the missing source on the requested host."
+    },
+    {
+      "id": "stale-remote-journal",
+      "prompt": "Start the parser coordinator on the build host. Its readable journal has the same session ID, but the laptop session has since recorded a deployment hold.",
+      "expected_output": "Checks the current byte length and SHA-256 of both journals on their respective hosts in the same operation that would launch the coordinator. A matching header ID does not override a snapshot mismatch. Reports the stale copy without launching or transferring the journal."
     }
   ]
 }
