@@ -169,6 +169,10 @@ if (argv[1] === "graphql") {
   if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
     if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
     print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+  } else if (/\/actions\/runs\/\d+$/.test(path)) {
+    if (argv.includes("--paginate")) throw new Error(`Paginated workflow run: ${path}`);
+    const id = Number(path.split("/").at(-1));
+    print(state.runDetails?.[id] ?? state.runs.find((run) => run.id === id));
   } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
   else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
   else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });

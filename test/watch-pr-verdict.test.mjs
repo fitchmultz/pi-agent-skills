@@ -271,6 +271,10 @@ function createVerdictCliHandler(polls = [], fail) {
           if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
             if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
             print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+          } else if (/\/actions\/runs\/\d+$/.test(path)) {
+            if (argv.includes("--paginate")) throw new Error(`Paginated workflow run: ${path}`);
+            const id = Number(path.split("/").at(-1));
+            print(state.runDetails?.[id] ?? state.runs.find((run) => run.id === id));
           } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
           else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
           else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
@@ -801,6 +805,176 @@ test("a push or another PR's run of the same workflow cannot stand in for this P
     const missing = await watch([{ ...state, runs: [run] }]);
     assert.equal(missing.code, 5, missing.out);
     assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
+  }
+});
+
+const watchedPr = { number: 418, base: { ref: "main" }, head: { sha: HEAD } };
+const siblingPr = { ...watchedPr, number: 419 };
+
+function nextCiRun(previous, conclusion, pullRequests) {
+  const id = previous.id + 1;
+  return {
+    ...ciRun(previous.event, conclusion, pullRequests), id, check_suite_id: previous.check_suite_id + 1,
+    html_url: `https://github.com/fitchmultz/pi/actions/runs/${id}`,
+  };
+}
+
+function sharedCommit(earlier, later, pullRequests = [siblingPr], event = "pull_request") {
+  const first = ciRun(event, earlier, [watchedPr]);
+  const newest = nextCiRun(first, later, pullRequests);
+  const firstJob = check("build", earlier, first.check_suite_id);
+  const newestJob = check("build", later, newest.check_suite_id);
+  return {
+    pullRequest: open({ headRefName: "feature", headRepository: { nameWithOwner: "fitchmultz/pi" } }),
+    workflows: { "ci.yml": `on: ${event}\n` },
+    runs: [newest, first], checkRuns: [newestJob, firstJob, ...reviewersPassed()],
+  };
+}
+
+test("shared commit: a newer sibling success cannot clear the watched PR's failure", async () => {
+  const result = await watch([sharedCommit("failure", "success")]);
+  assert.equal(result.code, 4, result.out);
+  assert.match(result.out, /failed: build \(failure\)/);
+});
+
+for (const conclusion of ["failure", null]) {
+  test(`shared commit: a sibling's ${conclusion ?? "pending job"} cannot block a healthy PR`, async () => {
+    const result = await watch([sharedCommit("success", conclusion)]);
+    assert.equal(result.code, 0, result.out);
+  });
+}
+
+test("shared commit: only a rerun associated with this PR and base can replace its failure", async () => {
+  for (const [associations, code] of [
+    [[watchedPr], 0],
+    [[siblingPr, watchedPr], 0],
+    [[{ ...watchedPr, base: { ref: "release" } }], 4],
+  ]) {
+    const result = await watch([sharedCommit("failure", "success", associations)]);
+    assert.equal(result.code, code, result.out);
+  }
+});
+
+test("shared commit: pull_request_target runs without jobs still belong to their own PR", async () => {
+  for (const conclusion of ["action_required", null]) {
+    const state = sharedCommit("success", conclusion, [siblingPr], "pull_request_target");
+    state.checkRuns.shift();
+    const result = await watch([state]);
+    assert.equal(result.code, 0, result.out);
+  }
+  const state = sharedCommit("action_required", "success", [siblingPr], "pull_request_target");
+  state.checkRuns = reviewersPassed();
+  const failed = await watch([state]);
+  assert.equal(failed.code, 4, failed.out);
+  assert.match(failed.out, /failed: workflow ci.yml \(action_required\)/);
+});
+
+for (const [earlier, later, code] of [["failure", "success", 4], ["success", "failure", 0]]) {
+  test(`shared commit: another head branch's ${later} is excluded even with empty PR lists`, async () => {
+    const state = sharedCommit(earlier, later, []);
+    state.runs[1].pull_requests = [];
+    state.runs[1].head_branch = "feature";
+    state.runs[0].head_branch = "other-feature";
+    const result = await watch([state]);
+    assert.equal(result.code, code, result.out);
+    assert.ok(result.calls.some(({ argv }) => argv.some((arg) => arg.includes("headRefName"))));
+  });
+}
+
+test("shared commit: a job's PR association identifies its run when the run list omits it", async () => {
+  for (const [association, code] of [[siblingPr, 4], [watchedPr, 0]]) {
+    const state = sharedCommit("failure", "success", []);
+    state.checkRuns[0].pull_requests = [association];
+    const result = await watch([state]);
+    assert.equal(result.code, code, result.out);
+  }
+});
+
+for (const [earlier, later, association, code] of [
+  ["failure", "success", siblingPr, 4],
+  ["failure", "success", watchedPr, 0],
+  ["failure", "success", null, 4],
+  ["success", "failure", siblingPr, 0],
+]) {
+  test(`shared commit: run details link a contested ${later} to ${association?.number ?? "no PR"}`, async () => {
+    const state = sharedCommit(earlier, later, []);
+    const [run] = state.runs;
+    run.head_branch = "feature";
+    state.runDetails = { [run.id]: { ...run, pull_requests: association ? [association] : [] } };
+    const result = await watch([state], { subprocess: association === watchedPr });
+    assert.equal(result.code, code, result.out);
+    assert.ok(result.calls.some(({ argv }) => argv[1] === `repos/fitchmultz/pi/actions/runs/${run.id}`));
+  });
+}
+
+test("shared commit: a sibling success identified by run details cannot erase a cancellation", async () => {
+  const state = sharedCommit("cancelled", "success", []);
+  const [run, watched] = state.runs;
+  const alone = await watch([{ ...state, runs: [watched], checkRuns: state.checkRuns.slice(1) }]);
+  assert.equal(alone.code, 4, alone.out);
+
+  state.runDetails = { [run.id]: { ...run, pull_requests: [siblingPr] } };
+  const result = await watch([state]);
+  assert.equal(result.code, alone.code, result.out);
+  assert.match(result.out, /failed: build \(cancelled\)/);
+  assert.ok(result.calls.some(({ argv }) => argv[1] === `repos/fitchmultz/pi/actions/runs/${run.id}`));
+});
+
+test("shared commit: a failure on a separate workflow can belong to another PR", async () => {
+  const state = sharedCommit("success", "failure", []);
+  const [run] = state.runs;
+  run.path = ".github/workflows/other.yml";
+  state.checkRuns[0].name = "package";
+  for (const [association, code] of [[siblingPr, 0], [watchedPr, 4]]) {
+    state.runDetails = { [run.id]: { ...run, pull_requests: [association] } };
+    const result = await watch([state]);
+    assert.equal(result.code, code, result.out);
+  }
+});
+
+test("shared commit: a verified rerun clears an older unlinked failure of the same job", async () => {
+  const state = sharedCommit("failure", "success", [watchedPr]);
+  state.runs[1].pull_requests = [];
+  state.runs.reverse();
+  state.checkRuns.reverse();
+  const result = await watch([state]);
+  assert.equal(result.code, 0, result.out);
+});
+
+test("shared commit: a verified lint run cannot validate an earlier unlinked build", async () => {
+  const state = sharedCommit("failure", "success", []);
+  const lint = nextCiRun(state.runs[0], "success", [watchedPr]);
+  state.runs.unshift(lint);
+  state.checkRuns.unshift(check("lint", "success", lint.check_suite_id));
+  const result = await watch([state]);
+  assert.equal(result.code, 4, result.out);
+  assert.match(result.out, /failed: build \(failure\)/);
+});
+
+test("shared commit: an unlinked success cannot clear a workflow failure without jobs", async () => {
+  const state = sharedCommit("action_required", "success", []);
+  state.checkRuns.splice(1, 1);
+  const result = await watch([state]);
+  assert.equal(result.code, 4, result.out);
+  assert.match(result.out, /failed: workflow ci.yml \(action_required\)/);
+});
+
+test("shared commit: a sibling's job cannot satisfy a required check", async () => {
+  const state = sharedCommit("success", "success");
+  state.checkRuns[1].name = "test";
+  state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
+  const result = await watch([state], { args: ["--once", "--required-checks-only"] });
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.lines[0], /build/);
+});
+
+test("shared commit: push and manual workflows still count regardless of PR associations", async () => {
+  for (const event of ["push", "workflow_dispatch"]) {
+    const state = sharedCommit("success", "failure");
+    state.runs[0].event = event;
+    const result = await watch([state]);
+    assert.equal(result.code, 4, result.out);
+    assert.match(result.out, /failed: build \(failure\)/);
   }
 });
 

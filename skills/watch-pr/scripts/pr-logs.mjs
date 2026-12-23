@@ -319,8 +319,9 @@ async function main(argv, env) {
       const pr = options.pr;
       const github = createGitHub(clientFor(pr));
       payload.pr = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
-      payload.head = await github.head(pr);
-      const { checks } = await github.commitChecks(pr, payload.head);
+      const facts = await github.diffIdentity(pr);
+      payload.head = facts.head;
+      const { checks } = await github.commitChecks(pr, facts.head, facts);
       const failedChecks = checks.filter((check) => check.state === "failed");
       const hasFailure = failedChecks.some((check) => check.detail !== "cancelled");
       targets = failedChecks.filter((check) => !hasFailure || check.detail !== "cancelled").map((check) => targetForCheck(pr, check));

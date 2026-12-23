@@ -233,7 +233,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         ? facts.mergeQueue.headCommit
         : ejectedMergeQueue?.headCommit ?? null;
     const [{ checks, runs }, required, texts, queueCheckResult] = await readTogether([
-      github.commitChecks(pr, facts.head),
+      github.commitChecks(pr, facts.head, facts),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head

@@ -11,7 +11,7 @@ const PR_FILE_LIMIT = 3000;
 
 const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
 // A PR's baseRefOid can lag behind the branch used to build its test merge.
-const DIFF = `headRefOid baseRefName baseRefOid baseRef{target{oid}}`;
+const DIFF = `headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRef{target{oid}}`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
 const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
@@ -56,9 +56,6 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
     }
   }}
 }`;
-const HEAD = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid}}
-}`;
 const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
   repository(owner:$owner,name:$repo){object(oid:$oid){... on Commit{oid}}}
 }`;
@@ -101,6 +98,87 @@ function stateOf({ status, conclusion }) {
   return PASSED.has(conclusion) ? "passed" : SKIPPED.has(conclusion) ? "skipped" : "failed";
 }
 
+function pullRequests(source) {
+  if (!Array.isArray(source.pull_requests)) return undefined;
+  return source.pull_requests.filter((item) => item?.number != null)
+    .map((item) => ({ number: item.number, baseRef: item.base?.ref ?? null }));
+}
+
+export function runMatchesPrEvent(run, { prNumber, baseRef }) {
+  return prNumber != null && run.pullRequests?.some(
+    (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
+  );
+}
+
+const workflowKey = (run) => `${run.path} ${run.event}`;
+const hardFailure = (item) => stateOf(item) === "failed" && item.conclusion !== "cancelled";
+
+// Both the workflow and its jobs can omit PR associations (notably for forks).
+// A different source rules a PR out, but a matching source can target several
+// bases. pull_request_target can report the base itself as the run's branch.
+function foreignRun(run, { prNumber, baseRef, headRef, headRepository }) {
+  if (run.pullRequests?.length) return !runMatchesPrEvent(run, { prNumber, baseRef });
+  return run.event === "pull_request" && (
+    (run.headBranch && headRef && run.headBranch !== headRef) ||
+    (run.headRepository && headRepository && run.headRepository.toLowerCase() !== headRepository.toLowerCase())
+  );
+}
+
+async function scopePrRuns(runs, checkRuns, target, readRun) {
+  const excluded = new Set();
+  const unverified = new Set();
+  const jobs = Map.groupBy(checkRuns, (check) => check.check_suite?.id);
+  const adverse = (item) => {
+    const state = stateOf(item);
+    return state === "pending" || state === "failed";
+  };
+  const candidates = runs.filter((run) => run.event === "pull_request" || run.event === "pull_request_target");
+  for (const run of candidates) {
+    if (!run.pullRequests?.length) {
+      const associations = jobs.get(run.suite)?.flatMap((job) => pullRequests(job) ?? []);
+      if (associations?.length) run.pullRequests = associations;
+    }
+    if (foreignRun(run, target)) excluded.add(run.suite);
+  }
+
+  // A failed, cancelled or pending result may be a sibling's, as may the
+  // apparent recovery. Investigate both before selecting the newest results.
+  const relevant = candidates.filter((run) => !excluded.has(run.suite));
+  const contested = new Set(relevant.filter((run) => adverse(run) || jobs.get(run.suite)?.some(adverse)).map(workflowKey));
+  const ambiguous = relevant.filter((run) => !run.pullRequests?.length && contested.has(workflowKey(run)));
+  await readTogether(ambiguous.map(async (run) => {
+    try {
+      const detail = await readRun(run.id);
+      run.pullRequests = pullRequests(detail) ?? run.pullRequests;
+      run.headBranch = detail.head_branch ?? run.headBranch;
+      run.headRepository = detail.head_repository?.full_name ?? run.headRepository;
+    } catch (error) {
+      // A supplementary read can disappear with the run. Keep the list
+      // evidence, but leave authentication and rate-limit handling to the client.
+      const unavailable = error instanceof QueryError && (error.status === 404 || error.status === 410 ||
+        error.status >= 500 || (error.status == null && error.retryable));
+      if (!unavailable || error.authError || error.sso || error.rateLimit) throw error;
+    }
+    if (foreignRun(run, target)) excluded.add(run.suite);
+    else if (!run.pullRequests?.length) unverified.add(run.suite);
+  }));
+  return { excluded, unverified };
+}
+
+// Replay reruns in ID order, separately for each workflow and each job name.
+// An unverified replacement cannot erase a failure. A subsequent verified
+// recovery still counts even if the failed run itself lacked an association.
+function latestByKey(items, key, suite, unverified) {
+  const latest = new Map();
+  for (const [name, group] of Map.groupBy(items, key)) {
+    latest.set(name, group.sort((a, b) => a.id - b.id).reduce((previous, next) => {
+      if (hardFailure(previous) && suite(previous) !== suite(next) && unverified?.has(suite(next))) return previous;
+      return next;
+    }));
+  }
+  return latest;
+}
+
 /**
  * @param {string | ReturnType<typeof createGhClient>} executableOrClient
  * @param {{ env?: NodeJS.ProcessEnv }} [options]
@@ -126,7 +204,10 @@ export function createGitHub(executableOrClient, options) {
     const node = pullRequestNode(page, pr);
     const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseSnapshot, state, mergeable } = node;
     const baseHead = node.baseRef?.target?.oid ?? null;
-    const identity = { head, baseRef, baseHead, baseSnapshot, state, mergeable };
+    const identity = {
+      head, headRef: node.headRefName, headRepository: node.headRepository?.nameWithOwner,
+      baseRef, baseHead, baseSnapshot, state, mergeable,
+    };
     if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
     const testBase = testMergeBase(node.potentialMergeCommit, head);
@@ -253,10 +334,6 @@ export function createGitHub(executableOrClient, options) {
       return current;
     },
 
-    async head(pr) {
-      return pullRequestNode(await client.graphql(HEAD, pr), pr).headRefOid;
-    },
-
     async commitExists({ owner, repo }, oid) {
       const result = await client.graphql(COMMIT_EXISTS, { owner, repo, oid });
       const repository = result?.data?.repository;
@@ -331,44 +408,37 @@ export function createGitHub(executableOrClient, options) {
      * https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
      * https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository
      */
-    async commitChecks(pr, sha) {
+    async commitChecks(pr, sha, facts) {
       const base = `repos/${pr.owner}/${pr.repo}`;
       const [checkRuns, statusPages, runPages] = await readTogether([
         commitCheckRuns(pr, sha),
         client.rest(`${base}/commits/${sha}/status?per_page=100`),
         client.rest(`${base}/actions/runs?head_sha=${sha}&per_page=100`),
       ]);
-      const runs = runPages.flatMap((page) => page.workflow_runs).map((run) => ({
+      const allRuns = runPages.flatMap((page) => page.workflow_runs).map((run) => ({
         id: run.id, name: run.name ?? null, path: run.path, event: run.event, suite: run.check_suite_id,
         status: run.status, conclusion: run.conclusion, link: run.html_url,
-        pullRequests: Array.isArray(run.pull_requests)
-          ? run.pull_requests.map((item) => ({
-            number: item?.number ?? null,
-            baseRef: item?.base?.ref ?? null,
-          }))
-          : undefined,
+        pullRequests: pullRequests(run), headBranch: run.head_branch, headRepository: run.head_repository?.full_name,
       }));
+      // A merge queue head is a separate commit shared by the whole group.
+      const scope = facts && await scopePrRuns(allRuns, checkRuns, { ...facts, prNumber: pr.number },
+        (id) => client.rest(`${base}/actions/runs/${id}`, { paginate: false }));
+      const runs = allRuns.filter((run) => !scope?.excluded.has(run.suite));
       const bySuite = new Map(runs.map((run) => [run.suite, run]));
-      const runKey = (run) => `${run.path} ${run.event}`;
-      const latestRun = new Map();
-      for (const run of runs) {
-        if (!latestRun.has(runKey(run)) || latestRun.get(runKey(run)).id < run.id) latestRun.set(runKey(run), run);
-      }
+      const latestRun = latestByKey(runs, workflowKey, (run) => run.suite, scope?.unverified);
       // A workflow can run again on the same commit and event: a cancelled run,
       // a reopened pull request, a label. The runs can hold different jobs, so
       // every job name counts, with its newest check.
-      const newest = new Map();
-      for (const check of checkRuns) {
+      const jobs = checkRuns.filter((check) => !scope?.excluded.has(check.check_suite?.id));
+      const newest = latestByKey(jobs, (check) => {
         const run = bySuite.get(check.check_suite?.id);
-        const key = `${run ? runKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
-        const previous = newest.get(key);
-        if (!previous || previous.id < check.id) newest.set(key, check);
-      }
+        return `${run ? workflowKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
+      }, (check) => check.check_suite?.id, scope?.unverified);
       const checks = [...newest.values()]
         // The check of an earlier run is not final while a later run of the same workflow is unfinished.
         .filter((check) => {
           const run = bySuite.get(check.check_suite?.id);
-          return !run || latestRun.get(runKey(run)) === run || latestRun.get(runKey(run)).status === "completed";
+          return !run || latestRun.get(workflowKey(run)) === run || latestRun.get(workflowKey(run)).status === "completed";
         })
         .map((check) => {
           const run = bySuite.get(check.check_suite?.id);
@@ -390,7 +460,7 @@ export function createGitHub(executableOrClient, options) {
       // run, and a latest run that did not succeed, count even when no check says so.
       for (const run of runs) {
         const state = stateOf(run);
-        const counts = state === "pending" || (state === "failed" && latestRun.get(runKey(run)) === run);
+        const counts = state === "pending" || (state === "failed" && latestRun.get(workflowKey(run)) === run);
         if (!counts || checks.some((check) => check.suite === run.suite && check.state === state)) continue;
         checks.push({
           name: `workflow ${basename(run.path)}`,

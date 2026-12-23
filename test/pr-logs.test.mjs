@@ -198,7 +198,11 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.equal(payload.head, sha);
   const reads = calls.filter(({ key }) => key === "graphql");
   assert.equal(reads.length, 1);
-  assert.match(reads[0].argv.find((arg) => arg.startsWith("query=")), /pullRequest\(number:\$number\)\{headRefOid\}/);
+  const query = reads[0].argv.find((arg) => arg.startsWith("query="));
+  assert.match(query, /pullRequest\(number:\$number\)\{\s*headRefOid\b/);
+  assert.match(query, /\bheadRefName\b/);
+  assert.match(query, /\bheadRepository\{nameWithOwner\}/);
+  assert.match(query, /\bbaseRefName\b/);
   assert.equal(payload.pr, `${browser}/pull/221`);
   const [depot, verify, actions] = payload.results;
   assert.equal(payload.results.length, 3);
@@ -219,6 +223,31 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.deepEqual(calls.filter(({ argv }) => argv[1] === "diagnose").map(({ key }) => key),
     [depotCommand("diagnose", "--run", runId)]);
   assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
+});
+
+test("pr-logs reads a failing job only for its own PR when two PRs share a head commit", async (t) => {
+  const responses = fixture();
+  const github = responses["gh-work"];
+  const passedUrl = `${browser}/actions/runs/${actionsRun.id - 1}`;
+  const passedJobUrl = `${passedUrl}/job/${actionsJobId - 1}`;
+  github[`${base}/actions/runs?head_sha=${sha}&per_page=100`].data.workflow_runs = [
+    { ...actionsRun, pull_requests: [{ number: 222 }] },
+    { ...actionsRun, id: actionsRun.id - 1, check_suite_id: 419, html_url: passedUrl,
+      conclusion: "success", pull_requests: [{ number: 221 }] },
+  ];
+  github[checkPath].data.check_runs = [
+    failedActions, check(actionsJobId - 1, "test", "github-actions", 419, passedJobUrl, passedJobUrl, "success"),
+  ];
+
+  const failed = await run(t, "pr-logs.mjs", ["222", "--repo", "acme/app", "--json"], responses);
+  assert.equal(failed.status, 0, failed.stdout);
+  assert.deepEqual(JSON.parse(failed.stdout).results.map(({ runId }) => runId), [String(actionsRun.id)]);
+  assert.ok(failed.calls.some(({ key }) => key === ghLogs));
+
+  const passed = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
+  assert.equal(passed.status, 0, passed.stdout);
+  assert.deepEqual(JSON.parse(passed.stdout).results, []);
+  assert.ok(!passed.calls.some(({ key }) => [ghLogs, anno(actionsJobId), `${base}/actions/jobs/${actionsJobId}`].includes(key)));
 });
 
 test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", async (t) => {
