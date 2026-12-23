@@ -40,8 +40,9 @@ test('CLI retains complete cyclic components and exposes parser/resolver gaps', 
     'a.ts': 'import { b } from "@/b"; import { c } from "./c"; export const a = b + c;\n',
     'b.ts': 'import { a } from "./a"; export const b = a;\n',
     'c.ts': 'import { b } from "./b"; export const c = b;\n',
-    'self.cjs': 'require("./self.cjs");\n',
-    'esm.mjs': 'import "./self.cjs";\n',
+    'self.cjs': 'require("./self.cjs"); require("./entry"); require("./missing.js");\n',
+    'esm.mjs': 'import "./self.cjs"; import "./missing.js"; import "missing-package";\n',
+    'missing-package.mjs': 'import("./esm.mjs");\n',
     'entry.js': 'import "./node_modules_tools.js";\n',
     'node_modules_tools.js': 'import "./entry.js";\n',
     'bad.ts': 'import { broken syntax!!!;\n',
@@ -63,15 +64,23 @@ test('CLI retains complete cyclic components and exposes parser/resolver gaps', 
   assert.ok(graph.cyclicComponents.some(group => group.members.length === 1 && group.members[0] === 'self.cjs'));
   assert.ok(graph.cyclicComponents.some(group => group.members.join(',') === 'entry.js,node_modules_tools.js'),
     'Authored filenames containing node_modules must retain their dependency edges');
+  // A bare package must not become an edge to the similarly named local file.
   assert.deepEqual(graph.graph['esm.mjs'], ['self.cjs']);
+  assert.deepEqual(graph.graph['missing-package.mjs'], ['esm.mjs']);
+  assert.deepEqual(graph.graph['self.cjs'], ['entry.js', 'self.cjs']);
   assert.deepEqual(graph.parseErrors.map(file => file.path).sort(), ['bad.js', 'bad.ts']);
   assert.ok(graph.parseErrors.every(file => file.error.length > 0));
-  assert.ok(graph.unresolvedImports.some(item => item.path === 'missing.ts' && item.specifier === './not-there'));
-  assert.ok(graph.boundaryImports.some(item => item.path === 'outside.ts' && item.target === '../outside.ts'));
+  assert.deepEqual(graph.unresolvedImports, [
+    { path: 'self.cjs', specifier: './missing.js' },
+    { path: 'esm.mjs', specifier: './missing.js' },
+    { path: 'esm.mjs', specifier: 'missing-package' },
+    { path: 'missing.ts', specifier: './not-there' },
+  ]);
+  assert.deepEqual(graph.boundaryImports, [{ path: 'outside.ts', specifier: '../outside', target: '../outside.ts' }]);
   assert.ok(!('../outside.ts' in graph.graph));
   assert.deepEqual(graph.unsupported.map(file => file.path), ['other.py']);
   assert.equal(graph.coverage.parseErrors, 2);
-  assert.equal(graph.coverage.edges, 8);
+  assert.equal(graph.coverage.edges, 10);
   assert.ok(result.report.tools.versions.precinct);
 });
 

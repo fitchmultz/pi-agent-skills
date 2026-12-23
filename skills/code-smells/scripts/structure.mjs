@@ -82,6 +82,10 @@ async function loadTools(directory, output, root) {
 async function graphEvidence(files, root, tsConfig, modules) {
   const precinct = modules.precinct;
   const cabinet = modules['filing-cabinet'];
+  // The generic lookup invents paths without checking that the dependency exists.
+  for (const extension of ['.mjs', '.cjs']) {
+    if (!cabinet.getLookup(extension)) cabinet.register(extension, cabinet.getLookup('.js'));
+  }
   const Walker = modules['node-source-walk'];
   const { Graph, alg } = modules['@dagrejs/graphlib'];
   const detectiveOptions = { es6: { mixedImports: true }, ts: { mixedImports: true }, tsx: { mixedImports: true } };
@@ -110,14 +114,16 @@ async function graphEvidence(files, root, tsConfig, modules) {
     graph.setNode(file.path);
     try {
       if (!['utf-8', 'utf-8-sig', 'utf8'].includes(file.encoding.toLowerCase())) throw new Error('Precinct requires UTF-8 source');
-      // Precinct catches JS parser exceptions internally; its walker is needed to expose them.
-      if (!['.ts', '.tsx'].includes(path.extname(filename))) new Walker().parse(await readFile(filename, 'utf8'));
-      const imports = precinct.paperwork(filename, { ...detectiveOptions, includeCore: false });
+      // Parse the verified snapshot once. Precinct swallows JS parse errors on text input.
+      const extension = path.extname(filename).slice(1);
+      const ast = ['ts', 'tsx'].includes(extension) ? undefined : new Walker().parse(file.text);
+      const type = ['js', 'jsx'].includes(extension) ? undefined : extension;
+      const imports = precinct(ast ?? file.text, { ...detectiveOptions, type });
       result.files.push(file.path);
       for (const specifier of imports) {
-        if (isBuiltin(specifier)) continue;
+        if (specifier.startsWith('node:') || isBuiltin(specifier)) continue;
         try {
-          const target = cabinet({ partial: specifier, filename, directory: root, ast: precinct.ast, tsConfig });
+          const target = cabinet({ partial: specifier, filename, directory: root, ast, tsConfig });
           if (!target) result.unresolvedImports.push({ path: file.path, specifier });
           else if (!inputs.has(path.resolve(target))) result.boundaryImports.push({ path: file.path, specifier, target: posix(path.relative(root, target)) });
           else graph.setEdge(file.path, posix(path.relative(root, target)));
@@ -274,7 +280,7 @@ async function main() {
     const tsConfig = values.tsconfig ? await realpath(values.tsconfig) : undefined;
     report.graph = await graphEvidence(report.files, root, tsConfig, modules);
     report.duplicates = await duplicateEvidence(report.files, output, modules, overrides);
-    // Neither live graph parsing nor inventory collection is an atomic snapshot.
+    // Dependency resolution still consults the live tree. Flag changes since the snapshot.
     for (const file of report.files.filter(file => file.status === 'ready')) {
       try {
         if (sha256(await readFile(path.join(root, file.path))) !== file.sha256) report.sourceChanges.push(file.path);
