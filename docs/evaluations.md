@@ -51,7 +51,7 @@ The default profile has no ambient instructions, extensions, or skills. Add `--p
 
 | Suite | Boundary |
 | --- | --- |
-| `behavior` | Nineteen task cases across the eleven skills with behavior fixtures: explicit invocation, natural selection, questions and continuation, spin-off ownership, read-only scope, actual code edits, truthful evidence, review findings, merge holds, and image inspection. |
+| `behavior` | Seventeen task cases across ten skills: explicit invocation, natural selection, questions and continuation, spin-off ownership, read-only scope, actual code edits, truthful evidence, review findings, and image inspection. |
 | `routing` | Existing `skills/*/evals/trigger-evals.json` prompts through native discovery. This measures initial skill selection after inspection and before task execution. |
 | `held-out` | Nine independently written routing prompts, kept separate from the existing trigger examples. |
 
@@ -59,9 +59,9 @@ Routing and held-out probes allow native `read`, `ls`, and the declared read-onl
 
 A deliberate routing stop records its reason and assistant-message boundary. Only a subsequent native `aborted` result or the official host's exact `error: This operation was aborted` signature is treated as controlled cancellation. Raw stop reasons and error diagnostics remain in the report. Earlier or unrelated provider errors, file-boundary violations, and deadlines still fail.
 
-The native SDK and live provider are real. Browser, GitHub merge, delegation, and question tools are deterministic fixtures. Browser screenshots are generated locally and opened through Pi's native image-reading tool. They do not prove a live website, authenticated browser extension, remote reviewer, or GitHub operation works. The report retains the images actually read by the model in its adjacent `.artifacts` directory; temporary workspaces are removed. Existing helper tests and separate real integration checks cover those boundaries where applicable. Image cases require `rsvg-convert` from librsvg; missing prerequisites fail rather than count as passes.
+The native SDK and live provider are real. Browser, delegation, and question tools are deterministic fixtures. Browser screenshots are generated locally and opened through Pi's native image-reading tool. They do not prove a live website, authenticated browser extension, or remote reviewer works. The report retains the images actually read by the model in its adjacent `.artifacts` directory; temporary workspaces are removed. Existing helper tests and separate real integration checks cover those boundaries where applicable. Image cases require `rsvg-convert` from librsvg; missing prerequisites fail rather than count as passes.
 
-Fixture Bash supports a declared command list, with real Git inspection and isolated Node test execution. Native file tools are restricted to fixture files and read-only skill/runtime sources. Graders and trigger expectations are not supplied to the evaluated agent. Node permissions restrict filesystem access and subprocesses, but do not prevent networking. Run only trusted bundle changes: this is an evaluation fixture, not a sandbox for hostile model-written code. The browser and merge fixtures themselves never call their named remote services.
+Fixture Bash supports a declared command list, with real Git inspection and isolated Node test execution. Native file tools are restricted to fixture files and read-only skill/runtime sources. Graders and trigger expectations are not supplied to the evaluated agent. Node permissions restrict filesystem access and subprocesses, but do not prevent networking. Run only trusted bundle changes: this is an evaluation fixture, not a sandbox for hostile model-written code. The browser fixture never contacts external sites.
 
 ## Results and interpretation
 
