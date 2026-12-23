@@ -237,6 +237,7 @@ Follow these rules for every statement that you write or keep:
 - Mark each name, documentation file, and heading that only the fork has. [The fork-only mark](#the-fork-only-mark) gives the exact form.
 - Place a capability that `v$official` lacks by its origin. If `FORK.md` at `$fork` lists the capability, it belongs in "Fork-only capabilities". If not, the fork merged it from upstream before a release: it belongs in the "After" section, with its source cited as ``Upstream `<commit ID>` ``.
 - Keep `SKILL.md` below 500 lines. Put detail in the reference that owns the topic.
+- Keep each reference under roughly 40 KB for a single read. State each fact once in its owning surface reference. Use `references/current-version-hazards.md` only for the stamp and floors table, cross-cutting schema traps, and links to each surface.
 - When a fact that `skills/pi-development/evals/evals.json` expects has changed, correct that `expected_output`. Keep every evaluation ID. Keep the versions in prompts that describe a migration.
 
 Then raise the numbers:
