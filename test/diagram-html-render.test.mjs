@@ -86,9 +86,13 @@ test("HTML starter renders reproducibly with native crops, refreshes stale crops
   const reference = readFileSync(output);
 
   writeFileSync(path.join(review, "notes.txt"), "Keep me");
+  const detail = path.join(review, "crop-detail.png");
+  copyFileSync(path.join(review, images[0]), detail);
+  const original = readFileSync(detail);
   render("--scale", "1", starter, output);
-  assert.deepEqual(readdirSync(review).sort(), ["crop-r01-c01-x0-y0-1200x440.png", "notes.txt", "preview.png"]);
+  assert.deepEqual(readdirSync(review).sort(), ["crop-detail.png", "crop-r01-c01-x0-y0-1200x440.png", "notes.txt", "preview.png"]);
   assert.equal(readFileSync(path.join(review, "notes.txt"), "utf8"), "Keep me");
+  assert.ok(original.equals(readFileSync(detail)));
   assert.match(verify(path.join(review, "preview.png"))[0], /^980 /);
 
   const copy = path.join(dir, "standalone.html");
@@ -137,6 +141,24 @@ test("HTML geometry checks wait for the diagram and distinguish overflow from ov
   assert.notEqual(overlap.status, 0);
   assert.match(overlap.stderr, /#one overlaps #two/);
   assert.match(overlap.stderr, /#one overlaps "Send job"/);
+});
+
+test("a node clipping its own content fails even when it fits inside the canvas", live, t => {
+  const dir = workspace(t);
+  const input = path.join(dir, "clipped.html");
+  const output = path.join(dir, "clipped.png");
+  writeFileSync(input, `<!doctype html><main class="canvas" style="width:200px;height:90px">
+    <div class="node" id="worker" style="width:100px;height:20px;overflow:hidden">
+      <div style="height:60px">Worker</div>
+    </div>
+  </main>`);
+  const result = run("--no-review-images", input, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /overflow: #worker \(100x60 content in 100x20 box\)/);
+  assert.equal(existsSync(output), false);
+  const allowed = render("--allow-overflow", "--no-review-images", input, output);
+  assert.match(allowed.stderr, /Warning: Canvas overflow: #worker/);
+  assert.deepEqual(verify(output), ["400 180"]);
 });
 
 test("page exceptions, console errors, broken fonts and network resources fail before export", live, t => {

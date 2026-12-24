@@ -24,7 +24,7 @@ PNG and refresh preview.png and native crops in <output-stem>-review/.
   --embed-fonts         Inline bundled fonts in the input HTML in place
                         (replace the link marked data-diagram-fonts)
   --allow-overflow      Warn instead of failing on canvas overflow
-  --timeout MS          Browser and render timeout (default: 10000)
+  --timeout MS          Browser and render timeout (default: 30000)
   --chrome PATH         Browser executable (also DIAGRAM_CHROME or CHROME_BIN)
   -h, --help            Show this help`;
 
@@ -38,7 +38,7 @@ function options() {
       "no-review-images": { type: "boolean" },
       "embed-fonts": { type: "boolean" },
       "allow-overflow": { type: "boolean" },
-      timeout: { type: "string", default: "10000" },
+      timeout: { type: "string", default: "30000" },
       chrome: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -129,7 +129,7 @@ async function measure(selector) {
   if (document.readyState !== "complete") await new Promise(resolve => window.addEventListener("load", resolve, { once: true }));
   await document.fonts.ready;
   await new Promise(resolve => setTimeout(resolve, 50));
-  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true) await new Promise(requestAnimationFrame);
+  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true) await new Promise(resolve => setTimeout(resolve, 16));
   await document.fonts.ready;
   for (const face of document.fonts) {
     if (face.status === "error") throw new Error(`Font failed to load: ${face.family} ${face.weight} ${face.style}`);
@@ -149,6 +149,12 @@ async function measure(selector) {
   for (const [i, a] of boxes.entries()) {
     const r = a.rect;
     if (r.left < left || r.top < top || r.right > right || r.bottom > bottom) overflow.push(`${a.name} outside canvas`);
+    if (a.node && a.el instanceof HTMLElement && a.el.clientWidth && a.el.clientHeight) {
+      const { scrollWidth, scrollHeight, clientWidth, clientHeight } = a.el;
+      if (scrollWidth > clientWidth + 1 || scrollHeight > clientHeight + 1) {
+        overflow.push(`${a.name} (${scrollWidth}x${scrollHeight} content in ${clientWidth}x${clientHeight} box)`);
+      }
+    }
     for (let j = i + 1; j < boxes.length; j++) {
       const b = boxes[j];
       if (!a.node && !b.node) continue;
@@ -169,16 +175,17 @@ function pageError(method, params) {
   }
 }
 
-async function withPage({ chrome, timeout }, render) {
+async function withPage({ chrome, timeout, input, scale }, render) {
   const profile = mkdtempSync(path.join(tmpdir(), "diagram-chrome-"));
   const browser = spawn(chrome, [
     `--user-data-dir=${profile}`, "--remote-debugging-port=0",
     /headless[-_]shell/i.test(path.basename(chrome)) ? "--headless" : "--headless=new",
     "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--disable-background-networking",
     "--no-first-run", "--no-default-browser-check",
+    ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
     ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : []), "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
-  const endpoint = Promise.withResolvers(), failed = Promise.withResolvers(), loaded = Promise.withResolvers();
+  const endpoint = Promise.withResolvers(), failed = Promise.withResolvers();
   const abort = message => failed.reject(new Error(message));
   let socket, stderr = "", id = 0;
   const closed = new Promise(resolve => browser.once("close", resolve));
@@ -204,6 +211,7 @@ async function withPage({ chrome, timeout }, render) {
     socket.onclose = () => abort("Browser connection closed");
     await once(socket, "open");
     const pending = new Map();
+    let loaded;
     socket.onmessage = ({ data }) => {
       const { id, result, error, method, params } = JSON.parse(data);
       if (id) {
@@ -211,7 +219,7 @@ async function withPage({ chrome, timeout }, render) {
         pending.delete(id);
         if (error) request?.reject(new Error(error.message));
         else request?.resolve(result);
-      } else if (method === "Page.loadEventFired") loaded.resolve();
+      } else if (method === "Page.loadEventFired") loaded?.resolve();
       else {
         const message = pageError(method, params);
         if (message) abort(message);
@@ -225,7 +233,12 @@ async function withPage({ chrome, timeout }, render) {
     }
     for (const domain of ["Page", "Runtime", "Log", "Network"]) await send(`${domain}.enable`);
     await send("Network.setBlockedURLs", { urls: ["http://*/*", "https://*/*"] });
-    return render(send, loaded.promise);
+    await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 860, deviceScaleFactor: scale, mobile: false });
+    loaded = Promise.withResolvers();
+    const navigation = await send("Page.navigate", { url: pathToFileURL(input).href });
+    if (navigation.errorText) throw new Error(navigation.errorText);
+    await loaded.promise;
+    return render(send);
   }
 
   try {
@@ -251,12 +264,8 @@ function positions(length) {
   return starts;
 }
 
-async function render(opts, stage, send, loaded) {
-  const { input, scale, selector, allowOverflow, previewWidth } = opts;
-  await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 860, deviceScaleFactor: scale, mobile: false });
-  const navigation = await send("Page.navigate", { url: pathToFileURL(input).href });
-  if (navigation.errorText) throw new Error(navigation.errorText);
-  await loaded;
+async function render(opts, stage, send) {
+  const { scale, selector, allowOverflow, previewWidth } = opts;
   const { result, exceptionDetails } = await send("Runtime.evaluate", {
     expression: `(${measure})(${JSON.stringify(selector)})`, awaitPromise: true, returnByValue: true,
   });
@@ -292,8 +301,7 @@ async function render(opts, stage, send, loaded) {
       }
     }
   }
-  execFileSync(process.execPath, [path.join(import.meta.dirname, "verify_png.mjs"), ...files], { stdio: "pipe" });
-  return { w, h, crops: opts.review ? files.length - 2 : 0 };
+  return { w, h, files, crops: opts.review ? files.length - 2 : 0 };
 }
 
 function publishReview(source, review) {
@@ -303,7 +311,7 @@ function publishReview(source, review) {
   const names = new Set(readdirSync(source));
   for (const name of names) renameSync(path.join(source, name), path.join(review, name));
   for (const entry of readdirSync(review, { withFileTypes: true })) {
-    if (entry.isFile() && /^crop-.*\.png$/.test(entry.name) && !names.has(entry.name)) rmSync(path.join(review, entry.name));
+    if (entry.isFile() && /^crop-r\d+-c\d+-x\d+-y\d+-\d+x\d+\.png$/.test(entry.name) && !names.has(entry.name)) rmSync(path.join(review, entry.name));
   }
 }
 
@@ -314,7 +322,8 @@ async function main(opts) {
   const stage = mkdtempSync(path.join(path.dirname(output), ".diagram-html-"));
   try {
     if (opts.embed) embedFonts(input);
-    const { w, h, crops } = await withPage(opts, (send, loaded) => render(opts, stage, send, loaded));
+    const { w, h, files, crops } = await withPage(opts, send => render(opts, stage, send));
+    execFileSync(process.execPath, [path.join(import.meta.dirname, "verify_png.mjs"), ...files], { stdio: "pipe" });
     if (review) publishReview(path.join(stage, "review"), review);
     renameSync(path.join(stage, "render.png"), output);
     console.log(`Render: HTML; Chromium; scale=${scale}\nDimensions: PNG ${w}x${h}\nHTML source: ${input}\nPNG: ${output}`);
