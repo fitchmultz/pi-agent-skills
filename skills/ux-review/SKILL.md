@@ -34,6 +34,9 @@ Apply only the rubric sections the journey can reach. Do not force retries, rece
 
 ### 0. Make the path usable
 
+- Flag avoidable work, complexity, or responsibility pushed onto the user even when the implementation is correct and meets the spec.
+- Look for one sensible default that removes setup steps, configuration knobs, or required CLI flags. Reserve choices for decisions that matter to the user.
+- Keep common UI and CLI actions direct. Agent tools should be intuitive, fast, and hard to misuse. For ports and companions, check for a 1:1 match with the original experience and behavior before suggesting improvements.
 - The intended user can discover the next action, understand the current state and copy, operate the controls, receive timely feedback, recover from mistakes, and recognize the result.
 - Review meaningful empty, disabled, loading, error, and completed states when the surface can reach them. Follow native platform conventions and flag obvious accessibility blockers.
 
@@ -47,6 +50,8 @@ Apply only the rubric sections the journey can reach. Do not force retries, rece
 
 ### 2. Recover without making the user operate the system
 
+- Prevent failures where possible. A clearer explanation of an avoidable failure is no substitute for fixing it.
+- Prefer automatic recovery to manual intervention. Preserve progress across failures so users can resume instead of starting over. If only the user can help, give them the simplest concrete action that unblocks the task.
 - Recover transient network stalls, timeouts, resets, provider blips, and retryable server failures without surfacing an error when the failure class is observed or reproducibly documented and its path is reachable.
 - Silence is acceptable only after recovery; otherwise the run remains visible until an explicit outcome.
 - Retry, resume, or re-dispatch only from a real failure class with a bounded budget and safe side-effect semantics. Do not recommend a generic retry matrix or timeout zoo without evidence.
@@ -80,6 +85,9 @@ Surface an error only after the recovery budget is exhausted or when the user ca
 - Apply intentional identity, admission, safety, legal, and product policy at the earliest point with enough information, usually ingress, so acceptance is honest. A runtime security check on newly resolved facts is part of admission, not an implementation excuse.
 - Once admitted, own the request until completion or a real security or permission boundary enforced by policy or the destination platform.
 - Treat hidden allowlists, arbitrary refusal policy, browser/domain blocks, and implementation-specific gates as defects when evidence shows they are convenience restrictions rather than real security or admission policy.
+- Challenge permission hoops, contrived edge-case gates, artificial holds, arbitrary throttles, and unrequested fail-closed defaults. What real requirement, platform constraint, or reachable failure justifies each restriction?
+- Leaving a new filter unset should retain the user's full existing permissions. Preserve documented unset behavior on existing filters.
+- Explain capability limits plainly and only when they affect the current action. Flag walls of warnings about hypothetical problems.
 - If a gate's purpose is uncertain, record an evidence gap and confirm with its owner or security context. Never recommend removing or bypassing a real security or external permission boundary.
 
 ### 7. Honor scope and fix proven causes
@@ -96,7 +104,8 @@ Surface an error only after the recovery budget is exhausted or when the user ca
 
 ### 9. Optimize for the reading surface
 
-- Make the primary result concise, native to the surface, and immediately usable.
+- Check UI text, CLI help, errors, notifications, and replies. Lead with the answer or action a first-time reader needs. Keep it concise and immediately usable. Use plain language that fits the surface and sounds natural aloud.
+- Flag preambles, scripted contrasts (“X, not Y”), invented jargon, internal labels, cryptic tag chains, preemptive disclaimers, unsolicited follow-up menus, and em dashes. Keep distinctions that change what the reader should do.
 - Put detail in an artifact or linked report when the surface is narrow, conversational, or interruptive.
 - Flag multi-message walls, raw internals, generic degradation chrome, and summaries that bury the requested result.
 
