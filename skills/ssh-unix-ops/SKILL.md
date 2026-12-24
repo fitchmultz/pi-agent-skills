@@ -25,7 +25,7 @@ Do not use for local-only work, browser/UI flows, cloud-provider APIs, remote Wi
 1. Identify the host, user, target paths, and allowed side effects. An inspection request is read-only; this skill does not grant remote-write, deployment, destructive-action, privilege, or credential-change authority. Follow the user's explicit authorization or applicable standing policy without asking again for covered actions.
 2. Run `doctor` once per host/session when prerequisites or OS family are unknown.
 3. Inspect before mutation with `read`, `diff`, `tree-diff`, or `exec`.
-4. Back up important remote files before `write`, `replace`, risky uploads, or restore tests.
+4. Back up important remote files before `write`, `replace`, risky uploads, or restore tests; for production, shared, or security-sensitive edits, verify the backup (or off-host `download`) and record the exact restore command before writing.
 5. Use the narrowest helper command that fits; avoid hand-built nested SSH quoting for file work.
 6. Verify immediately after every mutation with `read`, `diff`, `sha256`, `tree-diff`, or service-native validation.
 7. Report exact files/paths changed, commands run, validation output, and rollback path when one exists.
@@ -79,22 +79,10 @@ Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large
 - Read `references/wsl2-notes.md` before editing a WSL2 host or paths under `/mnt/c`.
 - Read `references/recipes.md` for a concrete repeated flow such as config edit, tree transfer, or rollback.
 - Read `references/friction-findings.md` when debugging quoting, shell, stdin, tar, or transfer failure modes.
-- Read `references/excellence-rubric.md` for a final quality review of high-risk remote work.
 
 ## Validation
 
-For skill/package changes, run `npm test` from the `pi-agent-skills` repository root. The offline suite runs the repository's helper checks (`scripts/self-test.sh` and `tests/negative-tests.sh`, excluded from packed consumer bundles) with a local transport substitute; it does not prove SSH authentication, host-key policy, networking, or a different remote OS.
-
-For actual SSH integration evidence from a source checkout, use an explicitly authorized disposable host/scratch directory:
-
-```bash
-skills/ssh-unix-ops/scripts/self-test.sh --host user@example-host
-skills/ssh-unix-ops/tests/negative-tests.sh --host user@example-host
-```
-
-The self-test writes remote scratch files and removes its work directory on success; after failure, inspect and clean up the exact printed scratch path. Do not run it against a valuable pre-existing directory. Report host-backed checks as unrun when no suitable target is authorized.
-
-For remote operations, completion requires fresh evidence from the target host: pre-change inspection where relevant, mutation command output, post-change verification, and rollback info for risky edits.
+For remote operations, completion requires fresh evidence from the target host: pre-change inspection where relevant, mutation command output, post-change verification, and rollback info for risky edits. Offline helper tests use a local transport substitute and do not prove live SSH authentication, host-key policy, networking, or remote OS behavior; report unrun host checks truthfully.
 
 ## Stop rules
 
