@@ -129,6 +129,8 @@
 
 ### Changed
 
+- `ux-review`: flag unnecessary setup, lost progress, unjustified restrictions, and noisy copy. Look for sensible defaults and ways to prevent errors before suggesting better messages.
+
 - `ssh-unix-ops`: remove leftover package-development self-test instructions and the redundant high-risk checklist reference from runtime guidance while keeping the test scripts for CI and the live target-host evidence requirement in `SKILL.md`.
 
 - `diagram-creation`: default to editable HTML with embedded fonts, SVG connectors measured from the page, and a 2x PNG rendered in Chromium. Keep native SVG for browserless hosts and D2 for automatic graph layout.

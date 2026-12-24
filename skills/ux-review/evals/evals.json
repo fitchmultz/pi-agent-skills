@@ -65,6 +65,21 @@
       "id": "reading-surface-colon-separators",
       "prompt": "Review this settings flow and return the UX verdict with findings.",
       "expected_output": "Uses colons between each finding surface and user consequence. Preserves required hyphens in identifiers, paths, CLI flags, Markdown list markers, and table separators."
+    },
+    {
+      "id": "companion-defaults",
+      "prompt": "Review a companion CLI that passes every requirement for exporting a report. The app exports with the report's saved layout in one click. The CLI reads that same layout but requires people to copy its paper size, margins, and orientation into a config file and pass --config on every export.",
+      "expected_output": "Requests changes despite spec compliance. Identifies the redundant setup and risk of copying stale settings. Checks that exporting with just the report ID uses the current saved layout and matches the app without extra flags or a config file."
+    },
+    {
+      "id": "prevent-lost-progress",
+      "prompt": "Review a checkout change that replaces 'Invalid slot' with 'That delivery time is full. Please start again.' The picker offers slots already marked full in its response. A slot can also fill while the customer types. Either rejection clears the address and delivery instructions.",
+      "expected_output": "Rejects a copy-only fix. Checks that known full slots cannot be chosen and that a late conflict refreshes availability automatically, keeps the address and instructions, and asks only for a replacement time."
+    },
+    {
+      "id": "unset-filter-and-copy",
+      "prompt": "Review a search tool. A new optional folder filter returns no results when omitted as a precaution, although policy permits searching all readable folders and the service already enforces access. Every search, even a successful one, starts with 'Before we dive in: access may be limited. [CAP][FS][READY] This is discovery, not delivery. Would you like a permissions tour or setup tips?' Results appear below it.",
+      "expected_output": "Requests changes to both behavior and copy. Checks that omitting the filter finds matches across readable folders while excluding restricted ones. Leads with results, removes the unrelated warning, tags, scripted contrast, and follow-up menu, and explains a real access limit plainly only when it affects the search."
     }
   ]
 }
