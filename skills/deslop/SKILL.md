@@ -52,7 +52,7 @@ For docs, PR descriptions, messages, or other prose, read [references/writing-pa
 
 - Lead with the point for someone who missed the conversation. Explain unfamiliar acronyms and labels. Replace internal shorthand, references to earlier drafts, and patch history with current facts and the context readers need. Preserve intent, technical details, and uncertainty. Check claims against the evidence.
 - Write like a peer. Cut jargon, sales pitches, scripted contrasts, robotic politeness, process narration, and anything readers can already see. Keep distinctions that change what readers do.
-- In short messages, skip headings and stick to one clear ask if there is one. Cut unsolicited next steps, offers to help, follow-up menus, and volunteered commitments.
+- In short messages, skip headings and stick to one clear ask if there is one. Cut unsolicited next steps, offers to help, and follow-up menus. Don't volunteer someone's time or add new commitments, and preserve commitments and deadlines already in the draft.
 - Replace every em dash with a comma, period, or parentheses. Smooth out colon-heavy lead-ins, repeated bold labels, and fragmented headings. Keep useful lists and tables in longer docs. Read the result aloud so the words carry the meaning without visual formatting.
 
 ## Verify and finish
