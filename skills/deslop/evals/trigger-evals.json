@@ -50,6 +50,16 @@
     "reason": "Behavior-preserving edits to changed C hunks."
   },
   {
+    "query": "Trim the pointless wrappers and obvious comments the agent left throughout src/export.ts, even outside the diff.",
+    "should_trigger": true,
+    "reason": "The request explicitly scopes cleanup to a whole named file."
+  },
+  {
+    "query": "Make this Slack message sound less corporate: 'We would greatly appreciate it if you could kindly review the release notes today.'",
+    "should_trigger": true,
+    "reason": "An existing short message needs a natural, concise edit."
+  },
+  {
     "query": "This draft sounds robotic. Cut the filler and give me the message ready to paste.",
     "should_trigger": true,
     "reason": "Standalone prose cleanup without a repository diff."
@@ -63,6 +73,16 @@
     "query": "Write the first draft of our product launch announcement from scratch.",
     "should_trigger": false,
     "reason": "New copywriting with no existing draft to clean."
+  },
+  {
+    "query": "Write a short Slack message asking the team to review today's release notes. Keep it natural.",
+    "should_trigger": false,
+    "reason": "The request supplies a goal for a first draft, not existing text to edit."
+  },
+  {
+    "query": "Review this PR for regressions in the new TypeScript wrappers and tell me which tests are missing.",
+    "should_trigger": false,
+    "reason": "An ordinary PR review asks for findings rather than cleanup edits."
   },
   {
     "query": "Do a thermonuclear code quality review of this PR.",
@@ -87,7 +107,7 @@
   {
     "query": "Clean all generated SDK files in the repository, even unchanged ones.",
     "should_trigger": false,
-    "reason": "Repo-wide generated-code cleanup is not limited to branch/PR changed hunks."
+    "reason": "A repository-wide sweep of generated SDK output does not request removal of AI noise."
   },
   {
     "query": "Design a parameterized test matrix for the new OAuth verifier.",

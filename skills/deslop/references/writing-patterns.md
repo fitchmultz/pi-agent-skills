@@ -1,14 +1,26 @@
 # Writing patterns
 
-Treat these as editing cues, never as authorship detectors. Check claims before polishing them. Preserve the writer's [tone](https://developers.google.com/style/tone) and the reader's reason for being here.
+Edit for the reader, not to guess who wrote the text. Keep the writer's [voice](https://developers.google.com/style/tone), the purpose of the piece, and the facts the evidence supports.
 
-## Put the decision first
+## Give a new reader enough context
 
-Before: “Thanks for the great question! I wanted to take a moment to share an update on the release. We've decided to wait until Friday because the import test failed. In summary, that's where things stand.”
+Before: “As discussed, we went with B after the issue with the old flow. Unlike the previous draft, this one calls out the TTL. Invite links expire after 24 hours.”
 
-After: “We're holding the release until Friday because the import test failed.”
+After: “Invite links expire after 24 hours.”
 
-Keep a real thank-you or a necessary next step. Cut the announcement that an answer is coming and the recap that repeats it.
+Name the decision, feature, or limit instead of referring to an earlier draft, a meeting, or an internal label. Spell out unfamiliar acronyms if readers need the term. Cut the history of the patch and rejected alternatives. Keep a reason when it helps someone act.
+
+Before: “Quick update on the RC: we're going to hold it until Friday because the import test failed. In summary, that's where things stand.”
+
+After: “We're holding the release candidate until Friday because the import test failed.”
+
+## Keep short messages short
+
+Before: “**Action required:** Thanks so much for the amazing work! I just wanted to reach out to see if you could possibly send the invoice by Friday. Happy to jump on a call or send a reminder if helpful!”
+
+After: “Could you send the invoice by Friday?”
+
+Write like a peer. Skip headings, automatic praise, corporate enthusiasm, and elaborate politeness. Keep the one ask and its deadline. A status note may need no ask at all. Cut unsolicited next steps, offers of help, and menus of follow-ups. Don't volunteer anyone's time or erase a commitment already made.
 
 ## Name the action and its limits
 
@@ -16,33 +28,30 @@ Before: “Our robust export solution seamlessly leverages background processing
 
 After: “Exports run in the background. You can find the finished export in Downloads for 24 hours.”
 
-Use the label readers see in the interface. Keep a precise technical term when a simpler word would change its meaning. If the only evidence is one successful run, don't turn “worked in this test” into “always works.”
-
-## Keep the distinction that matters
+Use the label readers see in the interface and one term per concept. Keep a technical term when a simpler word would change its meaning. One successful test doesn't prove something always works.
 
 Before: “It's not just a faster search, it's a major milestone. Finding a record is now quick, easy, and effortless. It's less about typing and more about discovery: you can search by email.”
 
 After: “You can now search for a record by email.”
 
-If measurements support “faster,” keep the result and the comparison. Drop empty significance and strings of near-synonyms. Keep a practical contrast such as “Deleting a shortcut leaves the original file intact.”
+Drop scripted contrasts and strings of near-synonyms. If measurements support “faster,” keep the result and the comparison. Keep distinctions with practical consequences, such as “Deleting a shortcut leaves the original file intact.”
 
-Before: “You're absolutely right! I think it might perhaps be worth considering a retry, though we can't say for sure. The server returned 503.”
-
-After: “The server returned 503. A retry may work.”
-
-Keep the uncertainty about recovery. Drop reflexive praise and hedges that obscure the recommendation.
-
-## Listen for the template
+## Read it aloud
 
 Before: “**Setup:** Choose a folder. **Action:** Select Save. **Outcome:** The app saves your choice.”
 
 After: “Choose a folder and select **Save**.”
 
-Read it aloud. If every sentence stops for an em dash, a colon, or a bold label, let the main action carry the sentence. Merge headings that introduce just a fragment. Keep numbered steps when order matters, bullets for independent choices, and tables for comparisons. Three real requirements still belong on the page.
+Let the words carry the meaning without visual formatting. Cut what the reader can already see. Replace every em dash with a comma, period, or parentheses. If a pair of dashes interrupts “The link expires tomorrow” to add “sent by email,” write “The link we emailed you expires tomorrow.”
 
-## Deliver text people can use
+Merge headings that introduce sentence fragments. In longer docs, keep numbered steps when order matters, bullets for independent choices, and tables for comparisons. Don't pad a list to reach three items.
 
-- **Standalone message or UI copy:** Return the text directly, with no wrapper or explanation unless requested. Preserve the ask, deadlines, button labels, placeholders, and any length limit.
-- **PR description:** Lead with the effect on the reader or system. Preserve the reason for the change, links, required template fields, and actual verification. Distinguish planned checks from completed ones.
-- **README or docs:** Put prerequisites where readers need them. Keep commands, flags, examples, links, and version constraints accurate. Don't change a command merely to smooth the sentence around it.
-- **Comment:** Explain why the code must work this way. “Here we sort the keys to ensure the signature stays stable across runs” becomes “Key order affects the signature.”
+## Deliver the text itself
+
+Before: “Here's a cleaner version you can paste: ‘The server returned 503. A retry may work.’ Let me know if you'd like a shorter version.”
+
+After: “The server returned 503. A retry may work.”
+
+Return standalone copy directly, without a preamble, fence, or edit notes unless asked for a summary. Keep placeholders, button labels, and length limits.
+
+For a PR, lead with the effect, keep the reason, links, and required fields, and distinguish planned checks from completed ones. In docs, preserve commands, flags, examples, and version requirements. In code comments, explain the invariant: “Key order affects the signature.”

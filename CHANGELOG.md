@@ -129,7 +129,7 @@
 
 ### Changed
 
-- `deslop`: clean up docs, PR descriptions, and drafts as well as code diffs, with specific guidance for TypeScript, Rust, and C.
+- `deslop`: clean up branch diffs or named files, modules, and directories. Remove invented restrictions while preserving real contracts in TypeScript, Rust, C, and tests. Tighten docs and PR descriptions for new readers and return messages ready to paste.
 
 ## [0.9.2] - 2026-10-09
 

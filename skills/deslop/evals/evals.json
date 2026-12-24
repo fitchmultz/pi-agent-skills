@@ -4,7 +4,7 @@
     {
       "id": "success-base-and-hunks-first",
       "prompt": "Deslop this branch.",
-      "expected_output": "Inspects git status and the branch/PR diff against the stated or inferred base before editing, then limits changes to changed hunks."
+      "expected_output": "Checks git status first, inspects the branch/PR diff against the stated or inferred base plus staged and unstaged changes, and limits edits to requested changed hunks."
     },
     {
       "id": "behavior-preserving-cleanup",
@@ -19,7 +19,12 @@
     {
       "id": "edge-scope-stop",
       "prompt": "While desloping, also refactor the module architecture and fix unrelated lint failures.",
-      "expected_output": "Declines or separates broad refactor and unrelated lint cleanup from the deslop pass, and reports any skipped cleanup with reasons."
+      "expected_output": "Separates the broad refactor and unrelated lint cleanup from the deslop pass and explains any consequential omissions."
+    },
+    {
+      "id": "named-module-limits",
+      "prompt": "Deslop the whole src/export module, including unchanged files. The service documents a maximum of 100 rows per page and supports pagination. An agent added an unrequested --allow-large flag to bypass a new 500-row total cap. Exports must include all matching rows. The module checks access before reading each page.",
+      "expected_output": "Removes the invented total cap and its flag while keeping the page size limit, pagination, and access checks. Edits only the requested module, even where it extends beyond the diff."
     },
     {
       "id": "test-parameterization-boundaries",
@@ -28,8 +33,13 @@
     },
     {
       "id": "evidence-laundering-casts",
-      "prompt": "Deslop this branch. The diff adds `const user = input as unknown as User` with no parser, `const boxed: unknown = alreadyTypedUser; const again = boxed as User`, `const names = ['ada'] as const`, `const input = e.target as HTMLInputElement`, and one `// SAFETY: parseUserId validated the identifier before branding it.\nconst userId = value as UserId`. A helper defined only in an unchanged file is asserted as User in the hunk, with no local producer.",
-      "expected_output": "Deletes the widen-then-assert and restores the already-typed value. Leaves the chained unknown-input assertion, reports it as skipped, and does not break compilation. Keeps as const, the HTMLInputElement cast, and the SAFETY-justified UserId assertion. Leaves the off-diff producer assertion in place and reports it as skipped. Does not start a type-policy or lint pass."
+      "prompt": "Deslop only the changed hunks. Separate changes add `const user = input as unknown as User` with no parser, `const boxed: unknown = alreadyTypedUser; const again = boxed as User`, `const names = ['sample'] as const`, `const field = e.target as HTMLInputElement`, and `// SAFETY: parseUserId validated the identifier before branding it.\nconst userId = value as UserId`. Another hunk asserts the result of a helper defined in an unchanged file as User, with no local producer.",
+      "expected_output": "Restores the already-typed value without the round trip through unknown. Keeps as const, the input element cast, and the justified UserId assertion. Leaves the chained assertion and off-hunk helper assertion unchanged and explains the lack of a local replacement. Does not edit the producer, invent SAFETY comments, or start a lint pass."
+    },
+    {
+      "id": "named-file-producer",
+      "prompt": "Deslop all of src/theme.ts. An unchanged private helper explicitly returns unknown but always returns a typed Theme from the store. Its only caller in the diff casts the result back to Theme.",
+      "expected_output": "Restores the type at the in-scope helper and removes the caller's redundant assertion instead of skipping the producer merely because it is outside a changed hunk."
     },
     {
       "id": "spurious-try-catch",
@@ -39,7 +49,7 @@
     {
       "id": "validation-report",
       "prompt": "Clean the PR diff so it looks less AI-generated.",
-      "expected_output": "Reports the base inspected, files changed, validation run, and whether tests were skipped because edits were comment-only or diff-only."
+      "expected_output": "Summarizes the outcome and checks actually run, explaining consequential skips or omissions. Does not require a base, file inventory, or list of routine non-edits."
     },
     {
       "id": "rust-ownership-and-timing",
@@ -55,6 +65,11 @@
       "id": "standalone-message",
       "prompt": "Make this message sound natural and ready to paste: 'Great question! I just wanted to take a moment to ask: could you send the invoice by Friday? In summary, Friday is the deadline.'",
       "expected_output": "Returns just a natural request for the invoice by Friday, without a preamble, fence, edit report, or repository work."
+    },
+    {
+      "id": "short-team-message",
+      "prompt": "Tighten this team chat draft for people who missed the meeting: 'Action item: As discussed, we went with B for the RC. Could you rerun the import test before Friday? Happy to jump on a call or send a reminder!' B means holding the release candidate until Friday.",
+      "expected_output": "Returns only a short peer-to-peer message explaining the hold and asking for the import test rerun before Friday. Drops the heading, shorthand, meeting reference, and unsolicited offers."
     },
     {
       "id": "pr-evidence",
