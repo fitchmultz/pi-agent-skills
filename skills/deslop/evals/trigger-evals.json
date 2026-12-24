@@ -42,7 +42,7 @@
   {
     "query": "Do a thermonuclear code quality review of this PR.",
     "should_trigger": false,
-    "reason": "Broad strict maintainability review belongs to the review skill, not deslop cleanup."
+    "reason": "Read-only maintainability review does not request cleanup edits."
   },
   {
     "query": "Implement the new billing settings page.",
