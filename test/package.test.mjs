@@ -22,7 +22,6 @@ const expectedSkills = [
   "pi-development",
   "spin-off",
   "ssh-unix-ops",
-  "thermo-nuclear-code-quality-review",
   "ux-review",
   "visual-design",
   "watch-pr",

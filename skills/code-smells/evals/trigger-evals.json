@@ -5,7 +5,7 @@
   {"query":"Where are the junk drawers and tangled dependencies in this codebase? Give me an inventory, no edits.","should_trigger":true,"reason":"Read-only project-wide smell detection."},
   {"query":"Check only session storage and token refresh for code smells.","should_trigger":true,"reason":"User-selected subsystem, not necessarily one directory."},
   {"query":"We've been rewriting the PR watcher all day. Use the code-smells skill to review the whole watcher and its tests, no edits.","should_trigger":true,"reason":"Explicit skill request for the current subsystem, not just the diff."},
-  {"query":"Give this PR a thermo-nuclear maintainability review.","should_trigger":false,"reason":"Diff-focused deep review has its own skill."},
+  {"query":"Give this PR a thorough maintainability review.","should_trigger":false,"reason":"Diff-only review, not a project or subsystem smell inventory."},
   {"query":"Deslop the changed hunks and remove redundant comments.","should_trigger":false,"reason":"Behavior-preserving diff cleanup, not a smell inventory."},
   {"query":"We've been rewriting the PR watcher all day. Rename the status helper and update its callers and tests.","should_trigger":false,"reason":"Routine edits after a long session do not request a smell inventory."},
   {"query":"Use Gemini Helium High to check this patch for regressions.","should_trigger":false,"reason":"A model preference does not turn a patch review into a code-smell scan."},
