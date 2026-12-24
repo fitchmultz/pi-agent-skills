@@ -4,37 +4,37 @@
     {
       "id": "request-defined-multiple-views",
       "prompt": "Inspect this repository and render one image of the current event architecture and one image of the proposed sequence. I did not specify a visual style.",
-      "expected_output": "Uses verified repository behavior, creates the two requested views without forcing unrelated panels into either, selects composition and renderer per view, defaults only unspecified styling, exports editable source and PNG/SVG as appropriate, fully decodes every raster, actually inspects the complete images, exact-width previews, and all native crops, removes rejected candidates, and reports final artifact paths.",
+      "expected_output": "Verifies the current behavior and distinguishes it from the proposal. Creates exactly two views with separate compositions, defaulting to standalone editable HTML and 2x PNG for each when Chromium is available. Fully decodes every raster, inspects the complete images, exact-width previews and all native crops, removes review files and rejected candidates, and reports only final artifact paths.",
       "files": []
     },
     {
       "id": "request-defined-state-diagram",
       "prompt": "Render an editable state-transition diagram from these design facts: admission creates queued; queued starts running; running ends succeeded or failed; cancellation may move queued or running to cancelled; only failed may retry to queued. I have no visual style preference.",
-      "expected_output": "Chooses a transition-led structure without adding architecture or sequence panels, verifies every state and transition, labels conditions and terminal outcomes, selects D2 when automatic graph layout helps, applies a polished default only where unspecified, exports editable source and rendered assets, and visually inspects every required review image.",
+      "expected_output": "Uses one state-machine view, defaulting to HTML and PNG without unrelated architecture, sequence panels or invented metrics. Shows both cancellation origins, labels only failed as retryable, keeps succeeded and cancelled terminal, and checks the retry lane against every other transition in the rendered images.",
       "files": []
     },
     {
       "id": "user-style-override",
       "prompt": "Create a light monochrome dependency diagram with a hand-drawn feel. Give me editable source and a PNG.",
-      "expected_output": "Honors the explicit light monochrome sketch direction instead of the modern dark default, chooses a renderer that preserves editable source, keeps labels legible at destination width, exports PNG and scalable/editable source, fully decodes the rasters, and visually inspects the result.",
+      "expected_output": "Honors the light monochrome sketch direction without imposing a preset palette. Distinguishes paths by shape, stroke or labels, keeps text legible at destination width, exports editable source and PNG, fully decodes the rasters and visually inspects the result.",
       "files": []
     },
     {
       "id": "professional-signal-sequence",
       "prompt": "Create a visually striking, presentation-ready sequence diagram for this request lifecycle. I want it to feel like a modern product visual, not a generic engineering render: Client submits; Gateway persists and accepts; Runtime admits; Agent runs and emits activity; Runtime checkpoints; Gateway publishes.",
-      "expected_output": "Chooses SVG-native because bespoke visual hierarchy and art direction are explicit, uses at most four or five participant columns with clear role labels, phase bands or equivalent temporal grouping, dedicated event lanes, purposeful depth, restrained accents, inline vector icons rather than emoji, and solid or user-space-gradient connector strokes. It renders with the SVG script, fully decodes every PNG, actually views the full image, destination preview, and every crop, fixes visual defects, and returns editable SVG plus PNG.",
+      "expected_output": "Defaults to HTML/CSS with four participant lanes, clear event order, dedicated rows and a single focal handoff. Measures SVG endpoints from laid-out elements after fonts load. Runs render_html.mjs with --embed-fonts, resolves overflow and collisions, checks the full PNG, destination preview and every native crop, and delivers a standalone editable .html and 2x .png without external font or script dependencies.",
       "files": []
     },
     {
       "id": "professional-storyboard",
       "prompt": "Turn this six-stage lifecycle into a polished editorial storyboard for a product README. Make it modern and visually memorable, with a light visual direction and clear stage numbers.",
-      "expected_output": "Uses SVG-native editorial composition instead of a generic equal-box graph, creates a clear numbered reading path, varies hierarchy and emphasis, uses generous whitespace, concise copy, restrained color fields, and consistent inline vector icons. It verifies the 980px or requested-width composition, inspects every native crop and the full image, and returns editable SVG plus PNG.",
+      "expected_output": "Uses light editorial HTML with six numbered stages in a clear reading order. Makes one mechanism carry more detail than the other stages without inventing facts. Checks legibility in the 980px or requested-width preview, inspects the full image and every native crop, and returns embedded-font HTML plus PNG without a separate font tree.",
       "files": []
     },
     {
       "id": "destination-width-traceability",
       "prompt": "Create a source-backed runtime topology for a README that displays images at 900px. It must show two entry paths converging on one worker, identity and storage boundaries, and durable publication.",
-      "expected_output": "Builds a traceability checklist from inspected source, writes a 900px composition contract, keeps every entry-to-publication and boundary relationship connected, uses local lanes or labeled boundary ports instead of connectors through content, fully decodes the output, actually inspects the complete image, exact 900px preview, and every crop, reflows rather than shrinking material text, and exports aligned editable and rendered artifacts.",
+      "expected_output": "Traces both entries to publication from inspected source, keeps identity and storage boundaries clear, and uses labeled ports or local lanes. Runs with --preview-width 900, fully decodes the output, inspects the complete image, actual 900px preview and every crop, and reflows to keep meaningful text at least 14px at that width. Delivers aligned editable and rendered artifacts.",
       "files": []
     },
     {
@@ -52,13 +52,31 @@
     {
       "id": "success-built-in-review-images",
       "prompt": "Render this architecture diagram and visually verify it. I did not specify an embed width.",
-      "expected_output": "Uses the selected renderer's built-in 980px preview and overlapping native-resolution crops, relies on full-decode verification for every PNG, actually opens the complete image and every review image, fixes visible issues rather than accepting command success, removes the review directory, and reports only final editable and rendered artifacts.",
+      "expected_output": "Uses the built-in 980px preview and overlapping native crops, requires full decode for every PNG, opens the complete image and every review image, and fixes visible problems missed by automation. Removes review files, rerenders with --no-review-images, compares with the inspected export and reports only final editable and rendered artifacts.",
       "files": []
     },
     {
       "id": "render-tool-failure",
-      "prompt": "Render this editable diagram to PNG on a machine where rsvg-convert is missing and package installation is prohibited.",
+      "prompt": "Render this editable SVG to PNG using the native SVG helper on a browserless machine where rsvg-convert is missing and package installation is prohibited.",
       "expected_output": "Validates what it can, does not alter project manifests or bypass package policy, reports the exact missing command and recovery step, and does not claim PNG, full-decode, or visual-inspection success.",
+      "files": []
+    },
+    {
+      "id": "explicit-svg-source",
+      "prompt": "Make a polished editable .svg and a PNG for a 900px README. A client submits to an API which sends a signed receipt back. I have Chrome and librsvg installed.",
+      "expected_output": "Uses pure editable SVG despite Chrome being available. Draws both directions, keeps text editable and legible at 900px with installed font fallbacks, avoids foreignObject and disappearing gradients on horizontal lines, renders via render_svg.sh, and verifies the SVG and PNG without adding HTML.",
+      "files": []
+    },
+    {
+      "id": "explicit-d2-source",
+      "prompt": "Give me editable D2, SVG and PNG for this dependency graph: both the web and batch services read the shared catalog, but only batch writes the index.",
+      "expected_output": "Honors D2 even for a small graph. Draws both reads against one catalog and only one index writer. Validates the D2 and uses render_diagram.sh with an available layout, inspects the rendered relationships and returns .d2, .svg and .png.",
+      "files": []
+    },
+    {
+      "id": "async-boundary-and-router-failover",
+      "prompt": "Draw this data flow on a machine with Chrome but no librsvg. Checkout commits the order and an outbox row together, then acknowledges the client. A relay later enqueues the event. A worker consumes it and calls a router. If the primary circuit is open, the router skips that pool and uses the standby.",
+      "expected_output": "Uses render_html.mjs without installing librsvg. Shows the atomic write, acknowledgment independent of delivery, and the asynchronous relay, queue and worker path. Draws the open-circuit branch from the router, never from the primary pool. Checks both paths after layout and delivers standalone HTML and 2x PNG.",
       "files": []
     }
   ]

@@ -79,6 +79,8 @@ When D2 is selected and the user does not specify style:
 
 These values are a structural baseline, not a visual-quality guarantee.
 
+D2 0.12+ includes open-source `tala` alongside `elk` and `dagre`. TALA has been bundled [since 0.9.0](https://github.com/d2lang/d2/releases/tag/v0.9.0). Check `d2 layout` on the installed build. Try `--layout tala` for per-container directions or difficult edge routing. The helper defaults to `elk` even on 0.9.0; keep that fallback when `tala` is absent.
+
 ### D2 palette
 
 | Role | Fill | Stroke/text accent |
