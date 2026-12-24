@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en" data-theme="warm">
+<head>
+<meta charset="utf-8">
+<title>From request to running job</title>
+<link rel="stylesheet" href="./fonts/fonts.css" data-diagram-fonts>
+<style>
+  :root, [data-theme="light"] {
+    --paper: #fff; --ink: #132641; --muted: #475e7f; --rule: #cdd9ed;
+    --band: #f1f6fd; --card: #fff; --accent: #345ab6; --strong: #21438f;
+  }
+  [data-theme="warm"] {
+    --paper: #faf8f3; --ink: #262822; --muted: #61665e; --rule: #d6d7cb;
+    --band: #eeefe7; --card: #fffefa; --accent: #297255; --strong: #144c3b;
+  }
+  [data-theme="dark"] {
+    --paper: #12191f; --ink: #f2f6fa; --muted: #b3c0cd; --rule: #435465;
+    --band: #1b242e; --card: #26323f; --accent: #88dacf; --strong: #15554f;
+  }
+  * { box-sizing: border-box }
+  body, h1, h2, p { margin: 0 }
+  .canvas {
+    position: relative; isolation: isolate; width: 1200px; height: 440px;
+    background: var(--paper); color: var(--ink); font: 400 17px/1.45 Inter, sans-serif;
+  }
+  header {
+    margin: 0 44px; height: 126px; border-bottom: 1px solid var(--rule);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  h1 { font: 400 58px/1.1 "Instrument Serif", serif; letter-spacing: -.025em }
+  em { color: var(--accent) }
+  header p { color: var(--muted); max-width: 370px; text-wrap: balance }
+  .band {
+    position: absolute; inset: 152px 36px 36px 416px; border: 1px solid var(--rule);
+    border-radius: 22px; background: var(--band);
+  }
+  .tag {
+    position: absolute; top: 178px; color: var(--muted); text-transform: uppercase;
+    font: 500 14px/1.3 "JetBrains Mono", monospace; letter-spacing: .1em;
+  }
+  .node {
+    position: absolute; top: 218px; z-index: 2; width: 228px; height: 150px;
+    padding: 21px 24px; border-radius: 16px; border: 1px solid var(--rule);
+    background: var(--card); box-shadow: 0 2px 3px #17272008, 0 9px 20px #1727200a;
+  }
+  .node svg {
+    display: block; width: 30px; height: 30px; fill: none; stroke: var(--accent);
+    stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+  }
+  h2 { font-weight: 600; font-size: 25px; letter-spacing: -.04em; margin: 12px 0 2px }
+  .node p { color: var(--muted); letter-spacing: -.025em }
+  #gateway {
+    width: 264px; color: white; background: linear-gradient(145deg, #ffffff13, transparent), var(--strong);
+    border-color: var(--strong); box-shadow: 0 5px 16px #14292024;
+  }
+  #gateway svg { stroke: currentColor }
+  #gateway p { color: #ffffffe0 }
+  .connectors { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none }
+  .edge {
+    position: absolute; transform: translate(-50%, -100%); z-index: 3; white-space: nowrap;
+    font: 500 15px/1.5 "JetBrains Mono", monospace; color: var(--accent);
+  }
+</style>
+</head>
+<body>
+<main class="canvas">
+  <header>
+    <h1>From request to <em>running job</em></h1>
+    <p>The gateway checks each request before it sends work to a background process.</p>
+  </header>
+  <div class="band"></div>
+  <span class="tag" style="left: 44px">Caller</span>
+  <span class="tag" style="left: 448px">Job service</span>
+  <svg class="connectors" aria-hidden="true">
+    <defs>
+      <marker id="arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto">
+        <path d="M0 0 6 3 0 6 1.4 3Z" fill="var(--accent)"/>
+      </marker>
+    </defs>
+  </svg>
+  <section id="client" class="node" style="left: 44px">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h.1M9 6.5h.1"/></svg>
+    <h2>Client</h2><p>Submits a request</p>
+  </section>
+  <section id="gateway" class="node" style="left: 448px">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5ZM8 11l3 3 5-5"/></svg>
+    <h2>Gateway</h2><p>Validates the payload</p>
+  </section>
+  <section id="worker" class="node" style="left: 896px">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M10 9l5 3-5 3Z"/></svg>
+    <h2>Worker</h2><p>Runs the job</p>
+  </section>
+</main>
+<script>
+window.__DIAGRAM_READY = false;
+window.addEventListener("load", async () => {
+  await document.fonts.ready;
+  const canvas = document.querySelector(".canvas");
+  const svg = canvas.querySelector(".connectors");
+  const bounds = canvas.getBoundingClientRect();
+  svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
+
+  function port(id, side, ratio = .5) {
+    const r = document.getElementById(id).getBoundingClientRect();
+    const x = r.left - bounds.left, y = r.top - bounds.top;
+    if (side === "t" || side === "b") return [x + r.width * ratio, side === "t" ? y : y + r.height];
+    return [side === "l" ? x : x + r.width, y + r.height * ratio];
+  }
+  function curve(d) {
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "var(--accent)");
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("marker-end", "url(#arrow)");
+    svg.append(path);
+  }
+  function wire(points) {
+    curve(`M${points.join(" L")}`);
+  }
+  function label(x, y, text) {
+    const el = document.createElement("span");
+    el.className = "edge";
+    el.textContent = text;
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    canvas.append(el);
+  }
+  for (const [from, to, text] of [["client", "gateway", "POST /jobs"], ["gateway", "worker", "dispatch"]]) {
+    const start = port(from, "r"), end = port(to, "l");
+    wire([start, end]);
+    label((start[0] + end[0]) / 2, start[1] - 9, text);
+  }
+  await document.fonts.ready;
+  window.__DIAGRAM_READY = true;
+});
+</script>
+</body>
+</html>

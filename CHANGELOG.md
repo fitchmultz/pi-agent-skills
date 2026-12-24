@@ -129,6 +129,8 @@
 
 ### Changed
 
+- `diagram-creation`: default to editable HTML with embedded fonts, SVG connectors measured from the page, and a 2x PNG rendered in Chromium. Keep native SVG for browserless hosts and D2 for automatic graph layout.
+
 - `deslop`: clean up branch diffs or named files, modules, and directories. Remove invented restrictions while preserving real contracts in TypeScript, Rust, C, and tests. Tighten docs and PR descriptions for new readers and return messages ready to paste.
 
 ## [0.9.2] - 2026-10-09

@@ -1,10 +1,12 @@
 # SVG-Native Diagram Design
 
-Read this reference when SVG is the canonical editable source, especially for modern, polished, editorial, cinematic, product-quality, presentation-ready, or visually striking work.
+Use this reference when the requested editable source is SVG or the host has no browser.
 
 ## Start from the story, not the starter
 
 `../assets/modern-svg-starter.svg` contains a tested dark design system: canvas treatments, typography classes, glass surfaces, cards, chips, inline icons, connector markers, and purposeful depth. Copy or adapt its tokens when useful, but replace its composition with the diagram's actual visual grammar. Do not turn every request into three columns of cards.
+
+Make one focal mechanism richer than its surroundings. Draw the actual traffic split inside the router, a balanced ledger inside the transaction or aligned time slices inside the scheduler. Use verified values and proportional lengths. Simplify peripheral nodes to a name and role.
 
 ## Composition patterns
 
@@ -59,7 +61,7 @@ Drawing connectors before nodes lets cards cover harmless endpoint overlap and k
 
 ## Typography system
 
-Use a restrained two-family system with portable fallbacks:
+`rsvg-convert` ignores embedded `@font-face` fonts and falls back to installed system fonts. Leave room for different glyph widths and verify the rendered PNG. Use a restrained two-family system with portable fallbacks:
 
 ```svg
 <style>
@@ -68,16 +70,14 @@ Use a restrained two-family system with portable fallbacks:
 </style>
 ```
 
-For a 1600-unit-wide viewBox targeting a 980px preview:
+Keep meaningful text at least 14–16px at **destination width**, including edge conditions and state labels. Multiply the desired pixel size by `viewBox width / display width` and round up. For a 1600-unit viewBox shown at 980px, 14 source units yield only 8.6px. Start at 23–27 units instead:
 
 | Role | Typical source size | Notes |
 |---|---:|---|
-| Main title | 44 to 56 | Strong weight, slightly tight tracking |
-| Section or phase | 11 to 14 mono | Uppercase, generous tracking, never carries the main story alone |
-| Primary subject | 30 to 38 | Use once or sparingly |
-| Card title | 20 to 26 | Clear hierarchy over body copy |
-| Material body text | 16 to 18 | Keep critical labels at or above the destination-size floor |
-| Status or micro-label | 10 to 12 mono | Secondary only; pair with shape or placement |
+| Main title | 56 to 68 | Strong weight, slightly tight tracking |
+| Primary subject | 38 to 46 | Use once or sparingly |
+| Card title | 30 to 34 | Clear hierarchy over body copy |
+| Body, phase, status or edge label | 23 to 27 | Use mono for short IDs and values |
 
 Inspect the exact-width preview. Increase type or reflow when material text becomes small, even if the native image looks crisp.
 
@@ -93,7 +93,7 @@ Inspect the exact-width preview. Increase type or reflow when material text beco
 
 ## Color and depth
 
-Choose two to four semantic accents and use each consistently. A useful dark foundation is:
+Budget attention: 85% quiet ground and neutral surfaces, 10% supporting structure, 5% electric emphasis on the focal mechanism. Choose only the semantic accents you need from this dark foundation:
 
 | Role | Example |
 |---|---:|
@@ -151,7 +151,7 @@ SVG gradients use `objectBoundingBox` unless `gradientUnits` is set. A horizonta
 
 - Include explicit `width`, `height`, and `viewBox`.
 - Add `<title>` and `<desc>` and connect them with `aria-labelledby`.
-- Use SVG `<text>` and `<tspan>`, not `foreignObject`.
+- Use SVG `<text>` and `<tspan>`. The renderer rejects `foreignObject` because librsvg drops its contents.
 - Use portable font stacks. Do not fetch remote fonts.
 - Use inline paths or embedded `data:` assets. Do not reference external files or URLs.
 - Do not include scripts, event handlers, or active content.

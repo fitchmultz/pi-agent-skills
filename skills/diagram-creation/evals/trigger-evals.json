@@ -37,7 +37,7 @@
   {
     "query": "Build a PowerPoint deck with an architecture slide.",
     "should_trigger": false,
-    "reason": "The slides skill owns deck creation, including diagrams embedded in slides."
+    "reason": "The requested artifact is a slide deck."
   },
   {
     "query": "Take screenshots while dogfooding the local web app.",
@@ -53,5 +53,15 @@
     "query": "Clean up this logo and export a transparent PNG.",
     "should_trigger": false,
     "reason": "Image editing and logo design are outside this skill."
+  },
+  {
+    "query": "Draw the data flow from checkout through the queue to billing. Give me editable HTML and a PNG.",
+    "should_trigger": true,
+    "reason": "The HTML is editable source for a rendered data-flow diagram."
+  },
+  {
+    "query": "Illustrate the cover of our cloud architecture guide with a watercolor skyline.",
+    "should_trigger": false,
+    "reason": "The request is for an illustration, not a system diagram."
   }
 ]
