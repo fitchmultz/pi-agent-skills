@@ -40,6 +40,18 @@ Feature-detect the fork’s `session.getQueuedUserPrompts()`<!-- fork-only --> a
 - Preserve `AutocompleteItem.trigger` when wrapping items on either host (spread the item). It marks a leading part of `value` that opened completion. The editor removes it on insertion and restores it in the provider's view while continuing that token. Replace only the prefix before the cursor in `applyCompletion`; keep the suffix. Built-in `@` completion inserts plain paths and continues inside a selected directory; a real `@` in `@types` survives. If the cursor leaves the token, accepting stale suggestions closes the list without editing.
 - Use `ctx.ui.onTerminalInput(handler)` only for advanced global interception. It runs before focused component routing; return `{ consume: true }` to swallow input or `{ data }` to rewrite it. It is no-op outside TUI.
 
+### Run a slash command
+
+Feature-detect `ctx.ui.runSlashCommand`<!-- fork-only --> in the fork TUI. For a command the user requested, pass the full invocation, including `/` and arguments: `await ctx.ui.runSlashCommand?.("/thinking high")`. Pi tries built-ins, registered commands, skills, then prompt templates. Unknown commands and unavailable expansions are rejected, never sent as chat. Dispatch leaves the draft, attachments and editor history alone; the command itself can still edit the draft.
+
+On official Pi or when the method is absent, share the action behind your own `pi.registerCommand()` handler or let the user enter the command in Pi. Never simulate keystrokes or substitute `pi.sendUserMessage()`. Don’t await dispatch inside `agent_settled`: Pi defers prompts until those handlers return.
+
+The fork’s `SlashCommandResult`<!-- fork-only --> reports dispatch, not completion. Read `kind`: `applied` confirms a change, `interactive` means a picker opened, `queued` means accepted for later (a restart can still be cancelled), `submitted` means an expanded prompt started or queued, `handled` means a command or hook took over without confirming the outcome, and `rejected` means Pi refused the request. If confirmation is lost, check the session before retrying.
+
+In a registered command handler on the fork, use optional `ctx.reportCommandResult`<!-- fork-only --> to confirm the outcome, e.g. `ctx.reportCommandResult?.({ kind: "applied", detail: "Paused" })`. Only the first result counts. Keep optional `detail` short and safe to display; omit raw arguments, errors and session content.
+
+When compiling against official types, widen `ExtensionUIContext` locally with optional `runSlashCommand?(input: string): Promise<SlashCommandResult>` and `ExtensionCommandContext` with optional `reportCommandResult?(result: SlashCommandResult): void`. Define the result locally with the six literal `kind` values above and `detail?: string`; don’t import the fork-only type. See `docs/extensions.md#run-a-slash-command`<!-- fork-only -->.
+
 ### Terminal resume
 
 Both hosts' `@earendil-works/pi-tui` exports `formatProgramResume()`, `formatProgramResumeClear()`, and `takeProgramResumeToken()` for OSC 7577. Interactive Pi owns these calls. Use them only in a terminal application that owns its own resume state, not an extension inside Pi. See [CLI profiles and terminal resume](runtime-cli-rpc-durable.md#cli-profiles-and-terminal-resume).
