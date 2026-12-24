@@ -55,7 +55,7 @@ The fork-native session-summary/index and deferred historical-image contracts ex
 | [Provider adapters](provider-fork-adapters.md) | Request options, retries, catalog changes |
 | [TUI components](tui-components-layout.md) | Rendering primitives, invalidation, disposal |
 | [Transcript](tui-rendering-media.md) | Deferred images, history, selection |
-| [Input](tui-input-mouse.md) | External editor, hints, mouse actions |
+| [Input](tui-input-mouse.md) | [Slash command dispatch](tui-input-mouse.md#run-a-slash-command), external editor, hints, mouse actions |
 | [Sessions](lifecycle-sessions-replacement.md) | Session index, replacement, shutdown |
 | [Compaction and restart](lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart |
 | [Tool design](tool-design-checklist.md) | Validation errors, file mutation queues |

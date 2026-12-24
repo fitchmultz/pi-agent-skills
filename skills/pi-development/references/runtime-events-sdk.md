@@ -146,7 +146,7 @@ Use hidden prompt/input/provider mutation deliberately. It is valid power-user f
 
 ### Extension user-message dispatch
 
-`sendUserMessage` expands commands, skills and templates only with `expandPromptTemplates: true`. Context-only `sendMessage({ triggerTurn: false })` isn't steering.
+With `expandPromptTemplates: true`, `sendUserMessage` runs registered extension commands and expands skills and templates. It never dispatches TUI built-ins: `/model` can become a chat message. For commands, use [TUI slash command dispatch](tui-input-mouse.md#run-a-slash-command). Context-only `sendMessage({ triggerTurn: false })` isn't steering.
 
 On both hosts, `pi.sendUserMessage()` returns `void` and dispatches asynchronously without waiting for a model response. On the fork only, `options.onResult` receives `PromptDisposition` or `"rejected"` once when native dispatch is settled, independently of model completion (widen options structurally when compiling against official types; async `AgentSession.sendUserMessage()` and `ReplacedSessionContext.sendUserMessage()` do not take `onResult`):
 
