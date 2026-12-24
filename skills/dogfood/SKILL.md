@@ -1,6 +1,6 @@
 ---
 name: dogfood
-description: "Exploratory QA of web apps, native macOS desktop apps, and terminal UIs through real user flows, including visual jank. Not backend-only checks, code review, or fixes."
+description: "Explore web apps, native macOS apps and terminal UIs for bugs and visual jank, or independently verify a changed user journey on the running product. Not code review, routine tests or fixes."
 compatibility: "Requires separately installed agent_browser tools (or optional macuse tools on macOS for signed-in browser tabs and native .app windows) and an image-capable read tool. Cloudflare work uses configured cloudflare_api_docs/search/execute. Motion capture needs Python 3.9+ and FFmpeg 5.1+ on Pi's PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.fork and os.killpg). Optional deep analysis uses uv."
 ---
 
@@ -26,6 +26,12 @@ Explore a user-facing product (web app, terminal UI, or native macOS desktop app
 Only the target URL/app is required. Current user instructions control scope, evidence location, and reporting over skill defaults, within system and environment policy. QA does not authorize product fixes. Discover a local URL when the user asks to start the app. Focus on user-specified flows and high-risk paths within the requested scope. Use authenticated access covered by current or standing authorization; ask only when authentication actually requires the user's presence. Preserve caller-owned sessions.
 
 Honor requested evidence paths. Otherwise use a unique project-root `.dogfood/` run when that directory is ignored or the task permits updating `.gitignore`. If artifacts are permitted but tracked-file edits are not, use a unique directory outside the checkout and report its path. Never delete or overwrite evidence from an earlier run unless explicitly authorized.
+
+## Independent journey checks
+
+When verifying a consequential change you built or supervised, use a fresh perspective for any user outcome still unproven. In a main session with native `delegate` available, assign that check to a child with `context: "fresh"` and `readOnly: true` instead of running it twice. Continue other work while it runs. For direct QA, routine changes, child sessions or hosts without delegation, run the workflow below yourself. Reuse valid evidence for paths already covered.
+
+Tell the child to read this `SKILL.md` by its absolute path. Give it the user's request and latest corrections, the running URL or installed app and build, starting state, permissions, limits and observable end result. Leave out implementation details, the builder's verdict and suggested steps. Keep caller-owned sessions and work intact; a fresh conversation does not isolate a shared browser or desktop. The main session owns any requested report and follow-through.
 
 ## Tool routing
 
@@ -67,7 +73,8 @@ Follow the `macuse` skill's focus and session rules. Preserve the user's browser
    - Read `references/issue-taxonomy.md` only when severity calibration is unclear.
 
 3. **Explore**
-   - Exercise meaningful flows end to end before peripheral polish.
+   - Exercise meaningful flows end to end before peripheral polish. Confirm the target build where visible. Start at the user's normal entry point and find the path through the UI. Note where you get stuck or need outside knowledge and whether you can recover without losing work.
+   - Verify the result the user needs beyond the immediate success message. For example, reopen a saved setting to see whether it stuck, or open the finished export to check its contents.
    - Before clicking, check what looks clickable and predict where its label, icon, and placement will take you. Compare that prediction with what actually happens.
    - Check controls, forms, navigation, persistence, auth boundaries, keyboard/focus basics, responsive layout, and state transitions.
    - For slow actions, compare two delays from the same input: time to the first visible acknowledgement and time to a usable result. A spinner acknowledges a click; it does not mean the next step works.

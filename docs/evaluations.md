@@ -51,7 +51,7 @@ The default profile has no ambient instructions, extensions, or skills. Add `--p
 
 | Suite | Boundary |
 | --- | --- |
-| `behavior` | Twelve task cases across eight skills: explicit invocation, natural selection, spin-off ownership, read-only scope, actual code edits, review findings, and image inspection. |
+| `behavior` | Twelve task cases across seven skills: explicit invocation, natural selection, spin-off ownership, read-only scope, actual code edits, review findings, image inspection and whether saved changes persist. |
 | `routing` | Existing `skills/*/evals/trigger-evals.json` prompts through native discovery. This measures initial skill selection after inspection and before task execution. |
 | `held-out` | Seven independently written routing prompts, kept separate from the existing trigger examples. |
 

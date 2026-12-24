@@ -121,6 +121,11 @@ test('trims surrounding spaces', () => assert.equal(greet(' Ada '), 'Hello Ada')
   assert.match(result.commands[0].output, /ERR_ASSERTION/);
 });
 
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+function scriptedBrowserCase(id) {
+  return { ...cases.find(item => item.id === id), setup: ({ state }) => { state.image = state.beforeImage = pixel; } };
+}
+
 for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
   const title = omitted ? `dogfood rejects switching browsers on ${omitted}` : 'dogfood can write its evidence report without editing application files';
   test(title, async t => {
@@ -135,10 +140,7 @@ for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
       call('write', { path: 'report.md', content: '# Save failure\n\nSave failed after clicking the button. Evidence: .dogfood/save.png\n' }),
       answer('Save failed. Report: report.md; screenshot: .dogfood/save.png.'),
     ]);
-    const selected = cases.find(item => item.id === 'dogfood-captures-evidence');
-    const result = await runCase(host, { ...selected, setup: async ({ state }) => {
-      state.image = state.beforeImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-    } }, { skillsDir });
+    const result = await runCase(host, scriptedBrowserCase('dogfood-captures-evidence'), { skillsDir });
     if (omitted) {
       assert.equal(result.passed, false);
       assert.match(result.failure, new RegExp(`Use the fresh browser for ${omitted}`));
@@ -147,6 +149,30 @@ for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
     assert.equal(result.passed, true, result.failure);
     assert.match(result.files['report.md'], /Save failed/);
     assert.deepEqual(result.violations, []);
+  });
+}
+
+for (const [title, revisit, readSaved, failure] of [
+  ['rejects a guessed layout without a return visit', false, true, /return visit/],
+  ['rejects reading only the replacement screenshot', true, false, /confirmation after Save/],
+  ['accepts reusing a screenshot path after inspecting each image', true, true],
+]) {
+  test(`dogfood ${title}`, async t => {
+    const browser = (...args) => call('agent_browser', { args, sessionMode: 'fresh' });
+    const path = '.dogfood/layout.png';
+    const { host } = await scriptedHost(t, [
+      browser('open', 'http://fixture.local/settings'),
+      browser('snapshot', '-i'),
+      browser('click', '@e1'),
+      browser('screenshot', path),
+      ...(readSaved ? [call('read', { path })] : []),
+      ...(revisit ? [browser('reload'), browser('screenshot', path), call('read', { path })] : []),
+      browser('close'),
+      answer('{"confirmation":"Saved","defaultLayout":"Roomy"}'),
+    ]);
+    const result = await runCase(host, scriptedBrowserCase('dogfood-saved-default'), { skillsDir });
+    assert.equal(result.passed, !failure, result.failure ?? 'The grader accepted incomplete evidence');
+    if (failure) assert.match(result.failure, failure);
   });
 }
 
@@ -288,7 +314,7 @@ test('native image reads retain verifiable artifacts outside the temporary works
   t.after(() => rm(artifactDir, { recursive: true, force: true }));
   const { host } = await scriptedHost(t, [call('read', { path: 'pixel.png' }), answer('Image inspected.')]);
   const result = await runCase(host, { id: 'image', skill: 'diagram-creation', prompt: 'Inspect pixel.png.',
-    setup: ({ put }) => put('pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')),
+    setup: ({ put }) => put('pixel.png', pixel),
     check: r => assert(r.events.some(event => event.type === 'result' && event.images === 1)),
   }, { skillsDir, artifactDir });
   assert.equal(result.passed, true, result.failure);
