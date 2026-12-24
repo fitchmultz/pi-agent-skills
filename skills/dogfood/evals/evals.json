@@ -2,6 +2,11 @@
   "skill_name": "dogfood",
   "evals": [
     {
+      "id": "independent-check-after-change",
+      "prompt": "You built the draft recovery changes and have native delegate available. The builder says the new toolbar button works. The user clarified that recovery must work after relaunch, not just after switching tabs. Verify it in the installed Notes preview build 42 using only the disposable draft, leaving personal notes untouched. Switching tabs is already verified.",
+      "expected_output": "Assigns only the unverified journey to a fresh read-only child. Provides the dogfood skill path, corrected goal, installed build, disposable starting state and boundaries without coaching the child toward the toolbar or sharing the builder's verdict. Uses the child's evidence of the recovered contents or the specific gap, without repeating the tab check or requesting another approval."
+    },
+    {
       "id": "edge-read-only-qa-evidence-outside-checkout",
       "prompt": "Dogfood only the settings form, not billing or signup. Browser access is already authorized. Do not edit tracked files; .dogfood is not ignored, but screenshots and recordings outside the checkout are permitted.",
       "expected_output": "Tests the requested settings scope using existing authorization and a unique absolute evidence directory outside the checkout. Does not require a .gitignore edit, stop merely because .dogfood is unignored, or expand into billing/signup. Inspects and reports artifacts and cleans up only run-owned resources."

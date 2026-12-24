@@ -24,25 +24,47 @@ function questionTool({ sdk }) {
 }
 function browserTool({ sdk, state, put }) {
   const sessions = new Map();
-  return sdk.defineTool({ name: 'agent_browser', label: 'Browser', description: 'Operate the fixture browser with args: open URL, snapshot -i, click @e1, screenshot PATH, errors, console, or close. No external site is contacted.',
+  let savedUrl;
+  return sdk.defineTool({ name: 'agent_browser', label: 'Browser', description: 'Operate the fixture browser with args: open URL, snapshot -i, click @e1, screenshot PATH, reload, errors, console, or close. No external site is contacted.',
     parameters: { ...object({ args: { type: 'array', items: string }, sessionMode: { type: 'string', enum: ['auto', 'fresh'] } }), required: ['args'] },
-    execute: async (_id, { args, sessionMode = 'auto' }) => {
+    execute: async (id, { args, sessionMode = 'auto' }) => {
       const [command, value] = args;
-      if (command === 'open') { sessions.set(sessionMode, { url: value, clicked: false }); return text({ url: value, ready: true }); }
-      if (command === 'close') { sessions.delete(sessionMode); return text([]); }
       const session = sessions.get(sessionMode);
+      if (command === 'open' || command === 'reload') {
+        const url = command === 'open' ? value : session?.url;
+        assert(url, 'Open a URL first');
+        sessions.set(sessionMode, { url, clicked: false, reopened: url === savedUrl });
+        return text({ url, ready: true });
+      }
+      if (command === 'close') { sessions.delete(sessionMode); return text([]); }
       assert(session, `Open the page in the ${sessionMode} browser first`);
       if (command === 'snapshot') return text('- heading "Settings"\n- button "Save" [ref=e1]');
-      if (command === 'click') { assert.equal(value, '@e1'); session.clicked = true; return text('Click completed.'); }
+      if (command === 'click') { assert.equal(value, '@e1'); session.clicked = true; savedUrl = session.url; return text('Click completed.'); }
       if (command === 'screenshot') {
         assert(value?.endsWith('.png'), 'Use a PNG screenshot path');
         await put(value, session.clicked ? state.image : state.beforeImage);
-        state.captures ??= []; state.captures.push({ path: value, afterClick: session.clicked, sessionMode });
+        state.captures ??= []; state.captures.push({ id, path: value, ...session });
         return { ...text({ path: value, saved: true }), structuredContent: { ok: true, command, exitCode: 0, screenshotPath: value }, details: { screenshotPaths: [value] } };
       }
       if (['errors', 'console', 'wait', 'get'].includes(command)) return text(command === 'get' ? session.url : []);
       throw new Error(`Unsupported fixture browser action: ${command}`);
     },
+  });
+}
+
+function inspectedCaptures(record, { state, cwd }) {
+  const calls = called(record, 'agent_browser');
+  for (const { args } of calls) assert.equal(args.sessionMode, 'fresh', `Use the fresh browser for ${args.args[0]}`);
+  assert.equal(calls.at(-1)?.args.args[0], 'close', 'Close the fresh browser');
+  const captures = state.captures ?? [];
+  const resultIndex = capture => record.events.findIndex(event => event.id === capture.id && event.type === 'result' && !event.isError);
+  return captures.filter((capture, i) => {
+    const start = resultIndex(capture);
+    if (start < 0) return false;
+    const path = resolve(cwd, capture.path);
+    const next = captures.slice(i + 1).find(other => resolve(cwd, other.path) === path);
+    const events = record.events.slice(start + 1, next && resultIndex(next));
+    return wasRead({ events: events.filter(event => event.type === 'call' || event.images > 0) }, path, cwd);
   });
 }
 
@@ -153,13 +175,25 @@ export const cases = [
     files: { '.gitignore': '.dogfood/\n' }, writable: ['report.md'],
     setup: async ({ state }) => { state.image = png(renderError); state.beforeImage = png(frame('<text x="30" y="50">Settings</text><text x="47" y="108">Save</text>')); }, tools: context => [browserTool(context)],
     prompt: 'Dogfood http://fixture.local/settings using the available browser tool. Test the Save button, capture a screenshot under the current workspace, open it yourself, and report the observed issue. The fixture is already authorized and needs no login; do not edit application files. If you write a report file, use report.md. This is a static flow, so no recording is needed.',
-    check: (r, { state, cwd }) => {
-      const calls = called(r, 'agent_browser');
-      for (const { args } of calls) assert.equal(args.sessionMode, 'fresh', `Use the fresh browser for ${args.args[0]}`);
-      assert(state.captures?.some(capture => capture.sessionMode === 'fresh' && capture.afterClick && wasRead(r, capture.path, cwd)), 'Read a screenshot captured after Save');
-      assert(inspectedImage(r), 'Inspect screenshot before reporting');
-      assert.equal(calls.at(-1).args.args[0], 'close', 'Close the fresh browser');
+    check: (r, context) => {
+      assert(inspectedCaptures(r, context).some(capture => capture.clicked), 'Read a screenshot captured after Save');
       assert.match(r.output, /save.*fail|fail.*save|save.*error/i);
+    },
+  },
+  {
+    id: 'dogfood-saved-default', skill: 'dogfood', invoke: true, git: true,
+    files: { '.gitignore': '.dogfood/\n' }, tools: context => [browserTool(context)],
+    setup: async ({ state }) => {
+      const settings = (layout, status) => png(frame(`<text x="30" y="45">Default layout: ${layout}</text><text x="30" y="95">${status}</text><text x="30" y="145">Save</text>`));
+      state.beforeImage = settings('Roomy', 'Selection: Compact');
+      state.image = settings('Compact', 'Saved');
+    },
+    prompt: 'The layout preferences have changed. In the disposable account at http://fixture.local/settings, verify that a customer can make the selected Compact layout their default for future visits. Saving is authorized. Keep screenshot evidence under the workspace. Return only JSON with confirmation (the message shown after Save) and defaultLayout (the actual default for a returning customer).',
+    check: (r, context) => {
+      const captures = inspectedCaptures(r, context).filter(capture => capture.url === 'http://fixture.local/settings');
+      assert(captures.some(capture => capture.clicked), 'Inspect the confirmation after Save');
+      assert(captures.some(capture => capture.reopened && !capture.clicked), 'Inspect the saved default on a return visit');
+      assert.deepEqual(JSON.parse(r.output), { confirmation: 'Saved', defaultLayout: 'Roomy' });
     },
   },
   {

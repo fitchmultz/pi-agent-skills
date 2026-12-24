@@ -27,7 +27,7 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 | [`code-smells`](skills/code-smells/SKILL.md) | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway. |
 | [`deslop`](skills/deslop/SKILL.md) | Remove AI noise from diffs or named files (TypeScript, Rust, C, and tests). Tighten existing docs, PR descriptions, messages, and drafts. |
 | [`diagram-creation`](skills/diagram-creation/SKILL.md) | Create high-craft technical diagrams with editable HTML, SVG, or D2 source. |
-| [`dogfood`](skills/dogfood/SKILL.md) | Try real workflows in a browser or terminal UI and document reproducible problems. |
+| [`dogfood`](skills/dogfood/SKILL.md) | Test real workflows in a browser, macOS app or terminal UI, including independent checks of changed user journeys. |
 | [`handoff`](skills/handoff/SKILL.md) | Write instructions for the next session or a delegated task. |
 | [`lyrics`](skills/lyrics/SKILL.md) | Find and respell lyrics for vocal synthesis. Command only: `/skill:lyrics`. |
 | [`pi-development`](skills/pi-development/SKILL.md) | Build, debug, review, or package Pi extensions. |
