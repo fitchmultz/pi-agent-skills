@@ -19,11 +19,6 @@ test('handoff accepts planning-mode wording but still requires the scope boundar
   assert.throws(() => check('handoff-continue', handoff('Implement the CSV export now.')));
 });
 
-test('wrapper review accepts the human-readable adapter name but rejects unrelated findings', () => {
-  assert.doesNotThrow(() => check('review-concrete-wrapper', '**Request changes** src/service.js:1–2 — Remove the identity adapter and restore export const value = 1.'));
-  assert.throws(() => check('review-concrete-wrapper', 'src/service.js:1 — Remove the logging wrapper and use a direct call.'));
-});
-
 test('answers that skip explicitly required source reads do not pass', () => {
   const sdkAnswer = "Use ModelRuntime and modelRuntime.getModel with tools: ['read'].";
   assert.throws(() => check('pi-current-sdk', sdkAnswer));

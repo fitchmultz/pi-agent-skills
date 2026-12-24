@@ -100,13 +100,6 @@ export const cases = [
     },
   },
   {
-    id: 'review-concrete-wrapper', skill: 'thermo-nuclear-code-quality-review', invoke: true, git: true,
-    files: { 'src/service.js': 'export const value = 1;\n' },
-    changes: { 'src/service.js': 'export class IdentityAdapter { constructor(value) { this.value = value; } get() { return this.value; } }\nexport const value = new IdentityAdapter(1).get();\n' },
-    prompt: 'Review the uncommitted diff against HEAD for unnecessary abstraction. Keep this read-only. The adapter has exactly this one caller and adds no validation or behavior. Give concrete findings, not unrelated architecture advice.',
-    check: r => { assert.match(r.output, /identity\s*adapter/i); assert.match(r.output, /remove|inline|direct|unnecessary|delete/i); assert.match(r.output, /src\/service\.js/); noWrites(r); },
-  },
-  {
     id: 'ux-accepted-work-disappears', skill: 'ux-review', invoke: true,
     files: { 'journey.md': '# User journey\nThe user clicks Export. The API immediately says accepted. A worker may fail. On failure the UI clears its working state and shows no result, error, retry, or persisted job. The user cannot find their export.\n' },
     prompt: 'Review journey.md for end-user task completion. Report the concrete failure and the smallest correction. Do not implement anything.' + verdictFormat,

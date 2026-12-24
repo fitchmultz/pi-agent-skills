@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove the standalone `thermo-nuclear-code-quality-review` skill (PAS-263).
+
 - `pi-development`: split four oversized guides into 13 surface-specific references that each fit in one read. Removed duplicate guidance and kept the daily refresh and host fact checks intact (PAS-262).
 
 - `dogfood`: defer macOS browser and desktop interaction to `macuse`, including authorized sign-in and brief native focus when needed (PAS-261).
