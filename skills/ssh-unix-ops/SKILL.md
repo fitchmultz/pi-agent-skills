@@ -25,7 +25,7 @@ Do not use for local-only work, browser/UI flows, cloud-provider APIs, remote Wi
 1. Identify the host, user, target paths, and allowed side effects. An inspection request is read-only; this skill does not grant remote-write, deployment, destructive-action, privilege, or credential-change authority. Follow the user's explicit authorization or applicable standing policy without asking again for covered actions.
 2. Run `doctor` once per host/session when prerequisites or OS family are unknown.
 3. Inspect before mutation with `read`, `diff`, `tree-diff`, or `exec`.
-4. Back up important remote files before `write`, `replace`, risky uploads, or restore tests.
+4. Back up important remote files before `write`, `replace`, risky uploads, or restore tests; for production, shared, or security-sensitive edits, verify the backup (or off-host `download`) and record the exact restore command before writing.
 5. Use the narrowest helper command that fits; avoid hand-built nested SSH quoting for file work.
 6. Verify immediately after every mutation with `read`, `diff`, `sha256`, `tree-diff`, or service-native validation.
 7. Report exact files/paths changed, commands run, validation output, and rollback path when one exists.
