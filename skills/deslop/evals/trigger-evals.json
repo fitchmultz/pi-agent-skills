@@ -40,6 +40,31 @@
     "reason": "Spurious try/catch cleanup on a branch diff."
   },
   {
+    "query": "Trim the unnecessary Rust clones and verbose matches in this diff.",
+    "should_trigger": true,
+    "reason": "Local cleanup of existing Rust code."
+  },
+  {
+    "query": "Clean up the redundant malloc casts and repeated cleanup paths in my C patch.",
+    "should_trigger": true,
+    "reason": "Behavior-preserving edits to changed C hunks."
+  },
+  {
+    "query": "This draft sounds robotic. Cut the filler and give me the message ready to paste.",
+    "should_trigger": true,
+    "reason": "Standalone prose cleanup without a repository diff."
+  },
+  {
+    "query": "Remove the marketing fluff from my PR description and README while keeping the technical details.",
+    "should_trigger": true,
+    "reason": "Editing existing technical writing for clarity."
+  },
+  {
+    "query": "Write the first draft of our product launch announcement from scratch.",
+    "should_trigger": false,
+    "reason": "New copywriting with no existing draft to clean."
+  },
+  {
     "query": "Do a thermonuclear code quality review of this PR.",
     "should_trigger": false,
     "reason": "Read-only maintainability review does not request cleanup edits."

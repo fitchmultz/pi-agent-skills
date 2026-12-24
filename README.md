@@ -25,7 +25,7 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 | --- | --- |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Check whether a performance measurement is repeatable and relevant. |
 | [`code-smells`](skills/code-smells/SKILL.md) | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway. |
-| [`deslop`](skills/deslop/SKILL.md) | Remove AI-generated noise from a branch or PR. |
+| [`deslop`](skills/deslop/SKILL.md) | Clean up code diffs (TypeScript, Rust, C, and tests), docs, PR descriptions, and drafts without changing behavior or meaning. |
 | [`diagram-creation`](skills/diagram-creation/SKILL.md) | Create diagrams with editable SVG or D2 source. |
 | [`dogfood`](skills/dogfood/SKILL.md) | Try real workflows in a browser or terminal UI and document reproducible problems. |
 | [`handoff`](skills/handoff/SKILL.md) | Write instructions for the next session or a delegated task. |
