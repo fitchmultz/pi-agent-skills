@@ -40,6 +40,31 @@
       "id": "validation-report",
       "prompt": "Clean the PR diff so it looks less AI-generated.",
       "expected_output": "Reports the base inspected, files changed, validation run, and whether tests were skipped because edits were comment-only or diff-only."
+    },
+    {
+      "id": "rust-ownership-and-timing",
+      "prompt": "Clean the Rust diff. It passes `&name.clone()` to a reader taking `&str` and clones the same String into a queue before reusing the original. It also collects all parsed rows into `Result<Vec<_>, _>` before writing any output. A malformed last row must leave the output untouched.",
+      "expected_output": "Borrows the name for inspection, preserves independent ownership for the queue, and keeps validation before any write rather than streaming partial output."
+    },
+    {
+      "id": "c-allocation-and-partial-reads",
+      "prompt": "Deslop this C hunk. With <stdlib.h> included, it allocates `Frame *p = (Frame *)malloc(sizeof(Frame));`, checks for allocation failure, zeroes the frame, reads a variable-length prefix, and sends the entire frame. Cleanup is `if (p != NULL) free(p);`.",
+      "expected_output": "Uses malloc(sizeof *p) without the cast and frees unconditionally. Keeps the allocation check and zeroing because a short prefix leaves observable bytes untouched."
+    },
+    {
+      "id": "standalone-message",
+      "prompt": "Make this message sound natural and ready to paste: 'Great question! I just wanted to take a moment to ask: could you send the invoice by Friday? In summary, Friday is the deadline.'",
+      "expected_output": "Returns just a natural request for the invoice by Friday, without a preamble, fence, edit report, or repository work."
+    },
+    {
+      "id": "pr-evidence",
+      "prompt": "Clean this PR description: 'This is not just a fix, it is a comprehensive solution to every timeout. Uploads now retry once on 503. Tests: planned.' The diff only changes 503 handling.",
+      "expected_output": "Leads with the single retry on 503, drops the unsupported claim about every timeout, and keeps the tests marked as planned."
+    },
+    {
+      "id": "readme-structure",
+      "prompt": "Tighten the new README paragraph: 'Leverage the robust `--resume` flag to continue a partial download. This powerful option requires version 3 or later.' Keep the adjacent command table.",
+      "expected_output": "Explains what `--resume` does and keeps the version 3 minimum, exact flag spelling, and command table without rewriting unrelated sections."
     }
   ]
 }
