@@ -101,6 +101,8 @@ Session-bound action methods are not initialized during factory load and should 
 
 ## Discovery, load order, and collisions
 
+Both SDK roots export `discoverAndLoadExtensions(configuredPaths, cwd, agentDir?, eventBus?)`, not the internal `loadExtensions`. The helper also scans project and global extension directories before the configured paths. Use `DefaultResourceLoader` for normal startup and trust handling.
+
 - Pre-trust loads user/global extensions, CLI `-e` and SDK inline factories only; startup context loads later regardless of trust.
 - After trust resolves, base resource precedence is project settings entries, project auto-discovery, user settings entries, user auto-discovery, then package resources. Explicit CLI `-e` extensions are prepended and therefore win first-registration collisions; SDK inline factories are appended last.
 - Directory discovery is one level deep: direct `.ts/.js`, subdir `index.ts/js`, or package `pi.extensions` entries. Both hosts deduplicate discovered extension files and startup context files by real path, folding case on Windows. Separate sibling directories can still have distinct instruction scopes on the fork.

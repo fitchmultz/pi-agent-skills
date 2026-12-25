@@ -2,7 +2,7 @@
 
 ## Overview
 
-Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.11.0 own discovery and execution. This repo supplies instructions and helpers, not extension tools or standalone slash commands.
+Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 own discovery and execution. This repo supplies instructions and helpers, not extension tools or standalone slash commands.
 
 - Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 

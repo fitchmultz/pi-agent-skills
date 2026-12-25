@@ -8,23 +8,23 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 
 | Distribution | Floor | Target |
 | --- | --- | --- |
-| Official Pi (`earendil-works/pi`) | Release [`1.11.0`](https://github.com/earendil-works/pi/tree/v1.11.0) | Match `@earendil-works/pi-coding-agent@latest` on npm to its upstream tag. Use its public SDK (`dist/index.js`), declarations, and schemas. |
+| Official Pi (`earendil-works/pi`) | Release [`1.12.0`](https://github.com/earendil-works/pi/tree/v1.12.0) | Match `@earendil-works/pi-coding-agent@latest` on npm to its upstream tag. Use its public SDK (`dist/index.js`), declarations, and schemas. |
 | `fitchmultz/pi` fork | The `metadata.fork-source` commit in [`SKILL.md`](../SKILL.md). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
 
 - The exact SDK version in this repository's `devDependencies` is the local test pin. A runtime floor is a minimum, not a pin. Build and validate against the latest official release, the latest fork `main`, and the latest release of every dependency and companion tool. When a target is newer than its floor, the host wins over this skill: read its docs and the newer releases in `CHANGELOG.md` before copying an API. On the fork, that file mirrors upstream, including `[Unreleased]`. Read fork changes under `## [Unreleased]` in each affected package’s `FORK_CHANGELOG.md`.
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
 - Every extension supports both distributions. A matching version string does not make them the same artifact.
 - Do not write code, shims, or fallbacks for anything older than a floor.
-- Official Pi `1.11.0` is Upstream `968e93846beaa5c881d32ed95dd8b7be072e323f`. The fork includes that release and later changes through Upstream `617e7da0bd6958c390fb4c2fa78b03a7fb4313e1`. See [fork-only capabilities](#fork-only-capabilities) and the stamped fork’s `FORK.md` for retained differences.
+- Official Pi `1.12.0` is Upstream `145f6b3a1f9239e82e587ad60a17290227ae1b55`. The fork has merged that release. See [fork-only capabilities](#fork-only-capabilities) and the stamped fork’s `FORK.md` for retained differences.
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
 | Component | Version |
 | --- | --- |
-| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable`, `pi-env`, and `chord` | `1.11.0` on npm. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
+| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable`, `pi-env`, and `chord` | `1.12.0` on npm. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
 | TypeBox bundled with Pi | `dependencies.typebox` in the selected `pi-coding-agent` package pins the exact version. Resolve `typebox` from that package on each host. Use APIs present in both copies for shared code. |
 | Node and npm | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 || ^24.22.3 || >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 || >=26.13.1`; the current Node 24 release is `24.24.0`, and npm is `12.2.3`. Node `24.24.0` bundles npm `11.21.3`. |
-| `@fitchmultz/pi-subagents` | `0.52.184` on npm and Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-tools-codemode.md#optional-subagents-overseer). |
+| `@fitchmultz/pi-subagents` | `0.52.188` on npm and Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-tools-codemode.md#optional-subagents-overseer). |
 | `@fitchmultz/pi-change-working-dir` | `0.6.2` on npm; `0.6.3` on the archived Git repository's `main`. Use the standalone package on official Pi. Fitch Pi's CLI supplies the actively maintained built-in extension. |
 | `oxlint`, `tsrs`, `oxfmt` | `1.99.0`, `7.1.0`, `0.84.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
 | TypeScript (`tsc`) | `7.1.2` |
