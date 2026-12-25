@@ -6,7 +6,7 @@ Give [Pi](https://pi.dev) 14 reusable workflows for tasks like reviewing a pull 
 
 ## Install and try it
 
-Use official Pi or [Fitch Pi](https://github.com/fitchmultz/pi) 1.11.0 or later with Node.js 24.22.3+ within 24.x or 26.13.1+. Install from Git; there is no npm release.
+Use official Pi or [Fitch Pi](https://github.com/fitchmultz/pi) 1.12.0 or later with Node.js 24.22.3+ within 24.x or 26.13.1+. Install from Git; there is no npm release.
 
 ```sh
 pi install git:github.com/fitchmultz/pi-agent-skills
