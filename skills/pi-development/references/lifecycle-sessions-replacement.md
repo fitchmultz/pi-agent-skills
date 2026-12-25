@@ -67,7 +67,7 @@ Use `session.getMessageEntryId(message)`<!-- fork-only --> for the known ID of t
 
 **Deferred media.** On the fork, metadata scans may use `getEntry(id, { images: "defer" })`, `getEntries({ images: "defer" })`, `getTree({ images: "defer" })`, `getBranch(fromId, { images: "defer" })`, or `getBranch({ images: "defer" })` (pass `undefined` for `fromId` when keeping a single call shape compatible with `getBranch(fromId?: string)`). Blob-backed image, audio, video and document payloads stay deferred across open (splicing unescaped ASCII base64 spans before `JSON.parse`), rewrite, fork, managed restart, and live append until materialized by full entry, branch, export, or active-window model-context readers.
 
-For headers and footers on either host, cache totals by session and leaf. Refresh outside `render()` when either changes; default branch and history reads can load media on every redraw. On the fork use deferred reads for those scans. On official Pi use ordinary getters outside the redraw path.
+For `setHeader` and `setFooter`, cache totals by `getSessionId()` and `getLeafId()` instead of calling `getEntries()` on every `render()`. On a cache miss, scan metadata with the fork's `getBranch({ images: "defer" })` for the active branch or `getEntries({ images: "defer" })` for all branches. On official Pi refresh with ordinary getters outside `render()`.
 
 These deferred views are not render-ready, model input, exports or backups. Treat entries as immutable and use ordinary `getEntry(id)` or default getters for full content; synchronous hydration can refuse if required journal bytes changed or disappeared. Cached hydrated owners may be reused, so this is not a current-file attestation, collection guarantee or global/peak-memory cap.
 
