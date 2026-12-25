@@ -6,7 +6,7 @@ This repository owns the bundled skill instructions, references, scripts, and as
 
 Skill guidance follows these sources:
 
-- [OpenAI's latest-model guide](https://developers.openai.com/api/docs/guides/latest-model), currently covering GPT-6 Astra, Sol, and Luna: infer routine intent, finish authorized work, ask only consequential questions, make instruction conflicts explicit, delegate useful independent work, and calibrate verification to the change.
+- [OpenAI's latest-model guide](https://developers.openai.com/api/docs/guides/latest-model): infer routine intent, finish authorized work, ask only consequential questions, make instruction conflicts explicit, delegate useful independent work, and calibrate verification to the change.
 - [Agent Skills authoring practices](https://agentskills.io/skill-creation/best-practices) and [specification](https://agentskills.io/specification): precise routing descriptions, concise task-specific instructions, progressive disclosure, and scripts for fragile repeatable operations.
 - The skill documentation that ships with the target Pi release ([`docs/skills.md`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md)) and the [`fitchmultz/pi` fork](https://github.com/fitchmultz/pi). The `pi-development` [stamp](#minimum-and-current-official-hosts) owns the exact source identities. The [version hazards reference](../skills/pi-development/references/current-version-hazards.md) owns the differences between the two distributions.
 
