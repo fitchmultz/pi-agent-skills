@@ -4,7 +4,7 @@ Read this before you copy an affected API. It records which contracts official P
 
 ## Targets and floors
 
-The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKILL.md` frontmatter. These are verified support floors, not the latest hosts tested in CI. A guidance correction does not raise either floor unless it requires a newer host. The repository's tests fail when an official version or a fork commit in the skill differs from the stamp.
+The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKILL.md` frontmatter. These are verified support floors, not the latest hosts tested in CI. The stamped fork must meet the official minimum. A fork-only requirement need not raise that minimum. The repository's tests fail when an official version or a fork commit in the skill differs from the stamp.
 
 | Distribution | Floor | Target |
 | --- | --- | --- |

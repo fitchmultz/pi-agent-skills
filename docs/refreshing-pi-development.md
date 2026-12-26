@@ -14,7 +14,7 @@ metadata:
   fork-source: "<fitchmultz/pi main commit, 40 hexadecimal characters>"
 ```
 
-The stamp records the verified minimum official release and fork commit. The skill supports nothing older. Record the latest hosts checked in the run report. A factual correction can leave both floors intact. If the skill now requires a newer host, move only that host's floor.
+The stamp records the verified minimum official release and fork commit. The skill supports nothing older. Record the latest hosts checked in the run report. A factual correction can leave both floors intact. The fork must also meet the official minimum.
 
 No other place records the pair. These places repeat a stamp value, and `npm test` fails when one of them differs from the stamp:
 
@@ -164,7 +164,7 @@ To continue a branch:
 2. If `origin/main` has commits that the branch lacks, run `git merge origin/main`. Resolve each conflict so that every file outside your scope matches `origin/main`.
 3. Read `stamp_official` and `stamp_fork` again, now from the branch.
 4. If either host differs from the branch stamp or there is a known correction or floor change, continue at step 3.
-5. Otherwise resume the existing work: after merging `origin/main`, continue at step 5. With no merge, continue at step 7 if the pull request is open or step 6 if it still needs opening. Step 7 covers a head commit whose checks failed.
+5. Resume only if the branch still has relevant changes against `origin/main`; otherwise report `current`. After merging `origin/main`, continue at step 5. With no merge, continue at step 7 if the pull request is open or step 6 if it still needs opening. Step 7 covers a head commit whose checks failed.
 
 ### 3. Read what changed
 
@@ -252,7 +252,8 @@ Record the change:
 
 1. Raise the patch number of `metadata.version` for a skill change. If the existing floors still hold, keep both stamp values and the SDK pin. Otherwise identify the required API, behavior or support decision and verify the new minimum in source. Update only the affected stamp value and its repeats. For example, a required fork API absent at `stamp_fork` can raise `fork-source` without changing the official SDK.
 2. Check the Component table in `references/current-version-hazards.md`. Update only affected rows. For an npm package, run `npm view <package> version`. For a Git package, read `package.json` on its default branch. For TypeBox, keep the `dependencies.typebox` reference and verify the installed copy against `packages/coding-agent/package.json` on each target.
-3. Only when the official floor changes, update the "After" heading, text, table header and link in "Targets and floors" to the new floor. Keep only rows still missing from official Pi. If no row remains, remove the section and link. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
+3. Only when raising the official floor, verify that the stamped fork already carries the required release and behavior. Check its `FORK.md`, `packages/coding-agent/package.json` and source. If it falls short, advance `fork-source` to a verified commit that meets the new minimum too. Do not claim support until both hosts qualify.
+4. For that official floor change, update the "After" heading, text, table header and link in "Targets and floors" to the new floor. Keep only rows still missing from official Pi. If no row remains, remove the section and link. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
 
    ```bash
    npm install --ignore-scripts --save-dev --save-exact "@earendil-works/pi-coding-agent@$new_floor"
@@ -405,7 +406,7 @@ End the run with one of these results, as the first word of your answer:
 
 | Result | Meaning |
 | --- | --- |
-| `current` | The skill needs no change and no earlier work is open. The checked hosts may be newer than the stamp. |
+| `current` | The skill needs no change and no relevant work remains. The checked hosts may be newer than the stamp. |
 | `merged` | The pull request merged and the stamp on `main` matches the reviewed floors. |
 | `waiting` | The pull request is open and a check did not complete in time. |
 | `blocked` | The run could not continue. Name the step, the cause, and what must change. |
