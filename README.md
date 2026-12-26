@@ -1,6 +1,6 @@
 # pi-agent-skills
 
-Give [Pi](https://pi.dev) 14 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
+Give [Pi](https://pi.dev) 13 reusable workflows for tasks like reviewing a pull request, testing a terminal app, or drawing an architecture diagram. Each skill includes instructions and, where needed, scripts, templates, or examples.
 
 ![A task leads Pi to a skill, its SKILL.md instructions, and the helper files that the task needs.](https://raw.githubusercontent.com/fitchmultz/pi-agent-skills/main/.github/readme/skill-workflow.png)
 
