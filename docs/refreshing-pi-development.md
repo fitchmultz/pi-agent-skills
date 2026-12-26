@@ -39,7 +39,7 @@ You may change these files and no others:
 
 Never do any of these:
 
-- Move the stamp without reading the changes since the old stamp (step 3) or just because a host advanced.
+- Move the stamp without reviewing the changes since the old stamp (including any review reused in step 2) or just because a host advanced.
 - Force-push, rebase, or amend a pushed commit.
 - Open a second pull request while one from `refresh/pi-development` is open.
 - Change `name` or `description` in the frontmatter, or a file under `scripts/`.
@@ -147,6 +147,8 @@ Use `official` and `fork` for the whole run. A later commit alone does not resta
 
 ### 2. Find the state of earlier work
 
+Start the comparison at `from_official=$stamp_official` and `from_fork=$stamp_fork`. If a previous `current` or `merged` report covers the same skill tree (`git rev-parse HEAD:skills/pi-development`), reuse its checked release and commit as `from_official` and `from_fork` instead. Use only a completed review of the same history through those refs; fall back to the stamp without that evidence. This changes the diff range, never the support floors or host checks.
+
 ```bash
 git ls-remote --exit-code origin refs/heads/refresh/pi-development
 gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state open --json number,url,headRefOid
@@ -154,7 +156,7 @@ gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --sta
 
 | Branch on `origin` | Open pull request | Action |
 | --- | --- | --- |
-| No | No | If both hosts match the stamp and there is no known correction or floor change, report `current` and stop. Otherwise continue at step 3 before creating a branch. |
+| No | No | If both hosts match `from_official` and `from_fork` and there is no known correction or floor change, report `current` and stop. Otherwise continue at step 3 before creating a branch. |
 | Yes | Yes | Continue that pull request. Follow the steps below this table. |
 | Yes | No | Read the newest pull request from the branch: `gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state all --limit 1 --json number,state`. If there is none, an earlier run stopped before it opened the pull request: continue the branch. If its state is `MERGED`, delete the branch with `git push origin --delete refresh/pi-development` and use the first row. If its state is `CLOSED`, a person closed it: report `blocked` and change nothing. |
 
@@ -162,8 +164,8 @@ To continue a branch:
 
 1. Run `git switch refresh/pi-development`, then `git merge --ff-only origin/refresh/pi-development`.
 2. If `origin/main` has commits that the branch lacks, run `git merge origin/main`. Resolve each conflict so that every file outside your scope matches `origin/main`.
-3. Read `stamp_official` and `stamp_fork` again, now from the branch.
-4. If either host differs from the branch stamp or there is a known correction or floor change, continue at step 3.
+3. Read `stamp_official` and `stamp_fork` again and select the comparison refs for the branch's skill tree.
+4. If either host differs from the comparison refs or there is a known correction or floor change, continue at step 3.
 5. Resume only if the branch still has relevant changes against `origin/main`; otherwise report `current`. After merging `origin/main`, continue at step 5. With no merge, continue at step 7 if the pull request is open or step 6 if it still needs opening. Step 7 covers a head commit whose checks failed.
 
 ### 3. Read what changed
@@ -174,7 +176,8 @@ A partial clone of the fork is enough. It downloads about 15 MB, and later comma
 fork_dir=$(mktemp -d)
 git clone --quiet --filter=blob:none --no-checkout https://github.com/fitchmultz/pi.git "$fork_dir"
 git -C "$fork_dir" fetch --quiet --no-tags --filter=blob:none https://github.com/earendil-works/pi.git \
-  "refs/tags/v$stamp_official:refs/tags/v$stamp_official" "refs/tags/v$official:refs/tags/v$official"
+  "refs/tags/v$stamp_official:refs/tags/v$stamp_official" "refs/tags/v$from_official:refs/tags/v$from_official" \
+  "refs/tags/v$official:refs/tags/v$official"
 git -C "$fork_dir" merge-base --is-ancestor "$stamp_fork" "$fork"
 ```
 
@@ -184,12 +187,11 @@ Read all of these diffs completely:
 
 ```bash
 # The fork: package changelogs, then the fork inventory, docs, and schemas.
-git -C "$fork_dir" diff "$stamp_fork" "$fork" -- 'packages/*/CHANGELOG.md' 'packages/*/FORK_CHANGELOG.md'
-git -C "$fork_dir" diff "$stamp_fork" "$fork" -- FORK.md packages/coding-agent/docs packages/coding-agent/schemas
+git -C "$fork_dir" diff "$from_fork" "$fork" -- 'packages/*/CHANGELOG.md' 'packages/*/FORK_CHANGELOG.md'
+git -C "$fork_dir" diff "$from_fork" "$fork" -- FORK.md packages/coding-agent/docs packages/coding-agent/schemas
 
-# Official Pi: the release notes of every release after the stamp, with docs and schemas.
-# This diff is empty when official equals stamp_official.
-git -C "$fork_dir" diff "v$stamp_official" "v$official" -- 'packages/*/CHANGELOG.md' packages/coding-agent/docs packages/coding-agent/schemas
+# Official Pi: release notes, docs and schemas since the last review.
+git -C "$fork_dir" diff "v$from_official" "v$official" -- 'packages/*/CHANGELOG.md' packages/coding-agent/docs packages/coding-agent/schemas
 ```
 
 A changelog entry is one bullet that a diff adds, changes, or removes. List every entry. The list becomes the body of the pull request in step 6. On the fork, `CHANGELOG.md` carries upstream releases. Read fork notes under `## [Unreleased]` in the same package's `FORK_CHANGELOG.md` where present. Before the split, the package's `CHANGELOG.md` held both.
@@ -198,7 +200,7 @@ When a package first splits its notes, compare the old combined file directly wi
 
 ```bash
 pkg=packages/coding-agent
-git -C "$fork_dir" diff "$stamp_fork:$pkg/CHANGELOG.md" "$fork:$pkg/FORK_CHANGELOG.md"
+git -C "$fork_dir" diff "$from_fork:$pkg/CHANGELOG.md" "$fork:$pkg/FORK_CHANGELOG.md"
 ```
 
 Repeat for each split package. Use Git's unchanged blocks to confirm which complete bullets disappeared from `CHANGELOG.md` and reappeared unchanged under the same heading in `FORK_CHANGELOG.md`. Record that move once per package, naming both paths. Count duplicate bullets separately: a copy left in the upstream file is not a move. Check links in moved notes against the new file location. List edits, additions, removals and changes of section individually, including any edits made during the split. Read the full upstream file diff for release changes; its release history is not supposed to appear in the fork file.
@@ -206,8 +208,8 @@ Repeat for each split package. Use Git's unchanged blocks to confirm which compl
 Check for changes to extension APIs or behavior even when the release notes are empty. Inspect the affected source, including package exports, in the same clone:
 
 ```bash
-git -C "$fork_dir" diff --name-only "$stamp_fork" "$fork" -- packages
-git -C "$fork_dir" diff --name-only "v$stamp_official" "v$official" -- packages
+git -C "$fork_dir" diff --name-only "$from_fork" "$fork" -- packages
+git -C "$fork_dir" diff --name-only "v$from_official" "v$official" -- packages
 git -C "$fork_dir" show "$fork:packages/coding-agent/docs/extensions.md"       # a file on fork main
 git -C "$fork_dir" grep -n 'someName' "$fork" -- packages                    # a name on fork main
 git -C "$fork_dir" grep -n 'someName' "v$official" -- packages               # the same name in the official release
@@ -290,7 +292,7 @@ git push origin refresh/pi-development
 Skip the commit when nothing changed. If no pull request is open, open one against `main`, ready for review. If one is open, update its title, correct the first sentence of its body, and add the new entries to its table.
 
 - **Title:** `Refresh pi-development: <what changed>`
-- **Body:** these sections. Together they cover the whole range from the stamp on `main` to the hosts checked. When resuming, don't duplicate entries already covered.
+- **Body:** these sections. Cover the range from `from_official` and `from_fork` to the hosts checked. When resuming, keep earlier entries without duplicating them.
 
 ```markdown
 Checked `pi-development` against official Pi `<official>` and fork `<fork>`. <What changed and why.>
@@ -413,7 +415,7 @@ End the run with one of these results, as the first word of your answer:
 
 After the result, state these facts where applicable:
 
-- The stamp before and after, the values of `official` and `fork`, and why the skill did or did not need a change.
+- The reviewed skill tree ID, stamp before and after, comparison refs, `official` and `fork`, and why the skill did or did not need a change.
 - The URL and the head commit of the pull request.
 - The conclusion of each of the two required checks (and any optional reviewer check that reported).
 - The number of findings, and how many you fixed and how many you rebutted.
