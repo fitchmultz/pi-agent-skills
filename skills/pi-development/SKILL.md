@@ -3,7 +3,7 @@ name: pi-development
 description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
 metadata:
-  version: "5.0.137"
+  version: "5.0.138"
   last-verified-pi: "1.12.0"
   fork-source: "003fc5ee60798e4a4a3d5a03e066ae9b9a93712e"
 ---
@@ -12,7 +12,7 @@ metadata:
 
 Preserve requested power-user behavior on **both** the latest official Pi release (`earendil-works/pi`) and the latest `main` of Mitch's `fitchmultz/pi` fork. Use the latest dependencies and companion tools.
 
-- **Floors are minimums, not pins.** Never build for older hosts or keep compatibility shims for them. Frontmatter `metadata.last-verified-pi` and `metadata.fork-source` record the last verified release and commit. `/skill:` omits them; see [Targets and floors](references/current-version-hazards.md#targets-and-floors) for both and companion versions. Recheck newer targets.
+- **Floors are minimums, not pins.** Never build for older hosts or keep compatibility shims for them. Frontmatter `metadata.last-verified-pi` and `metadata.fork-source` record the verified baselines. `/skill:` omits them; see [Targets and floors](references/current-version-hazards.md#targets-and-floors) for both and companion versions. Check newer hosts before copying an API. Raise only the minimum a change requires.
 - **Never put host packages in `dependencies`.** Pi supplies `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names (`docs/packages.md`). Declare imports as `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) in `peerDependencies`, optional in `peerDependenciesMeta`. Exact floors belong only in `devDependencies`. Bundling or versioned peers risk startup warnings, duplicate instances and npm `ERESOLVE`.
 
 ## Scope and prerequisites

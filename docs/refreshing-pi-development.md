@@ -1,6 +1,6 @@
 # Refresh the `pi-development` skill
 
-This procedure brings `skills/pi-development/` up to the latest official Pi release and the latest `fitchmultz/pi` `main` commit. One run produces at most one pull request and merges it. A scheduled agent follows the procedure every day. Anyone can also follow it by hand.
+Compare `skills/pi-development/` with the latest official Pi release and `fitchmultz/pi` `main`. Refresh only when instructions, host facts, extension APIs or support floors change. If the guidance and floors still hold, report `current` without a commit or pull request. A scheduled agent checks daily. Anyone can also check by hand.
 
 Work only in `fitchmultz/pi-agent-skills`. The commands use `git`, `npm`, Node 24.22.3 or later in the 24.x line, and the GitHub CLI `gh`. If your environment has a GitHub tool in place of `gh`, use its matching action. The conditions stay the same. Your environment supplies the Git identity for commits and the credentials for `git push`. If a commit or a push fails because one is missing, report `blocked`.
 
@@ -14,7 +14,7 @@ metadata:
   fork-source: "<fitchmultz/pi main commit, 40 hexadecimal characters>"
 ```
 
-The stamp records the official release and the fork commit that the skill was last checked against. The same pair is the floor: the skill supports nothing older.
+The stamp records the verified minimum official release and fork commit. The skill supports nothing older. Record the latest hosts checked in the run report. A factual correction can leave both floors intact. The fork must also meet the official minimum.
 
 No other place records the pair. These places repeat a stamp value, and `npm test` fails when one of them differs from the stamp:
 
@@ -39,7 +39,7 @@ You may change these files and no others:
 
 Never do any of these:
 
-- Move the stamp before you have read the changes between the old stamp and the new stamp (step 3).
+- Move the stamp without reviewing the changes since the old stamp (including any review reused in step 2) or just because a host advanced.
 - Force-push, rebase, or amend a pushed commit.
 - Open a second pull request while one from `refresh/pi-development` is open.
 - Change `name` or `description` in the frontmatter, or a file under `scripts/`.
@@ -50,7 +50,7 @@ Never do any of these:
 
 The refreshed text keeps two rules from the owner:
 
-- **Latest only.** The skill targets the latest official release and the latest fork `main`. It never describes or supports a host older than the stamp. Do not add shims, fallbacks, or notes for older hosts.
+- **Check the latest, respect the floors.** Target the latest official release and the latest fork `main`. Do not add shims, fallbacks, or notes for hosts older than the stamp.
 - **Best on the fork, complete on official Pi.** The owner runs only the fork. Decide which API, default, or pattern is best by its behavior on fork `main`. Every extension must still work on official Pi. When the best path is fork-only, the text also gives the complete path for official Pi.
 
 ## Facts that `npm test` checks
@@ -114,7 +114,7 @@ git -C "$fork_dir" grep -n 'someName' "v$official" -- packages     # official Pi
 
 Never add to `notHostNames` a name that a Pi package holds. Never add the mark to a fact that the fork does not have.
 
-The `official` and `fork` checks resolve their hosts when they run. A check can thus test a release or a commit that is newer than `official` or `fork`. If a check reports a line that is correct at `v$official` and at `$fork`, the host changed after step 1. Read the newer source, and correct the line or remove the statement. The stamp stays at `official` and `fork`.
+The `official` and `fork` checks resolve their hosts when they run. A check can thus test a release or a commit that is newer than `official` or `fork`. If a line was correct at `v$official` and `$fork`, check the failing run's host identities and read the newer source. If the correction needs a newer baseline, restart at step 1 on the same pull request and review the additional changes. Never attribute a new API to an older host.
 
 ```bash
 git -C "$fork_dir" fetch --quiet --filter=blob:none origin main    # for a newer official release, fetch its tag as in step 3
@@ -143,9 +143,11 @@ fork=$(git ls-remote https://github.com/fitchmultz/pi.git refs/heads/main | cut 
 
 `stamp_official` and `official` are versions such as `X.Y.Z`. `stamp_fork` and `fork` are 40-character commit IDs. If a value is empty or has another shape, stop and report `blocked`. Change nothing.
 
-Use `official` and `fork` for the whole run. Do not read them again, even when the fork moves during the run.
+Use `official` and `fork` for the whole run. A later commit alone does not restart the comparison.
 
 ### 2. Find the state of earlier work
+
+Start the comparison at `from_official=$stamp_official` and `from_fork=$stamp_fork`. If a previous `current` or `merged` report covers the same skill tree (`git rev-parse HEAD:skills/pi-development`), reuse its checked release and commit as `from_official` and `from_fork` instead. Use only a completed review of the same history through those refs; fall back to the stamp without that evidence. This changes the diff range, never the support floors or host checks.
 
 ```bash
 git ls-remote --exit-code origin refs/heads/refresh/pi-development
@@ -154,7 +156,7 @@ gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --sta
 
 | Branch on `origin` | Open pull request | Action |
 | --- | --- | --- |
-| No | No | If `official` equals `stamp_official` and `fork` equals `stamp_fork`, report `current` and stop. Otherwise run `git switch -c refresh/pi-development origin/main` and continue at step 3. |
+| No | No | If both hosts match `from_official` and `from_fork` and there is no known correction or floor change, report `current` and stop. Otherwise continue at step 3 before creating a branch. |
 | Yes | Yes | Continue that pull request. Follow the steps below this table. |
 | Yes | No | Read the newest pull request from the branch: `gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state all --limit 1 --json number,state`. If there is none, an earlier run stopped before it opened the pull request: continue the branch. If its state is `MERGED`, delete the branch with `git push origin --delete refresh/pi-development` and use the first row. If its state is `CLOSED`, a person closed it: report `blocked` and change nothing. |
 
@@ -162,10 +164,9 @@ To continue a branch:
 
 1. Run `git switch refresh/pi-development`, then `git merge --ff-only origin/refresh/pi-development`.
 2. If `origin/main` has commits that the branch lacks, run `git merge origin/main`. Resolve each conflict so that every file outside your scope matches `origin/main`.
-3. Read `stamp_official` and `stamp_fork` again, now from the branch.
-4. If `official` or `fork` differs from the stamp on the branch, continue at step 3. The new work is one more commit on the branch.
-5. If both are equal and you merged `origin/main`, continue at step 5.
-6. If both are equal and you merged nothing, continue at step 7 when a pull request is open, and at step 6 when none is open. Step 7 covers a head commit whose checks failed.
+3. Read `stamp_official` and `stamp_fork` again and select the comparison refs for the branch's skill tree.
+4. If either host differs from the comparison refs or there is a known correction or floor change, continue at step 3.
+5. Resume only if the branch still has relevant changes against `origin/main`; otherwise report `current`. After merging `origin/main`, continue at step 5. With no merge, continue at step 7 if the pull request is open or step 6 if it still needs opening. Step 7 covers a head commit whose checks failed.
 
 ### 3. Read what changed
 
@@ -175,7 +176,8 @@ A partial clone of the fork is enough. It downloads about 15 MB, and later comma
 fork_dir=$(mktemp -d)
 git clone --quiet --filter=blob:none --no-checkout https://github.com/fitchmultz/pi.git "$fork_dir"
 git -C "$fork_dir" fetch --quiet --no-tags --filter=blob:none https://github.com/earendil-works/pi.git \
-  "refs/tags/v$stamp_official:refs/tags/v$stamp_official" "refs/tags/v$official:refs/tags/v$official"
+  "refs/tags/v$stamp_official:refs/tags/v$stamp_official" "refs/tags/v$from_official:refs/tags/v$from_official" \
+  "refs/tags/v$official:refs/tags/v$official"
 git -C "$fork_dir" merge-base --is-ancestor "$stamp_fork" "$fork"
 ```
 
@@ -185,12 +187,11 @@ Read all of these diffs completely:
 
 ```bash
 # The fork: package changelogs, then the fork inventory, docs, and schemas.
-git -C "$fork_dir" diff "$stamp_fork" "$fork" -- 'packages/*/CHANGELOG.md' 'packages/*/FORK_CHANGELOG.md'
-git -C "$fork_dir" diff "$stamp_fork" "$fork" -- FORK.md packages/coding-agent/docs packages/coding-agent/schemas
+git -C "$fork_dir" diff "$from_fork" "$fork" -- 'packages/*/CHANGELOG.md' 'packages/*/FORK_CHANGELOG.md'
+git -C "$fork_dir" diff "$from_fork" "$fork" -- FORK.md packages/coding-agent/docs packages/coding-agent/schemas
 
-# Official Pi: the release notes of every release after the stamp, with docs and schemas.
-# This diff is empty when official equals stamp_official.
-git -C "$fork_dir" diff "v$stamp_official" "v$official" -- 'packages/*/CHANGELOG.md' packages/coding-agent/docs packages/coding-agent/schemas
+# Official Pi: release notes, docs and schemas since the last review.
+git -C "$fork_dir" diff "v$from_official" "v$official" -- 'packages/*/CHANGELOG.md' packages/coding-agent/docs packages/coding-agent/schemas
 ```
 
 A changelog entry is one bullet that a diff adds, changes, or removes. List every entry. The list becomes the body of the pull request in step 6. On the fork, `CHANGELOG.md` carries upstream releases. Read fork notes under `## [Unreleased]` in the same package's `FORK_CHANGELOG.md` where present. Before the split, the package's `CHANGELOG.md` held both.
@@ -199,22 +200,24 @@ When a package first splits its notes, compare the old combined file directly wi
 
 ```bash
 pkg=packages/coding-agent
-git -C "$fork_dir" diff "$stamp_fork:$pkg/CHANGELOG.md" "$fork:$pkg/FORK_CHANGELOG.md"
+git -C "$fork_dir" diff "$from_fork:$pkg/CHANGELOG.md" "$fork:$pkg/FORK_CHANGELOG.md"
 ```
 
 Repeat for each split package. Use Git's unchanged blocks to confirm which complete bullets disappeared from `CHANGELOG.md` and reappeared unchanged under the same heading in `FORK_CHANGELOG.md`. Record that move once per package, naming both paths. Count duplicate bullets separately: a copy left in the upstream file is not a move. Check links in moved notes against the new file location. List edits, additions, removals and changes of section individually, including any edits made during the split. Read the full upstream file diff for release changes; its release history is not supposed to appear in the fork file.
 
-Read source in the same clone when you check a statement:
+Check for changes to extension APIs or behavior even when the release notes are empty. Inspect the affected source, including package exports, in the same clone:
 
 ```bash
+git -C "$fork_dir" diff --name-only "$from_fork" "$fork" -- packages
+git -C "$fork_dir" diff --name-only "v$from_official" "v$official" -- packages
 git -C "$fork_dir" show "$fork:packages/coding-agent/docs/extensions.md"       # a file on fork main
 git -C "$fork_dir" grep -n 'someName' "$fork" -- packages                    # a name on fork main
 git -C "$fork_dir" grep -n 'someName' "v$official" -- packages               # the same name in the official release
 ```
 
-### 4. Change the skill
+### 4. Decide whether to refresh
 
-For each entry, find the statements that it affects. Search the skill for every name in the entry:
+For each change, find the statements that it affects. Search the skill for every name in the entry:
 
 ```bash
 grep -rn 'someName' skills/pi-development
@@ -228,11 +231,18 @@ Then apply the first case that fits:
 | Removes something that the skill names | Remove the statement. Do not describe what the older host did. |
 | Ships in official Pi something that the skill marks as fork-only, or lists in the "After" section of `references/current-version-hazards.md` | Move the statement to the shared contracts. Remove every `<!-- fork-only -->` mark from the fact. |
 | Adds or changes an API, event, setting, tool, or behavior that an extension author must know | Add it to the reference that owns the topic. `SKILL.md` lists the references and their topics. |
+| Changes a minimum requirement | Update the affected floor and its repeats. |
 | Affects no extension author | Change nothing. Record `no change needed` with a reason of a few words. |
+
+Use the [compatibility checks](maintaining-skills.md#minimum-and-current-official-hosts) on the latest hosts to catch missing or newly shared facts. Check the host identities in the receipts. A passing check on the pinned SDK alone says nothing about newer hosts. Investigate any [fact failure](#answer-a-failure-of-the-check) before concluding that nothing changed.
+
+**No change needed:** If the skill still teaches the right APIs and behavior and the floors still hold, leave the stamp, skill version and dependencies alone. For example, internal test cleanup does not raise the fork floor. With no earlier work, report `current` and stop. On an existing branch, resume as in step 2, item 5, without adding a commit for the newer hosts.
+
+**Refresh needed:** If there is no branch, run `git switch -c refresh/pi-development origin/main`. Otherwise stay on the existing branch. Correct the guidance or floor first.
 
 Follow these rules for every statement that you write or keep:
 
-- Check the statement against the declaration or the implementation at `$fork`, and at `v$official` when the statement covers official Pi. A changelog entry tells you where to look. It is not the evidence.
+- Check the statement against the declaration or implementation at `$fork`, and at `v$official` when it covers official Pi. Check that it also holds at the corresponding stamped minimum. A changelog entry tells you where to look. It is not the evidence.
 - Say which host the statement covers: both, or the fork only. For a fork-only capability, keep or add the complete path for official Pi.
 - Mark each name, documentation file, and heading that only the fork has. [The fork-only mark](#the-fork-only-mark) gives the exact form.
 - Place a capability that `v$official` lacks by its origin. If `FORK.md` at `$fork` lists the capability, it belongs in "Fork-only capabilities". If not, the fork merged it from upstream before a release: it belongs in the "After" section, with its source cited as ``Upstream `<commit ID>` ``.
@@ -240,15 +250,15 @@ Follow these rules for every statement that you write or keep:
 - Keep each reference under roughly 40 KB for a single read. State each fact once in its owning surface reference. Use `references/current-version-hazards.md` only for the stamp and floors table, cross-cutting schema traps, and links to each surface.
 - When a fact that `skills/pi-development/evals/evals.json` expects has changed, correct that `expected_output`. Keep every evaluation ID. Keep the versions in prompts that describe a migration.
 
-Then raise the numbers:
+Record the change:
 
-1. In the Component table of `references/current-version-hazards.md`, write the current release of each independently released component. For an npm package, run `npm view <package> version`. For a Git package, read `package.json` on its default branch. For TypeBox, keep the `dependencies.typebox` reference and verify the installed copy against `packages/coding-agent/package.json` on each target.
-2. When `official` differs from `stamp_official`, write the new release into the "After" section of that file: its heading, its text, its table header, and the link to the section in "Targets and floors". Keep only the rows that the new official release still lacks. If no row remains, remove the section and the link.
-3. Move the stamp: write `official` and `fork` into the two frontmatter lines. Raise the patch number of `metadata.version`.
-4. When `official` differs from `stamp_official`, raise the development SDK and the other repeats:
+1. Raise the patch number of `metadata.version` for a skill change. If the existing floors still hold, keep both stamp values and the SDK pin. Otherwise identify the required API, behavior or support decision and verify the new minimum in source. Update only the affected stamp value and its repeats. For example, a required fork API absent at `stamp_fork` can raise `fork-source` without changing the official SDK.
+2. Check the Component table in `references/current-version-hazards.md`. Update only affected rows. For an npm package, run `npm view <package> version`. For a Git package, read `package.json` on its default branch. For TypeBox, keep the `dependencies.typebox` reference and verify the installed copy against `packages/coding-agent/package.json` on each target.
+3. Only when raising the official floor, verify that the stamped fork already carries the required release and behavior. Check its `FORK.md`, `packages/coding-agent/package.json` and source. If it falls short, advance `fork-source` to a verified commit that meets the new minimum too. Do not claim support until both hosts qualify.
+4. For that official floor change, update the "After" heading, text, table header and link in "Targets and floors" to the new floor. Keep only rows still missing from official Pi. If no row remains, remove the section and link. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
 
    ```bash
-   npm install --ignore-scripts --save-dev --save-exact "@earendil-works/pi-coding-agent@$official"
+   npm install --ignore-scripts --save-dev --save-exact "@earendil-works/pi-coding-agent@$new_floor"
    node --test test/pi-development.test.mjs
    ```
 
@@ -275,17 +285,17 @@ Every command must exit with status 0 (`npm test` already runs `test/discovery.t
 ```bash
 git add -A
 git diff --cached --name-only        # every path must be in your scope
-git commit -m "Refresh pi-development to Pi $official and fork $(printf %.9s "$fork")"
+git commit -m "Refresh pi-development: <what changed>"
 git push origin refresh/pi-development
 ```
 
 Skip the commit when nothing changed. If no pull request is open, open one against `main`, ready for review. If one is open, update its title, correct the first sentence of its body, and add the new entries to its table.
 
-- **Title:** `Refresh pi-development to Pi <official> and fork <first 9 characters of fork>`
-- **Body:** these sections. Together they cover the whole range from the stamp on `main` to the new stamp.
+- **Title:** `Refresh pi-development: <what changed>`
+- **Body:** these sections. Cover the range from `from_official` and `from_fork` to the hosts checked. When resuming, keep earlier entries without duplicating them.
 
 ```markdown
-Refresh `pi-development` from official Pi `<official release of the stamp on main>` and fork `<fork commit of the stamp on main>` to official Pi `<official>` and fork `<fork>`.
+Checked `pi-development` against official Pi `<official>` and fork `<fork>`. <What changed and why.>
 
 ## Changelog entries
 
@@ -300,7 +310,7 @@ Refresh `pi-development` from official Pi `<official release of the stamp on mai
 
 ## Numbers
 
-<The Component table rows that changed, and the repeats of the stamp that changed.>
+<Support floors before and after, why any minimum changed, and the affected Component rows and stamp repeats.>
 
 ## Checks
 
@@ -380,12 +390,14 @@ gh pr merge "$pr" --repo fitchmultz/pi-agent-skills --squash --match-head-commit
 
 If GitHub refuses the merge, do not bypass the refusal. Leave the pull request open and report `blocked` with the message from GitHub.
 
-After the merge, read the stamp on `main`. It must equal `official` and `fork`:
+After the merge, read the stamp on `main`. It must match the verified floors in the merged pull request's head (`$head`), which can differ from the latest hosts checked:
 
 ```bash
 git fetch origin
-git show origin/main:skills/pi-development/SKILL.md |
-  sed -n -e 's/^  last-verified-pi: "\(.*\)"$/\1/p' -e 's/^  fork-source: "\(.*\)"$/\1/p'
+for ref in "$head" origin/main; do
+  git show "$ref:skills/pi-development/SKILL.md" |
+    sed -n -e 's/^  last-verified-pi: "\(.*\)"$/\1/p' -e 's/^  fork-source: "\(.*\)"$/\1/p'
+done
 ```
 
 GitHub deletes the branch on merge. If `refresh/pi-development` still exists on `origin`, delete it with `git push origin --delete refresh/pi-development`.
@@ -396,14 +408,14 @@ End the run with one of these results, as the first word of your answer:
 
 | Result | Meaning |
 | --- | --- |
-| `current` | The stamp equals both hosts and no earlier work is open. Nothing changed. |
-| `merged` | The pull request merged and the stamp on `main` equals `official` and `fork`. |
+| `current` | The skill needs no change and no relevant work remains. The checked hosts may be newer than the stamp. |
+| `merged` | The pull request merged and the stamp on `main` matches the reviewed floors. |
 | `waiting` | The pull request is open and a check did not complete in time. |
 | `blocked` | The run could not continue. Name the step, the cause, and what must change. |
 
-After the result, state these facts:
+After the result, state these facts where applicable:
 
-- The stamp before and after, and the values of `official` and `fork`.
+- The reviewed skill tree ID, stamp before and after, comparison refs, `official` and `fork`, and why the skill did or did not need a change.
 - The URL and the head commit of the pull request.
 - The conclusion of each of the two required checks (and any optional reviewer check that reported).
 - The number of findings, and how many you fixed and how many you rebutted.

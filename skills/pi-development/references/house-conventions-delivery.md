@@ -42,7 +42,7 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 ## The gate
 
 - `npm run check` is the complete gate. It runs the format check, lint, type check, tests, and a pack check. It runs each step even after a failure, and fails if any step fails.
-- `npm run check:compat` is the command that shared CI runs one time for each host. It has every step whose result depends on the host: type check, tests, and the real-host test. It can leave out a host-independent step only when another required CI job runs that step.
+- When the package defines both scripts, shared CI runs `npm run check:static` once and `npm run check:runtime` per host. Otherwise it runs `npm run check:compat` per host. Keep host-dependent checks, including the real-host test, in the per-host script. Leave out a host-independent step only when another required CI job runs it.
 - Before a push, run the focused checks that prove the change: the tests that cover the changed code (`node --test test/<subject>.test.ts`), plus `npm run typecheck` or `npm run lint` when they are quick. Do not run the complete gate first. Push and open the pull request early: CI runs every step of the gate on each push to the pull request.
 - When a repository's `AGENTS.md` says that a gate runs only locally, with no CI job that runs it, that rule wins: run that gate before the push.
 - The step scripts are `format:check`, `lint`, `typecheck`, `test`, and `pack:check`, with `format` and `lint:fix` to write fixes. Never name one step `check`.
@@ -53,7 +53,7 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 ## CI
 
 - A public package is in the fleet: an entry in `fleet.json` and a workflow named `Pi compatibility`.
-- The workflow calls `fitchmultz/.github/.github/workflows/pi-compatibility.yml` at a full commit SHA and passes the same SHA as `automation-ref`. Use the caller template in `docs/integration.md`. Keep the two SHAs equal.
+- Use the caller template in `docs/integration.md`: `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main`. The reusable workflow pins its own commit for the run.
 - The job `compatibility` of that template gives the check `compatibility / compatibility`. `main` requires it.
 - Add your own jobs only for a check that the shared workflow cannot do: a desktop application, a browser, a paid provider.
 - Shared CI selects the hosts in each run: the latest official release and the current fork `main`. Do not write a host version or a fork commit into a workflow or a script of a package.
@@ -67,8 +67,8 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 - A script or a workflow that needs the floor reads it from `package.json`.
 - Follow the host-provided `peerDependencies` (`"*"`) and `dependencies` rule in [SKILL.md](../SKILL.md#pi-development) and Pi's `docs/packages.md`, and keep host-provided packages out of `engines`.
 - Do not state a fork commit in a package. The fork target is the current `main`, and shared CI resolves it.
-- Raise the floor to each new official release, in one pull request for each repository, titled `Raise the Pi floor to X.Y.Z`.
-- That pull request reads the Pi changelog between the two versions, updates **only** the `devDependencies` pins, the lockfile, and the one prose floor line in `docs/reference.md`, removes code that only served the older version, leaves host-provided `peerDependencies` at `"*"`, and verifies zero host-provided packages (`typebox` included) appear in `dependencies`.
+- Test new releases through shared CI. Raise a package's floor only when it needs a newer host API or behavior, or its support policy changes. A new release or a guidance correction alone requires no floor PR.
+- When raising the floor, verify the requirement against Pi's changelog and source. Update the affected package's `devDependencies` pins, lockfile and `docs/reference.md` floor with the change that needs it. Remove code that only served unsupported hosts. Keep host-provided `peerDependencies` at `"*"` and verify no host-provided package (`typebox` included) appears in `dependencies`.
 - Keep no fallback for a host older than the floor.
 
 ## Release
