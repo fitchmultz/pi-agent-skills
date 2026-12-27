@@ -23,7 +23,7 @@ Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel*
 ## Language and build
 
 - Ship TypeScript source that Pi loads without a compile step: erasable syntax only, relative imports with the `.ts` extension, `noEmit`.
-- Use `NodeNext` modules, target `ES2024`, `strict`, and the compiler options in section 4.2 of the engineering standard (`docs/strict-quality-standard.md` in `fitchmultz/.github`).
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md). For TypeScript packages, use `NodeNext` modules, target `ES2024`, and enable `strict` and the other compiler options in section 4.2 of the [Oxlint and Oxfmt standard](https://fitchhub.com/standards/oxlint-oxfmt.md). See `docs/code-quality.md` in `fitchmultz/.github` for adoption and CI evidence.
 - Pin the Pi packages that the package imports, and `typescript`, `oxlint`, `tsrs`, and `oxfmt`, to exact versions in `devDependencies`.
 - A package that builds `dist/` has a `prepare` script that produces it during a Git install. Official Pi runs `npm install --omit=dev`; the fork first runs `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` when `package-lock.json` exists and falls back to `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock` when the lockfile is absent or out of sync.
 - The `compilerOptions.paths` entry for `@earendil-works/pi-ai` is in [Tool schemas and arguments](current-version-hazards.md#tool-schemas-and-arguments).
@@ -88,7 +88,7 @@ An npm channel has a fleet entry with `npmRelease: "automatic"` and the workflow
 - Pi shows the update notes of a Git package only when its `version` increases.
 - The manual flow in [publishing/workflow.md](publishing/workflow.md) is only for a package that has no release automation.
 - After merging an update to one of Mitch's Pi packages, extensions, skills, or the fork, immediately fast-forward canonical `main` and use `pi-package-rollout` to update all managed devices from Git (`pi update <source> --no-approve` for packages, or `pi update --fork` for Fitch Pi, which skips rebuilding when the active release already matches that commit/Node/platform unless `--force` is passed). Managed devices install strictly from Git; npm publication is for external consumers only and never gates rollout. Report unreachable devices as pending without stalling reachable ones, and never send intercom messages or manually kill/restart running sessions: on the fork with `restartWhenStale`<!-- fork-only --> enabled (`true`), idle unpinned managed sessions auto-restart for changed extension packages and `pi update --fork` builds (see [Stale extension code and activation](lifecycle-compaction-restart.md#stale-extension-code-and-activation)), sessions pinned via `pi restart --runtime <dir>` need a fresh CLI launch or `--runtime` restart, skills-only updates take effect in new processes or on `/reload`/`/restart`, and official Pi picks up updates in a new process.
-- In the fork repository, follow `AGENTS.md` and `FORK.md` at the target revision for commits, changelog entries, release, and activation. Authorized maintainers put fork notes under `## [Unreleased]` in `packages/<name>/FORK_CHANGELOG.md`, leaving `CHANGELOG.md` identical to upstream. Also record user-facing `ai`, `agent` and `tui` changes in `packages/coding-agent/FORK_CHANGELOG.md` for startup and `/changelog`.
+- In the fork repository, follow the root agent instructions and `FORK.md` at the target revision for commits, changelog entries, release, and activation. Authorized maintainers put fork notes under `## [Unreleased]` in `packages/<name>/FORK_CHANGELOG.md`, leaving `CHANGELOG.md` identical to upstream. Also record user-facing `ai`, `agent` and `tui` changes in `packages/coding-agent/FORK_CHANGELOG.md` for startup and `/changelog`.
 
 ## Changelog and titles
 
@@ -109,6 +109,7 @@ An npm channel has a fleet entry with `npmRelease: "automatic"` and the workflow
 - Settings are under the heading `## Settings`, in one table: key, type, default, effect.
 - `docs/development.md` documents local setup, the gate, host qualification, and the release flow. For the release flow, link to the shared guide.
 - `AGENTS.md` holds only concise, repository-specific rules that cannot be inferred from code or enforced mechanically (gate command, engineering standard, test ownership, and non-obvious invariants). It holds no history, status, or generic boilerplate.
+- In forks, preserve upstream `AGENTS.md` and put fork-specific rules in `AGENTS.override.md`. Pi [loads the override instead of the sibling file](runtime-extensions.md#directory-instructions), so explicitly direct agents to read `AGENTS.md` for upstream-owned code and upstream pull requests.
 - Write each document as current behavior.
 - Refer to the tool names, versions, and install commands of another package with a link. Do not copy them.
 - The pull request that changes behavior also updates the unreleased note, `docs/reference.md` for a tool, command, or setting, `README.md` for install, first use, or a limit, and `AGENTS.md` for a rule for agents.

@@ -15,14 +15,14 @@ Trace callers, realistic failures, and observable effects. Preserve intended cap
 ## Rust
 
 - Before `.clone()`, try borrowing for inspection, ending a borrow sooner, or moving at last use. Keep clones for independent ownership. `Arc::clone` shares ownership; check what must cross threads and what needs shared mutation before simplifying `Arc<Mutex<T>>`.
-- Use `?` for equivalent error propagation, `let ... else` for early exits, `if let` for one interesting pattern, or a combinator for a simple transformation. Keep a `match` that explains distinct outcomes. Don't turn a recoverable error into a panic. Where a panic is justified, prefer `.expect("header should be present after validation")` to a bare `.unwrap()` if that invariant holds.
+- Parse input once at the boundary into a type that enforces the invariant. For example, give a parsed request a required `Header` field instead of rechecking an `Option` with `.expect()` after validation. Use `?` for equivalent error propagation and exhaustive `match` arms for distinct outcomes. Don't turn a recoverable error into a panic.
 - Ask what a single-implementation trait abstracts and whether callers need typed recovery hidden by `Box<dyn Error>`. Preserve public interfaces and real substitution points. Flag changes that would force callers to migrate.
 - Drop an intermediate `.collect::<Vec<_>>()` only if streaming preserves order, reuse, borrow lifetimes, and timing of effects or errors.
-- Fix lint causes first. Where supported, prefer a [narrow expectation](https://doc.rust-lang.org/reference/attributes/diagnostics.html#the-expect-attribute) like `#[expect(lint, reason = "...")]` to a broad `#[allow(...)]` so stale exceptions surface.
+- Fix lint causes. A zero-suppression policy rules out both `#[allow(...)]` and `#[expect(...)]`, even with a reason.
 
 ## C
 
 - With `<stdlib.h>`, allocate one object as `T *p = malloc(sizeof *p);` without a cast. Keep size overflow and allocation failure checks. A plain [`free(p)` accepts null](https://man7.org/linux/man-pages/man3/free.3p.html), so simplify `if (p != NULL) free(p);` to `free(p);`.
-- Merge repeated exit cleanup into one release path when clearer. Release only acquired resources, once, in the required order. Preserve return values, partial I/O handling, and cleanup on failure. Prove a branch unreachable before deleting it.
+- Make lifetimes deterministic. Route success and failure through one cleanup path that releases each acquired resource you still own exactly once. Default to reverse acquisition order, but always release a resource before anything it depends on. For example, close a stream before freeing its [`setvbuf` buffer](https://man7.org/linux/man-pages/man3/setbuf.3.html). Preserve ownership transfers, return values, and partial I/O handling. Exercise normal and partial-failure paths under ASan and UBSan. Prove a branch unreachable before deleting it.
 - Prefer ordinary or `static inline` functions to gratuitous function-like macros. Check argument evaluation and constant-expression uses first. Remove alias typedefs and pass-through getters only when they protect no opaque interface, ABI, or invariant.
 - Remove a preemptive `memset` only if every observable byte is overwritten before any read, including padding and sentinels. Assigning every named field alone doesn't prove that. Keep deliberate data clearing.

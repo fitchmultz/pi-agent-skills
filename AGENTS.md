@@ -20,6 +20,7 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 
 
 ## Invariants and gotchas
 
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md).
 - This repository is the canonical source for the bundled Pi skills.
 - Do not publish this package to npm.
 - Deliver each update as one complete pull request with the guidance, evaluations, tests, documentation, and dependency changes it requires, such as a Pi floor raise across every skill.
