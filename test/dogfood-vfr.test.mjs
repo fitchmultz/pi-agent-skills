@@ -186,9 +186,13 @@ test(
           "-f",
           "lavfi",
           "-i",
+          "color=c=0xc0c0c0:s=4x4:r=30:d=0.4",
+          "-f",
+          "lavfi",
+          "-i",
           "color=c=0x224466:s=160x120:r=30:d=1.0",
           "-filter_complex",
-          "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0",
+          "[2:v][3:v]overlay=x='mod(n*12,152)':y=0[marked];[0:v][1:v][marked][4:v]concat=n=4:v=1:a=0",
           "-fps_mode",
           "vfr",
           "-c:v",
@@ -211,6 +215,7 @@ test(
 import runpy, sys
 from pathlib import Path
 import cv2
+import numpy as np
 
 analyzer = runpy.run_path(sys.argv[1])
 assert analyzer["load_dependencies"]() == 0
@@ -221,11 +226,38 @@ args = analyzer["parse_args"]()
 samples, _ = analyzer["read_samples"](video, args.sample_fps, args.analysis_width, args.contact_width)
 detected = analyzer["detect_anomalies"](samples, args)
 white = [item for item in detected if item[1] == "white_blank"]
-assert white, f"expected white_blank anomaly, got {[(s.frame_no, k, s.mean) for s, k, _ in detected]}"
+assert white, f"expected white_blank anomaly, got {[(s.frame_no, k, s.mean, s.stddev) for s, k, _ in detected]}"
+target = white[0][0].frame_no
 anomalies = analyzer["write_anomaly_cards"](out, samples, white, [], video=video)
 during = cv2.imread(anomalies[0].evidence["during"])
 assert during is not None
-assert float(during.mean()) > 240.0, f"expected white frame at frame_no={white[0][0].frame_no}, got mean={during.mean()}"
+
+cap = cv2.VideoCapture(str(video))
+decoded = {}
+idx = 0
+while idx <= target + 1:
+    ok, frame = cap.read()
+    assert ok, f"failed decoding frame {idx}"
+    if idx in (target - 1, target, target + 1):
+        decoded[idx] = frame
+    idx += 1
+cap.release()
+
+def jpeg_roundtrip(frame):
+    ok, buf = cv2.imencode(".jpg", frame)
+    assert ok
+    return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+def marker_x(frame):
+    return int(frame[0:4, :, :].mean(axis=(0, 2)).argmin())
+
+expected_jpeg = jpeg_roundtrip(decoded[target])
+assert np.array_equal(during, expected_jpeg), f"evidence frame did not match decoded frame {target}"
+assert marker_x(during) == marker_x(expected_jpeg), (marker_x(during), marker_x(expected_jpeg))
+assert abs(marker_x(decoded[target]) - marker_x(decoded[target - 1])) >= 8, target
+assert abs(marker_x(decoded[target]) - marker_x(decoded[target + 1])) >= 8, target
+assert not np.array_equal(during, jpeg_roundtrip(decoded[target - 1])), target
+assert not np.array_equal(during, jpeg_roundtrip(decoded[target + 1])), target
 `,
           path.join(root, "skills/dogfood/scripts/analyze-video.py"),
           video,
