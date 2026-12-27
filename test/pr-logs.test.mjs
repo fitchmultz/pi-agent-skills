@@ -602,12 +602,22 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
 
   github[ghLogs] = {
     code: 1,
-    stderr: "HTTP 404: Not Found (https://api.github.com/repos/acme/auth/actions/runs/12340345/logs) expired",
+    stderr: "HTTP 404: Not Found (https://api.github.com/repos/acme/forbidden/actions/runs/12340345/logs) expired",
   };
   github[`${jobPath}/steps/2/logs`] = { text: "404 expired auth-url fallback\n" };
   const notFoundExpired = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notFoundExpired.status, 0, notFoundExpired.stdout);
   assert.deepEqual(JSON.parse(notFoundExpired.stdout).results[0].jobs[0].logTail, ["404 expired auth-url fallback"]);
+
+  github[ghLogs] = {
+    code: 1,
+    stderr:
+      "failed to get job log: not available (https://api.github.com/repos/acme/unauthorized/actions/runs/1234/logs)",
+  };
+  github[`${jobPath}/steps/2/logs`] = { text: "url-scrubbed fallback\n" };
+  const urlScrubbed = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(urlScrubbed.status, 0, urlScrubbed.stdout);
+  assert.deepEqual(JSON.parse(urlScrubbed.stdout).results[0].jobs[0].logTail, ["url-scrubbed fallback"]);
 
   github[jobPath] = { data: { ...actionsJob, steps: [{ ...steps[1], number: null }] } };
   const notFoundUnnumbered = await run(t, "pr-logs.mjs", args, responses);

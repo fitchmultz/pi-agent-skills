@@ -196,13 +196,14 @@ function classifyRunViewFailure(executable, jobId, code, stderr) {
   return new QueryError(message, { status, retryable: ![403, 404, 410, 422].includes(status) });
 }
 
-const isAuthOrRateLimit = (error, text) =>
-  Boolean(error.authError || error.sso || error.rateLimit) ||
-  error.status === 401 ||
-  error.status === 403 ||
-  /\b(?:unauthorized|forbidden|bad credentials|resource not accessible|saml\s+(?:enforcement|sso)|sso\s+(?:enforcement|required)|rate limit(?:ed|\s+exceeded)?|secondary rate limit|authentication\s+required|not\s+authenticated|authorization\s+required)\b/i.test(
-    text,
+const isAuthOrRateLimit = (error, text) => {
+  if (error.authError || error.sso || error.rateLimit || error.status === 401 || error.status === 403) return true;
+  if (error.status === 404) return false;
+  const diagnostic = text.replace(/https?:\/\/\S+/gi, "");
+  return /\b(?:unauthorized|forbidden|bad credentials|resource not accessible|saml\s+(?:enforcement|sso)|sso\s+(?:enforcement|required)|rate limit(?:ed|\s+exceeded)?|secondary rate limit|authentication\s+required|not\s+authenticated|authorization\s+required)\b/i.test(
+    diagnostic,
   );
+};
 const isUnavailableLog = (error, text) =>
   !isAuthOrRateLimit(error, text) &&
   (error.status === 404 || /(?:not available)/i.test(text) || /\b404\s+Not Found\b/i.test(text));
