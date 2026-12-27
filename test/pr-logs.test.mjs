@@ -649,6 +649,17 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
     false,
   );
 
+  github[ghLogs] = {
+    code: 1,
+    stderr: "gh: API rate limit exceeded (https://api.github.com/repos/acme/saml/actions/runs/1/logs) (HTTP 403)",
+  };
+  const samlUrlRateLimited = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(samlUrlRateLimited.status, 7, samlUrlRateLimited.stdout);
+  assert.match(
+    JSON.parse(samlUrlRateLimited.stdout).results[0].errors[0],
+    /^GitHub primary rate limit; retry no earlier than \d{4}-\d{2}-\d{2}T/,
+  );
+
   github[ghLogs] = { code: 1, stderr: "gh: You have exceeded a secondary rate limit (HTTP 403)" };
   const secondaryLimited = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(secondaryLimited.status, 7, secondaryLimited.stdout);

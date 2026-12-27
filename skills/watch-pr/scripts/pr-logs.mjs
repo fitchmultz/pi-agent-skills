@@ -173,20 +173,23 @@ function annotationsFor(context, client, repo, checkId) {
   return context.annotations.get(key);
 }
 
+const scrubUrls = (text) => text.replace(/https?:\/\/\S+/gi, "");
+
 function classifyRunViewFailure(executable, jobId, code, stderr) {
   const detail = stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`;
   const message = `${executable} run view --job ${jobId}: ${detail}`;
   const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(stderr)?.[1];
   const status = httpStatus === undefined ? undefined : Number(httpStatus);
+  const diagnostic = scrubUrls(stderr);
   const headers = new Map();
-  const sso = samlSsoOf({ status, headers, body: { message: stderr } });
+  const sso = samlSsoOf({ status, headers, body: { message: diagnostic } });
   if (sso) return new QueryError(message, { retryable: false, status: status ?? 403, sso });
   if (code === 4 || status === 401) return new QueryError(message, { retryable: true, status: 401, authError: true });
-  const rateLimit = rateLimitOf({ status, headers, body: { message: stderr } });
+  const rateLimit = rateLimitOf({ status, headers, body: { message: diagnostic } });
   if (rateLimit) return new QueryError(message, { status, rateLimit });
   const primaryRateLimit =
     status === 429 ||
-    ((status === 403 || status === undefined) && /\b(?:api\s+)?rate limit\s+exceeded\b/i.test(stderr));
+    ((status === 403 || status === undefined) && /\b(?:api\s+)?rate limit\s+exceeded\b/i.test(diagnostic));
   if (primaryRateLimit) {
     return new QueryError(message, {
       status,
@@ -199,9 +202,8 @@ function classifyRunViewFailure(executable, jobId, code, stderr) {
 const isAuthOrRateLimit = (error, text) => {
   if (error.authError || error.sso || error.rateLimit || error.status === 401 || error.status === 403) return true;
   if (error.status === 404) return false;
-  const diagnostic = text.replace(/https?:\/\/\S+/gi, "");
   return /\b(?:unauthorized|forbidden|bad credentials|resource not accessible|saml\s+(?:enforcement|sso)|sso\s+(?:enforcement|required)|rate limit(?:ed|\s+exceeded)?|secondary rate limit|authentication\s+required|not\s+authenticated|authorization\s+required)\b/i.test(
-    diagnostic,
+    scrubUrls(text),
   );
 };
 const isUnavailableLog = (error, text) =>
