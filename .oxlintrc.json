@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "unicorn", "oxc", "import"],
+  "env": { "node": true },
+  "categories": { "correctness": "error" },
+  "options": {
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error",
+    "respectEslintDisableDirectives": false
+  },
+  "rules": {
+    "array-callback-return": ["error", { "checkForEach": true }],
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "no-control-regex": "off",
+    "no-undef": "error",
+    "unicorn/no-abusive-eslint-disable": "error"
+  },
+  "overrides": [
+    {
+      "files": ["skills/dogfood/assets/*.js", "skills/diagram-creation/scripts/render_html.mjs"],
+      "env": { "browser": true }
+    }
+  ]
+}

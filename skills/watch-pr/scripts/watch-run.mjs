@@ -38,13 +38,7 @@ const EXIT = {
   usage: 64,
 };
 
-const FAILED_CONCLUSIONS = new Set([
-  "failure",
-  "timed_out",
-  "action_required",
-  "stale",
-  "startup_failure",
-]);
+const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "action_required", "stale", "startup_failure"]);
 
 const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
 
@@ -118,17 +112,26 @@ async function parse(argv) {
   if (depot && (values["stop-at-waiting"] || values["wait-for-approval"])) {
     throw new UsageError("deployment approval options apply to GitHub Actions only");
   }
-  const resolved = depot ? { target: depot } : await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
+  const resolved = depot
+    ? { target: depot }
+    : await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
   if (resolved.error) throw new UsageError(resolved.error);
-  const untilJobs = [...new Set(values["until-job"].map((name) => {
-    const trimmed = name.trim();
-    if (!trimmed) throw new UsageError("--until-job must be a non-empty job name");
-    return trimmed;
-  }))];
+  const untilJobs = [
+    ...new Set(
+      values["until-job"].map((name) => {
+        const trimmed = name.trim();
+        if (!trimmed) throw new UsageError("--until-job must be a non-empty job name");
+        return trimmed;
+      }),
+    ),
+  ];
   return {
     target: resolved.target,
     depot,
-    interval: values.interval === undefined ? undefined : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
+    interval:
+      values.interval === undefined
+        ? undefined
+        : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
     timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
     untilJobs,
     stopAtWaiting: values["stop-at-waiting"] && !values["wait-for-approval"],
@@ -327,7 +330,9 @@ function manualApprovals(deployments) {
 }
 
 async function concurrencyBlockers(client, base, runId, { targetJobIds, active }) {
-  const groups = await optionalRest(client, `${base}/runs/${runId}/concurrency_groups?per_page=100`, { paginate: true });
+  const groups = await optionalRest(client, `${base}/runs/${runId}/concurrency_groups?per_page=100`, {
+    paginate: true,
+  });
   const blockers = new Map();
   for (const { concurrency_groups: page } of groups ?? []) {
     for (const { group_name: name, group_members: members } of page) {
@@ -336,11 +341,16 @@ async function concurrencyBlockers(client, base, runId, { targetJobIds, active }
         if (member.job_id == null ? active : targetJobIds && !targetJobIds.has(member.job_id)) continue;
         const filter = member.job_id == null ? `ahead_of_run=${runId}` : `ahead_of_job=${member.job_id}`;
         // GitHub returns the watched member last, or 422 if it already left the queue.
-        const queue = await optionalRest(client, `${base}/concurrency_groups/${encodeURIComponent(name)}?${filter}`,
-          { missing: [403, 404, 422] });
+        const queue = await optionalRest(client, `${base}/concurrency_groups/${encodeURIComponent(name)}?${filter}`, {
+          missing: [403, 404, 422],
+        });
         const queued = queue?.group_members.at(-1);
-        if (queued?.status !== "pending" || queued.run_id !== member.run_id ||
-            (queued.job_id ?? null) !== (member.job_id ?? null)) continue;
+        if (
+          queued?.status !== "pending" ||
+          queued.run_id !== member.run_id ||
+          (queued.job_id ?? null) !== (member.job_id ?? null)
+        )
+          continue;
         const holder = queue.group_members.find((item) => item.status === "in_progress");
         if (!holder || String(holder.run_id) === runId || blockers.has(holder.run_id)) continue;
 
@@ -372,38 +382,48 @@ async function assessApproval(client, base, { run, target, buckets }, outcome, {
     if (approvals.length || (checkOwnGate && deployments === null)) {
       if (approvals.length && stopAtWaiting && !untilJobs.length && !buckets.pending.length && buckets.waiting.length) {
         return {
-          kind: "settled", exitCode: EXIT.passed, approvals,
+          kind: "settled",
+          exitCode: EXIT.passed,
+          approvals,
           reason: `waiting at deployment gate (${plural(buckets.waiting.length, "waiting job")})`,
         };
       }
       return {
-        kind: "blocked", exitCode: EXIT.blocked, approvals,
-        reason: approvals.length ? "deployment approval required" : "waiting at deployment gate (approval details unavailable)",
+        kind: "blocked",
+        exitCode: EXIT.blocked,
+        approvals,
+        reason: approvals.length
+          ? "deployment approval required"
+          : "waiting at deployment gate (approval details unavailable)",
       };
     }
     checkConcurrency ||= onlyPending && deployments?.length === 0;
   }
   if (checkConcurrency) {
     const blockers = await concurrencyBlockers(client, base, target.runId, { targetJobIds, active });
-    if (blockers.length) return {
-      kind: "blocked", exitCode: EXIT.blocked, blockers,
-      reason: "concurrency is held by a run awaiting deployment approval",
-    };
+    if (blockers.length)
+      return {
+        kind: "blocked",
+        exitCode: EXIT.blocked,
+        blockers,
+        reason: "concurrency is held by a run awaiting deployment approval",
+      };
   }
   return outcome;
 }
 
 function headline(outcome) {
   if (outcome.kind === "passed") return "PASSED";
-  const prefix = {
-    settled: "SETTLED",
-    failed: "FAILED",
-    cancelled: "CANCELLED",
-    blocked: "BLOCKED",
-    unknown: "UNKNOWN",
-    timeout: "TIMEOUT",
-    pending: "PENDING",
-  }[outcome.kind] ?? "UNKNOWN";
+  const prefix =
+    {
+      settled: "SETTLED",
+      failed: "FAILED",
+      cancelled: "CANCELLED",
+      blocked: "BLOCKED",
+      unknown: "UNKNOWN",
+      timeout: "TIMEOUT",
+      pending: "PENDING",
+    }[outcome.kind] ?? "UNKNOWN";
   return clip(outcome.reason ? `${prefix}: ${outcome.reason}` : prefix, 400);
 }
 
@@ -417,9 +437,7 @@ function approvalDetail(deployment) {
 
 function renderRun({ target, run, buckets }, outcome) {
   const workflowName = run.name || (run.path ? basename(run.path) : `run ${target.runId}`);
-  const runState = run.status === "completed" && run.conclusion
-    ? `${run.status}/${run.conclusion}`
-    : run.status;
+  const runState = run.status === "completed" && run.conclusion ? `${run.status}/${run.conclusion}` : run.status;
   const headSha = run.head_sha || "unknown";
   const counts = [
     `${buckets.passed.length} passed`,
@@ -445,35 +463,35 @@ function renderRun({ target, run, buckets }, outcome) {
       more: "environments",
     },
     {
-      items: (outcome.blockers ?? []).flatMap(({ run: blocker, id, approvals }) => approvals.map((deployment) =>
-        `  blocking run: ${blocker.html_url || runUrl(target, id)} (commit ${blocker.head_sha}); ${approvalDetail(deployment)}`)),
+      items: (outcome.blockers ?? []).flatMap(({ run: blocker, id, approvals }) =>
+        approvals.map(
+          (deployment) =>
+            `  blocking run: ${blocker.html_url || runUrl(target, id)} (commit ${blocker.head_sha}); ${approvalDetail(deployment)}`,
+        ),
+      ),
       before: [],
       more: "blocking approvals",
     },
     {
-      items: buckets.failed.map((job) =>
-        `  failed: ${clip(job.name, 80)} (${job.detail})${job.link ? ` ${job.link}` : ""}`),
+      items: buckets.failed.map(
+        (job) => `  failed: ${clip(job.name, 80)} (${job.detail})${job.link ? ` ${job.link}` : ""}`,
+      ),
       before: [],
       more: "failed jobs",
     },
     {
-      items: buckets.waiting.map((job) =>
-        `  waiting: ${clip(job.name, 80)}${job.link ? ` ${job.link}` : ""}`),
+      items: buckets.waiting.map((job) => `  waiting: ${clip(job.name, 80)}${job.link ? ` ${job.link}` : ""}`),
       before: [],
       more: "waiting jobs",
     },
     {
       items: [],
-      before: buckets.active.length
-        ? [clip(`  active: ${some(buckets.active.map((job) => job.name))}`, 300)]
-        : [],
+      before: buckets.active.length ? [clip(`  active: ${some(buckets.active.map((job) => job.name))}`, 300)] : [],
       more: "active jobs",
     },
     {
       items: [],
-      before: buckets.pending.length
-        ? [clip(`  pending: ${some(buckets.pending.map((job) => job.name))}`, 300)]
-        : [],
+      before: buckets.pending.length ? [clip(`  pending: ${some(buckets.pending.map((job) => job.name))}`, 300)] : [],
       more: "pending jobs",
     },
   ];
@@ -481,11 +499,10 @@ function renderRun({ target, run, buckets }, outcome) {
 }
 
 function renderQueryError(target, executable, source, prefix, reason) {
-  return formatBoundedBlock([
-    clip(`${prefix}: ${reason}`, 400),
-    `run: ${runUrl(target)}`,
-    clip(`github cli: ${executable} (${source})`, 300),
-  ], []);
+  return formatBoundedBlock(
+    [clip(`${prefix}: ${reason}`, 400), `run: ${runUrl(target)}`, clip(`github cli: ${executable} (${source})`, 300)],
+    [],
+  );
 }
 
 async function fetchRunState(client, base, target) {
@@ -498,7 +515,9 @@ async function fetchRunState(client, base, target) {
   const jobs = [];
   for (const page of jobPages) {
     if (!Array.isArray(page?.jobs)) {
-      throw new QueryError(`GitHub returned invalid jobs payload for ${target.owner}/${target.repo} run ${target.runId}`);
+      throw new QueryError(
+        `GitHub returned invalid jobs payload for ${target.owner}/${target.repo} run ${target.runId}`,
+      );
     }
     jobs.push(...page.jobs);
   }
@@ -508,14 +527,19 @@ async function fetchRunState(client, base, target) {
 // Shared verdicts use "completed" plus a conclusion. Depot encodes both in one status.
 function depotRunState(status) {
   switch (status) {
-    case "finished": return { status: "completed", conclusion: "success" };
-    case "failed": return { status: "completed", conclusion: "failure" };
+    case "finished":
+      return { status: "completed", conclusion: "success" };
+    case "failed":
+      return { status: "completed", conclusion: "failure" };
     case "cancelled":
-    case "skipped": return { status: "completed", conclusion: status };
+    case "skipped":
+      return { status: "completed", conclusion: status };
     case "running":
     case "waiting":
-    case "queued": return { status };
-    default: return { status: "completed", conclusion: status ?? "unknown" };
+    case "queued":
+      return { status };
+    default:
+      return { status: "completed", conclusion: status ?? "unknown" };
   }
 }
 
@@ -523,13 +547,15 @@ async function fetchDepotState(target, resolved) {
   const { run: metadata, workflowId } = resolved;
   const snapshot = await depotStatus(target.org, metadata.run_id);
   const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
-  const jobs = workflows.flatMap((workflow) => workflow.jobs.map((job) => ({
-    id: job.job_id,
-    name: job.job_display_name,
-    workflow: workflow.name,
-    ...depotRunState(attempt?.status ?? job.status),
-    html_url: (attempt ?? job.attempts?.at(-1))?.view_url,
-  })));
+  const jobs = workflows.flatMap((workflow) =>
+    workflow.jobs.map((job) => ({
+      id: job.job_id,
+      name: job.job_display_name,
+      workflow: workflow.name,
+      ...depotRunState(attempt?.status ?? job.status),
+      html_url: (attempt ?? job.attempts?.at(-1))?.view_url,
+    })),
+  );
   const run = {
     name: (workflows.length === 1 ? workflows[0].name : null) || `Depot CI run ${snapshot.run_id}`,
     head_sha: metadata.head_sha || metadata.sha,
@@ -560,7 +586,7 @@ async function main(argv, env) {
 
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
-  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
+  const remaining = () => (timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity);
   const timedOut = () => remaining() === 0;
   const sleep = () => waitUntilElapsed(nextPollAt(elapsed(), interval), { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
@@ -575,7 +601,9 @@ async function main(argv, env) {
         if (depot && !depotRun) {
           depotRun = await resolveDepotRun(depot);
           const [owner, repo] = (depotRun.run.repo ?? "").split("/");
-          if (owner && repo) timeout = options.timeout ?? settingsFor(config, owner, repo).timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+          if (owner && repo)
+            timeout =
+              options.timeout ?? settingsFor(config, owner, repo).timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
         }
         view = depot ? await fetchDepotState(depot, depotRun) : await fetchRunState(client, base, target);
         outcome = assessRun(view, options);
@@ -585,9 +613,7 @@ async function main(argv, env) {
         backoff.reset();
       } catch (error) {
         if (error instanceof DepotError) {
-          process.stdout.write(formatBoundedBlock([
-            clip(`UNKNOWN: ${error.message}`, 400), `run: ${target.url}`,
-          ], []));
+          process.stdout.write(formatBoundedBlock([clip(`UNKNOWN: ${error.message}`, 400), `run: ${target.url}`], []));
           return EXIT.queryFailed;
         }
         if (!(error instanceof QueryError)) throw error;
@@ -599,16 +625,20 @@ async function main(argv, env) {
             return EXIT[decision.kind];
           }
           const wake = elapsed() + decision.waitSeconds;
-          log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
+          log(
+            `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
+          );
           await waitUntilElapsed(wake, { elapsed, remaining });
           if (timedOut()) {
-            process.stdout.write(renderQueryError(
-              target,
-              executable,
-              source,
-              "TIMEOUT",
-              `timed out after ${timeout} s; ${decision.description}`,
-            ));
+            process.stdout.write(
+              renderQueryError(
+                target,
+                executable,
+                source,
+                "TIMEOUT",
+                `timed out after ${timeout} s; ${decision.description}`,
+              ),
+            );
             return EXIT.timeout;
           }
           continue;

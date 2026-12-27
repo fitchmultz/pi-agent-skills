@@ -173,12 +173,11 @@ hookedExecFile[promisify.custom] = async (command, args = [], options = {}) => {
   if (!handler || !handler.accept(command, normalizedArgs, normalizedOptions)) {
     return realExecFileAsync(command, normalizedArgs, normalizedOptions);
   }
-  const { code = 0, stdout = "", stderr = "" } = await handler.invoke(
-    command,
-    normalizedArgs,
-    normalizedOptions,
-    undefined,
-  );
+  const {
+    code = 0,
+    stdout = "",
+    stderr = "",
+  } = await handler.invoke(command, normalizedArgs, normalizedOptions, undefined);
   if (code !== 0) {
     throw Object.assign(new Error(`Command failed: ${command} ${normalizedArgs.join(" ")}\n${stderr}`), {
       code,

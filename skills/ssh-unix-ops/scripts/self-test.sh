@@ -140,7 +140,7 @@ STATUS=$?
 set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq 'refusing to read symlink path' "$ERR_OUT"
-python3 "$HELPER" read --host "$HOST" --path "$LINK_REMOTE" --follow-symlinks | grep -Fqx 'remote-real'
+python3 "$HELPER" read --host "$HOST" --path "$LINK_REMOTE" --follow-symlinks | grep -Fx 'remote-real' >/dev/null
 
 set +e
 cat <<'CONTENT' | python3 "$HELPER" write --host "$HOST" --path "$LINK_REMOTE" >/dev/null 2>"$ERR_OUT"
@@ -175,7 +175,7 @@ cat <<'CONTENT' | python3 "$HELPER" write --host "$HOST" --path "$QPATH" --verif
 hello
 quotes: 'single' "double"
 CONTENT
-python3 "$HELPER" read --host "$HOST" --path "$QPATH" | grep -Fqx 'quotes: '\''single'\'' "double"'
+python3 "$HELPER" read --host "$HOST" --path "$QPATH" | grep -Fx 'quotes: '\''single'\'' "double"' >/dev/null
 
 python3 "$HELPER" replace --host "$HOST" --path "$CFG" <<'JSON' >/dev/null
 {
@@ -199,8 +199,8 @@ assert payload["command"] == "replace"
 assert payload["status"] == "ok"
 assert payload["editsRequested"] == 1
 PY
-python3 "$HELPER" read --host "$HOST" --path "$CFG" | grep -Fqx 'PORT=8080'
-python3 "$HELPER" read --host "$HOST" --path "$CFG" | tail -n 1 | grep -Fqx 'LOG_LEVEL=debug'
+python3 "$HELPER" read --host "$HOST" --path "$CFG" | grep -Fx 'PORT=8080' >/dev/null
+python3 "$HELPER" read --host "$HOST" --path "$CFG" | tail -n 1 | grep -Fx 'LOG_LEVEL=debug' >/dev/null
 
 set +e
 python3 "$HELPER" backup --host "$HOST" --path "$LINK_REMOTE" >/dev/null 2>"$ERR_OUT"
@@ -209,7 +209,7 @@ set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq 'refusing to back up symlink path' "$ERR_OUT"
 LINK_BACKUP="$(python3 "$HELPER" backup --host "$HOST" --path "$LINK_REMOTE" --follow-symlinks)"
-python3 "$HELPER" read --host "$HOST" --path "$LINK_BACKUP" | grep -Fqx 'remote-real'
+python3 "$HELPER" read --host "$HOST" --path "$LINK_BACKUP" | grep -Fx 'remote-real' >/dev/null
 
 BACKUP_PATH="$(python3 "$HELPER" backup --host "$HOST" --path "$CFG")"
 [[ -n "$BACKUP_PATH" ]]
@@ -232,8 +232,8 @@ payload = json.load(open(sys.argv[1]))
 assert payload["command"] == "restore"
 assert payload["status"] == "ok"
 PY
-python3 "$HELPER" read --host "$HOST" --path "$CFG" | grep -Fqx 'PORT=8080'
-python3 "$HELPER" read --host "$HOST" --path "$CFG" | tail -n 1 | grep -Fqx 'LOG_LEVEL=debug'
+python3 "$HELPER" read --host "$HOST" --path "$CFG" | grep -Fx 'PORT=8080' >/dev/null
+python3 "$HELPER" read --host "$HOST" --path "$CFG" | tail -n 1 | grep -Fx 'LOG_LEVEL=debug' >/dev/null
 
 printf '\x00\x01\x02ssh-unix-ops\xff' > "$BIN_LOCAL"
 ln -s "$BIN_LOCAL" "$BIN_LOCAL_LINK"

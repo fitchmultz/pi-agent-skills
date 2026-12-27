@@ -88,7 +88,8 @@ async function parse(argv, env) {
   }
   const { values, positionals } = parsed;
   if (values.help) return null;
-  if (positionals.length > 1 && !values.once) throw new UsageError("name one pull request when polling; multiple PRs require --once");
+  if (positionals.length > 1 && !values.once)
+    throw new UsageError("name one pull request when polling; multiple PRs require --once");
   if (values.json && !values.once) throw new UsageError("--json requires --once");
   if (positionals.length && values.pr !== undefined) throw new UsageError("name the pull request once");
   const targets = values.pr === undefined ? positionals : [values.pr];
@@ -115,7 +116,10 @@ async function parse(argv, env) {
   return {
     prs,
     timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
-    interval: values.interval === undefined ? undefined : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
+    interval:
+      values.interval === undefined
+        ? undefined
+        : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
     sha,
     requiredChecksOnly: values["required-checks-only"],
     once: values.once,
@@ -172,7 +176,14 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   const prChangedFiles = new Map();
   const headFirstSeenAt = new Map();
   const cached = (cache, key, read) => {
-    if (!cache.has(key)) cache.set(key, read().catch((error) => { cache.delete(key); throw error; }));
+    if (!cache.has(key))
+      cache.set(
+        key,
+        read().catch((error) => {
+          cache.delete(key);
+          throw error;
+        }),
+      );
     return cache.get(key);
   };
   let startHead = null;
@@ -185,7 +196,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   let checkedMissingCommit = false;
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
-  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
+  const remaining = () => (timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity);
   const timedOut = () => remaining() === 0;
 
   async function observe() {
@@ -229,9 +240,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.ejectedMergeQueue = ejectedMergeQueue;
 
     const queueHeadToInspect =
-      facts.mergeQueue?.state === "UNMERGEABLE"
-        ? facts.mergeQueue.headCommit
-        : ejectedMergeQueue?.headCommit ?? null;
+      facts.mergeQueue?.state === "UNMERGEABLE" ? facts.mergeQueue.headCommit : (ejectedMergeQueue?.headCommit ?? null);
     const [{ checks, runs }, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head, facts),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
@@ -248,11 +257,20 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.checks = checks;
     view.runs = runs;
     view.buckets = partitionChecks(checks, {
-      required, reviewerChecks, optionalChecks, baseRef: facts.baseRef, requiredChecksOnly,
+      required,
+      reviewerChecks,
+      optionalChecks,
+      baseRef: facts.baseRef,
+      requiredChecksOnly,
     });
-    view.failedQueueChecks = queueCheckResult.checks.filter((check) => check.state === "failed" && check.detail !== "cancelled");
+    view.failedQueueChecks = queueCheckResult.checks.filter(
+      (check) => check.state === "failed" && check.detail !== "cancelled",
+    );
     view.threads = actionableThreads(facts.allThreads, { prAuthor: facts.author });
-    view.unaddressedComments = unaddressedIssueComments(facts.issueComments, { prAuthor: facts.author, textReviewerRules });
+    view.unaddressedComments = unaddressedIssueComments(facts.issueComments, {
+      prAuthor: facts.author,
+      textReviewerRules,
+    });
     view.expected = expectedChecks({ files: [], required, checks });
     view.reviewers = reviewerStates(settings.reviewers, {
       head: facts.head,
@@ -269,18 +287,27 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     const { facts, checks, runs } = view;
     await github.resolveWorkflowRefs(pr, facts);
     if ((!facts.mergeHead && !facts.staleMerge) || !facts.defaultHead) return;
-    const comparison = facts.mergeState !== "BEHIND" && await cached(
-      comparisons, `${facts.baseHead}...${facts.head}:${facts.baseSnapshot}:${facts.staleBase}`,
-      () => github.workflowComparison(pr, facts),
-    );
+    const comparison =
+      facts.mergeState !== "BEHIND" &&
+      (await cached(comparisons, `${facts.baseHead}...${facts.head}:${facts.baseSnapshot}:${facts.staleBase}`, () =>
+        github.workflowComparison(pr, facts),
+      ));
     const { canInferPr = false, tree } = comparison || {};
     if (!facts.mergeHead && !tree) return;
     const source = facts.mergeHead ?? `${facts.head}:${facts.baseHead}:${tree}:${facts.staleMerge}`;
-    const files = await cached(workflowFiles, `${source}:${facts.defaultHead}:${canInferPr}`,
-      () => github.workflowFiles(pr, { ...facts, canInferPr, tree }));
+    const files = await cached(workflowFiles, `${source}:${facts.defaultHead}:${canInferPr}`, () =>
+      github.workflowFiles(pr, { ...facts, canInferPr, tree }),
+    );
     if (!files) return;
     if (!facts.mergeHead) facts.workflowTree = tree;
-    const inputs = { files, baseRef: facts.baseRef, prNumber: pr.number, runs, required: view.expected.required, checks };
+    const inputs = {
+      files,
+      baseRef: facts.baseRef,
+      prNumber: pr.number,
+      runs,
+      required: view.expected.required,
+      checks,
+    };
     view.expected = expectedChecks(inputs);
     if (view.expected.needsPathProof || view.expected.unassociatedUndetermined) {
       const diffKey = `${facts.baseRef}\0${facts.baseHead}\0${facts.baseSnapshot}\0${facts.head}\0${facts.changedFilesCount}`;
@@ -325,11 +352,15 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         if (view.waitingForHead) {
           const [requested, current] = displayShas(sha, view.facts.head);
           const reason = `the head to reach ${requested}: now ${current}`;
-          let outcome = once || timedOut()
-            ? stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`)
-            : null;
-          if (!outcome && view.repeatedWaitingHead && !checkedMissingCommit &&
-              sha.length === 40 && sha.startsWith(view.facts.head.slice(0, 7))) {
+          let outcome =
+            once || timedOut() ? stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`) : null;
+          if (
+            !outcome &&
+            view.repeatedWaitingHead &&
+            !checkedMissingCommit &&
+            sha.length === 40 &&
+            sha.startsWith(view.facts.head.slice(0, 7))
+          ) {
             const exists = await github.commitExists(pr, sha);
             checkedMissingCommit = true;
             if (!exists) {
@@ -364,11 +395,18 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             } else {
               continue;
             }
-          } else if (current.baseRef !== view.facts.baseRef || current.baseHead !== view.facts.baseHead ||
-            current.baseSnapshot !== view.facts.baseSnapshot) {
+          } else if (
+            current.baseRef !== view.facts.baseRef ||
+            current.baseHead !== view.facts.baseHead ||
+            current.baseSnapshot !== view.facts.baseSnapshot
+          ) {
             outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
-          } else if (workflowRefs && (current.mergeHead !== view.facts.mergeHead || current.defaultHead !== view.facts.defaultHead ||
-            (view.facts.workflowTree && current.staleMerge !== view.facts.staleMerge))) {
+          } else if (
+            workflowRefs &&
+            (current.mergeHead !== view.facts.mergeHead ||
+              current.defaultHead !== view.facts.defaultHead ||
+              (view.facts.workflowTree && current.staleMerge !== view.facts.staleMerge))
+          ) {
             outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
           }
         }
@@ -382,7 +420,9 @@ async function watch(pr, options, { settingsPath, settings, env }) {
             return queryBlocked(EXIT[decision.kind], decision.message);
           }
           const wake = elapsed() + decision.waitSeconds;
-          log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
+          log(
+            `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
+          );
           await waitUntilElapsed(wake, { elapsed, remaining });
           if (timedOut()) {
             return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`);

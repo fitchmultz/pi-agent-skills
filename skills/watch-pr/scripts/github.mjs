@@ -100,13 +100,17 @@ function stateOf({ status, conclusion }) {
 
 function pullRequests(source) {
   if (!Array.isArray(source.pull_requests)) return undefined;
-  return source.pull_requests.filter((item) => item?.number != null)
+  return source.pull_requests
+    .filter((item) => item?.number != null)
     .map((item) => ({ number: item.number, baseRef: item.base?.ref ?? null }));
 }
 
 export function runMatchesPrEvent(run, { prNumber, baseRef }) {
-  return prNumber != null && run.pullRequests?.some(
-    (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
+  return (
+    prNumber != null &&
+    run.pullRequests?.some(
+      (item) => item.number === prNumber && (!baseRef || !item.baseRef || item.baseRef === baseRef),
+    )
   );
 }
 
@@ -117,9 +121,10 @@ const workflowKey = (run) => `${run.path} ${run.event}`;
 // bases. pull_request_target can report the base itself as the run's branch.
 function foreignRun(run, { prNumber, baseRef, headRef, headRepository }) {
   if (run.pullRequests?.length) return !runMatchesPrEvent(run, { prNumber, baseRef });
-  return run.event === "pull_request" && (
-    (run.headBranch && headRef && run.headBranch !== headRef) ||
-    (run.headRepository && headRepository && run.headRepository.toLowerCase() !== headRepository.toLowerCase())
+  return (
+    run.event === "pull_request" &&
+    ((run.headBranch && headRef && run.headBranch !== headRef) ||
+      (run.headRepository && headRepository && run.headRepository.toLowerCase() !== headRepository.toLowerCase()))
   );
 }
 
@@ -140,22 +145,28 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
 
   // Even a lone green run could satisfy a required check or expected workflow
   // for the wrong PR. Ask once per unresolved run, not once per job.
-  await readTogether(ambiguous.map(async (run) => {
-    try {
-      const detail = await readRun(run.id);
-      run.pullRequests = pullRequests(detail) ?? run.pullRequests;
-      run.headBranch = detail.head_branch ?? run.headBranch;
-      run.headRepository = detail.head_repository?.full_name ?? run.headRepository;
-    } catch (error) {
-      // A supplementary read can disappear with the run. Keep the list
-      // evidence, but leave authentication and rate-limit handling to the client.
-      const unavailable = error instanceof QueryError && (error.status === 404 || error.status === 410 ||
-        error.status >= 500 || (error.status == null && error.retryable));
-      if (!unavailable || error.authError || error.sso || error.rateLimit) throw error;
-    }
-    if (foreignRun(run, target)) excluded.add(run.suite);
-    else if (!run.pullRequests?.length) unverified.add(run.suite);
-  }));
+  await readTogether(
+    ambiguous.map(async (run) => {
+      try {
+        const detail = await readRun(run.id);
+        run.pullRequests = pullRequests(detail) ?? run.pullRequests;
+        run.headBranch = detail.head_branch ?? run.headBranch;
+        run.headRepository = detail.head_repository?.full_name ?? run.headRepository;
+      } catch (error) {
+        // A supplementary read can disappear with the run. Keep the list
+        // evidence, but leave authentication and rate-limit handling to the client.
+        const unavailable =
+          error instanceof QueryError &&
+          (error.status === 404 ||
+            error.status === 410 ||
+            error.status >= 500 ||
+            (error.status == null && error.retryable));
+        if (!unavailable || error.authError || error.sso || error.rateLimit) throw error;
+      }
+      if (foreignRun(run, target)) excluded.add(run.suite);
+      else if (!run.pullRequests?.length) unverified.add(run.suite);
+    }),
+  );
   return { excluded, unverified };
 }
 
@@ -165,12 +176,18 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
 function latestByKey(items, key, suite, unverified) {
   const latest = new Map();
   for (const [name, group] of Map.groupBy(items, key)) {
-    latest.set(name, group.sort((a, b) => a.id - b.id).reduce((previous, next) => {
-      if (!unverified?.has(suite(next)) || suite(previous) === suite(next) || stateOf(previous) !== "failed") return next;
-      if (previous.conclusion !== "cancelled") return previous;
-      if (unverified.has(suite(previous))) return next;
-      return stateOf(next) === "failed" && next.conclusion !== "cancelled" ? next : previous;
-    }));
+    latest.set(
+      name,
+      group
+        .sort((a, b) => a.id - b.id)
+        .reduce((previous, next) => {
+          if (!unverified?.has(suite(next)) || suite(previous) === suite(next) || stateOf(previous) !== "failed")
+            return next;
+          if (previous.conclusion !== "cancelled") return previous;
+          if (unverified.has(suite(previous))) return next;
+          return stateOf(next) === "failed" && next.conclusion !== "cancelled" ? next : previous;
+        }),
+    );
   }
   return latest;
 }
@@ -180,9 +197,8 @@ function latestByKey(items, key, suite, unverified) {
  * @param {{ env?: NodeJS.ProcessEnv }} [options]
  */
 export function createGitHub(executableOrClient, options) {
-  const client = typeof executableOrClient === "string"
-    ? createGhClient(executableOrClient, options)
-    : executableOrClient;
+  const client =
+    typeof executableOrClient === "string" ? createGhClient(executableOrClient, options) : executableOrClient;
 
   function pullRequestNode(page, pr) {
     const node = page?.data?.repository?.pullRequest;
@@ -192,8 +208,7 @@ export function createGitHub(executableOrClient, options) {
 
   function testMergeBase(commit, head) {
     const parents = commit?.parents?.nodes;
-    return commit?.oid && head && parents?.length === 2 && parents[1]?.oid === head
-      ? parents[0]?.oid ?? null : null;
+    return commit?.oid && head && parents?.length === 2 && parents[1]?.oid === head ? (parents[0]?.oid ?? null) : null;
   }
 
   function revisions(page, pr, workflowRefs) {
@@ -201,8 +216,14 @@ export function createGitHub(executableOrClient, options) {
     const { headRefOid: head, baseRefName: baseRef, baseRefOid: baseSnapshot, state, mergeable } = node;
     const baseHead = node.baseRef?.target?.oid ?? null;
     const identity = {
-      head, headRef: node.headRefName, headRepository: node.headRepository?.nameWithOwner,
-      baseRef, baseHead, baseSnapshot, state, mergeable,
+      head,
+      headRef: node.headRefName,
+      headRepository: node.headRepository?.nameWithOwner,
+      baseRef,
+      baseHead,
+      baseSnapshot,
+      state,
+      mergeable,
     };
     if (!workflowRefs) return identity;
     const defaultHead = page.data.repository.defaultBranchRef?.target?.oid ?? null;
@@ -210,8 +231,15 @@ export function createGitHub(executableOrClient, options) {
     const mergeHead = baseHead && testBase === baseHead ? node.potentialMergeCommit.oid : null;
     // The test merge can be newer than baseRefOid but still trail the live
     // base. It identifies the race, never a source of workflow files.
-    const staleBase = state === "OPEN" && mergeable === "MERGEABLE" && node.mergeStateStatus === "CLEAN" &&
-      baseRef && baseHead && testBase !== baseHead ? testBase : null;
+    const staleBase =
+      state === "OPEN" &&
+      mergeable === "MERGEABLE" &&
+      node.mergeStateStatus === "CLEAN" &&
+      baseRef &&
+      baseHead &&
+      testBase !== baseHead
+        ? testBase
+        : null;
     const staleMerge = staleBase ? node.potentialMergeCommit.oid : null;
     return { ...identity, mergeHead, staleMerge, staleBase, defaultHead };
   }
@@ -348,7 +376,9 @@ export function createGitHub(executableOrClient, options) {
     async workflowComparison({ owner, repo }, facts) {
       const { baseHead, baseSnapshot, head } = facts;
       try {
-        const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, { paginate: false });
+        const result = await client.rest(`repos/${owner}/${repo}/compare/${baseHead}...${head}?per_page=1`, {
+          paginate: false,
+        });
         if (result?.base_commit?.sha !== baseHead) return null;
         if (result.behind_by === 0) return { canInferPr: true };
         // The recorded base can be anywhere between the three-dot diff base
@@ -358,7 +388,8 @@ export function createGitHub(executableOrClient, options) {
         const tree = await unchangedWorkflowTree({ owner, repo }, facts, mergeBase, result.behind_by);
         return tree ? { canInferPr: true, tree } : null;
       } catch (error) {
-        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso) return null;
+        if (error instanceof QueryError && error.status === 404 && !error.authError && !error.rateLimit && !error.sso)
+          return null;
         throw error;
       }
     },
@@ -370,7 +401,8 @@ export function createGitHub(executableOrClient, options) {
      * side of the PR diff moved during the paginated read.
      */
     async pullRequestFiles(pr, { changedFilesCount, head, baseRef, baseHead, baseSnapshot, url }) {
-      if (!Number.isInteger(changedFilesCount) || changedFilesCount < 0 || changedFilesCount > PR_FILE_LIMIT) return null;
+      if (!Number.isInteger(changedFilesCount) || changedFilesCount < 0 || changedFilesCount > PR_FILE_LIMIT)
+        return null;
       if (!head || !baseRef || !baseHead) return null;
       const pages = await client.rest(`repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/files?per_page=100`);
       const items = pages.flat();
@@ -387,7 +419,13 @@ export function createGitHub(executableOrClient, options) {
         }
       }
       const after = await this.diffIdentity(pr);
-      if (after.head !== head || after.baseRef !== baseRef || after.baseHead !== baseHead || after.baseSnapshot !== baseSnapshot) return null;
+      if (
+        after.head !== head ||
+        after.baseRef !== baseRef ||
+        after.baseHead !== baseHead ||
+        after.baseSnapshot !== baseSnapshot
+      )
+        return null;
       // GitHub.com evaluates up to 3,000 files; older Enterprise Server releases evaluate 300.
       // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
       // https://docs.github.com/en/enterprise-server@3.18/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons
@@ -411,14 +449,27 @@ export function createGitHub(executableOrClient, options) {
         client.rest(`${base}/commits/${sha}/status?per_page=100`),
         client.rest(`${base}/actions/runs?head_sha=${sha}&per_page=100`),
       ]);
-      const allRuns = runPages.flatMap((page) => page.workflow_runs).map((run) => ({
-        id: run.id, name: run.name ?? null, path: run.path, event: run.event, suite: run.check_suite_id,
-        status: run.status, conclusion: run.conclusion, link: run.html_url,
-        pullRequests: pullRequests(run), headBranch: run.head_branch, headRepository: run.head_repository?.full_name,
-      }));
+      const allRuns = runPages
+        .flatMap((page) => page.workflow_runs)
+        .map((run) => ({
+          id: run.id,
+          name: run.name ?? null,
+          path: run.path,
+          event: run.event,
+          suite: run.check_suite_id,
+          status: run.status,
+          conclusion: run.conclusion,
+          link: run.html_url,
+          pullRequests: pullRequests(run),
+          headBranch: run.head_branch,
+          headRepository: run.head_repository?.full_name,
+        }));
       // A merge queue head is a separate commit shared by the whole group.
-      const scope = facts && await scopePrRuns(allRuns, checkRuns, { ...facts, prNumber: pr.number },
-        (id) => client.rest(`${base}/actions/runs/${id}`, { paginate: false }));
+      const scope =
+        facts &&
+        (await scopePrRuns(allRuns, checkRuns, { ...facts, prNumber: pr.number }, (id) =>
+          client.rest(`${base}/actions/runs/${id}`, { paginate: false }),
+        ));
       const runs = allRuns.filter((run) => !scope?.excluded.has(run.suite));
       const bySuite = new Map(runs.map((run) => [run.suite, run]));
       const latestRun = latestByKey(runs, workflowKey, (run) => run.suite, scope?.unverified);
@@ -426,15 +477,22 @@ export function createGitHub(executableOrClient, options) {
       // a reopened pull request, a label. The runs can hold different jobs, so
       // every job name counts, with its newest check.
       const jobs = checkRuns.filter((check) => !scope?.excluded.has(check.check_suite?.id));
-      const newest = latestByKey(jobs, (check) => {
-        const run = bySuite.get(check.check_suite?.id);
-        return `${run ? workflowKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
-      }, (check) => check.check_suite?.id, scope?.unverified);
+      const newest = latestByKey(
+        jobs,
+        (check) => {
+          const run = bySuite.get(check.check_suite?.id);
+          return `${run ? workflowKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
+        },
+        (check) => check.check_suite?.id,
+        scope?.unverified,
+      );
       const checks = [...newest.values()]
         // The check of an earlier run is not final while a later run of the same workflow is unfinished.
         .filter((check) => {
           const run = bySuite.get(check.check_suite?.id);
-          return !run || latestRun.get(workflowKey(run)) === run || latestRun.get(workflowKey(run)).status === "completed";
+          return (
+            !run || latestRun.get(workflowKey(run)) === run || latestRun.get(workflowKey(run)).status === "completed"
+          );
         })
         .map((check) => {
           const run = bySuite.get(check.check_suite?.id);
@@ -483,8 +541,12 @@ export function createGitHub(executableOrClient, options) {
     // https://docs.github.com/en/rest/actions/workflows#list-repository-workflows
     async disabledWorkflowPaths({ owner, repo }) {
       const pages = await client.rest(`repos/${owner}/${repo}/actions/workflows?per_page=100`);
-      return new Set(pages.flatMap((page) => page.workflows)
-        .filter((workflow) => DISABLED.has(workflow.state)).map((workflow) => workflow.path));
+      return new Set(
+        pages
+          .flatMap((page) => page.workflows)
+          .filter((workflow) => DISABLED.has(workflow.state))
+          .map((workflow) => workflow.path),
+      );
     },
 
     /** Target workflows run from the default branch on GitHub.com, but older
@@ -493,10 +555,16 @@ export function createGitHub(executableOrClient, options) {
      */
     async workflowFiles(pr, { head, mergeHead, staleMerge, defaultHead, baseHead, canInferPr, tree, url }) {
       const result = await client.graphql(WORKFLOWS, {
-        owner: pr.owner, repo: pr.repo, head: `${head}:.github/workflows`, canInferPr,
-        source: `${mergeHead ?? head}:.github/workflows`, target: `${defaultHead}:.github/workflows`,
-        stale: staleMerge ? `${staleMerge}:.github/workflows` : undefined, checkStale: Boolean(staleMerge),
-        base: `${baseHead}:.github/workflows`, checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
+        owner: pr.owner,
+        repo: pr.repo,
+        head: `${head}:.github/workflows`,
+        canInferPr,
+        source: `${mergeHead ?? head}:.github/workflows`,
+        target: `${defaultHead}:.github/workflows`,
+        stale: staleMerge ? `${staleMerge}:.github/workflows` : undefined,
+        checkStale: Boolean(staleMerge),
+        base: `${baseHead}:.github/workflows`,
+        checkBase: baseHead !== defaultHead && !url?.startsWith("https://github.com/"),
       });
       const repository = result?.data?.repository;
       if (!repository) throw new QueryError(`GitHub returned no repository for ${pr.owner}/${pr.repo}`);
@@ -507,9 +575,15 @@ export function createGitHub(executableOrClient, options) {
         if (!tree || !source?.oid || !source.entries) return null;
         if (source.oid !== tree && (!staleMerge || repository.stale?.oid !== source.oid)) return null;
       }
-      const files = (tree, event, canInfer = false) => (tree?.entries ?? [])
-        .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-        .map((entry) => ({ path: `.github/workflows/${entry.name}`, text: entry.object?.text ?? null, event, canInfer }));
+      const files = (tree, event, canInfer = false) =>
+        (tree?.entries ?? [])
+          .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
+          .map((entry) => ({
+            path: `.github/workflows/${entry.name}`,
+            text: entry.object?.text ?? null,
+            event,
+            canInfer,
+          }));
       return [
         ...files(repository.pull_request, "pull_request", canInferPr),
         // If the base moved, a deleted workflow may only be visible on the head.
@@ -530,13 +604,21 @@ export function createGitHub(executableOrClient, options) {
       const base = `repos/${pr.owner}/${pr.repo}`;
       const [rulePages, branchPages] = await readTogether([
         client.rest(`${base}/rules/branches/${segment(baseRef)}?per_page=100`).catch((error) => {
-          if (error instanceof QueryError && error.status === 403 && !error.rateLimit && !error.sso &&
-              RULESETS_PLAN_LIMIT.test(error.message)) return [];
+          if (
+            error instanceof QueryError &&
+            error.status === 403 &&
+            !error.rateLimit &&
+            !error.sso &&
+            RULESETS_PLAN_LIMIT.test(error.message)
+          )
+            return [];
           throw error;
         }),
         client.rest(`${base}/branches/${segment(baseRef)}`),
       ]);
-      const names = rulePages.flat().filter((rule) => rule.type === "required_status_checks")
+      const names = rulePages
+        .flat()
+        .filter((rule) => rule.type === "required_status_checks")
         .flatMap((rule) => rule.parameters.required_status_checks.map((check) => check.context));
       const classic = branchPages[0]?.protection?.required_status_checks;
       if (classic && classic.enforcement_level !== "off") names.push(...(classic.contexts ?? []));
@@ -554,10 +636,20 @@ export function createGitHub(executableOrClient, options) {
         client.rest(`${base}/pulls/${pr.number}/reviews?per_page=100`),
       ]);
       return [
-        ...commentPages.flat().map((comment) => (
-          { author: login(comment.user?.login), body: comment.body ?? "", at: comment.updated_at, commit: null, link: comment.html_url || null })),
-        ...reviewPages.flat().map((review) => (
-          { author: login(review.user?.login), body: review.body ?? "", at: review.submitted_at, commit: review.commit_id, link: review.html_url || null })),
+        ...commentPages.flat().map((comment) => ({
+          author: login(comment.user?.login),
+          body: comment.body ?? "",
+          at: comment.updated_at,
+          commit: null,
+          link: comment.html_url || null,
+        })),
+        ...reviewPages.flat().map((review) => ({
+          author: login(review.user?.login),
+          body: review.body ?? "",
+          at: review.submitted_at,
+          commit: review.commit_id,
+          link: review.html_url || null,
+        })),
       ].sort((a, b) => (a.at < b.at ? 1 : -1));
     },
   };

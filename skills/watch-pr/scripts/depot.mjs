@@ -15,8 +15,8 @@ export function parseDepotUrl(value) {
   const [, org, id] = match;
   const jobId = url.searchParams.get("job");
   const attemptId = url.searchParams.get("attempt");
-  if ((jobId !== null && !/^[\w-]+$/.test(jobId)) ||
-      (attemptId !== null && (!jobId || !/^[\w-]+$/.test(attemptId)))) return null;
+  if ((jobId !== null && !/^[\w-]+$/.test(jobId)) || (attemptId !== null && (!jobId || !/^[\w-]+$/.test(attemptId))))
+    return null;
   return { url: url.href, org, id, jobId, attemptId };
 }
 
@@ -26,8 +26,10 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
   try {
     ({ stdout } = await exec("depot", argv, { timeout: timeoutMs }));
   } catch (error) {
-    const detail = error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT"
-      ? `timed out after ${timeoutMs} ms` : error.stderr?.trim() || error.message;
+    const detail =
+      error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT"
+        ? `timed out after ${timeoutMs} ms`
+        : error.stderr?.trim() || error.message;
     throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0]}`, { cause: error });
   }
   try {

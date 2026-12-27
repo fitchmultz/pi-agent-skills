@@ -27,8 +27,12 @@ function matchSafePathPattern(file, pattern) {
   if (parts.length === 2 && !parts.some((part) => GLOB_META.test(part))) {
     const [before, after] = parts;
     const end = file.length - after.length;
-    return file.startsWith(before) && file.endsWith(after) && before.length <= end &&
-      !file.slice(before.length, end).includes("/");
+    return (
+      file.startsWith(before) &&
+      file.endsWith(after) &&
+      before.length <= end &&
+      !file.slice(before.length, end).includes("/")
+    );
   }
   return null;
 }
@@ -52,20 +56,28 @@ function classifyEvent(filters, baseRef, { changedFiles, renamedFrom, pathLimit 
   const paths = renamedFrom?.size ? [...changedFiles, ...renamedFrom.values()] : changedFiles;
   if ("paths-ignore" in filters) {
     const patterns = strings(filters["paths-ignore"], []);
-    if (!paths?.length || !patterns.length || patterns.some((pattern) => pattern.startsWith("!"))) return "undetermined";
+    if (!paths?.length || !patterns.length || patterns.some((pattern) => pattern.startsWith("!")))
+      return "undetermined";
     // Positive globs cannot undo a known match. For the opposite proof, every pattern must miss.
     if (paths.every((path) => patterns.some((pattern) => matchSafePathPattern(path, pattern) === true))) return "never";
     const outside = (path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false);
     // Above the limit we cannot assume REST and Actions order files alike. A rename
     // counts once and must agree on both names before we insist on a run.
-    if (branch && changedFiles.length <= pathLimit && changedFiles.some((path) =>
-      outside(path) && (!renamedFrom?.has(path) || outside(renamedFrom.get(path))))) return "always";
+    if (
+      branch &&
+      changedFiles.length <= pathLimit &&
+      changedFiles.some((path) => outside(path) && (!renamedFrom?.has(path) || outside(renamedFrom.get(path))))
+    )
+      return "always";
     return "undetermined";
   }
   if ("paths" in filters) {
     const patterns = strings(filters.paths, []);
-    if (patterns.length && paths?.every((path) =>
-      patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))) return "never";
+    if (
+      patterns.length &&
+      paths?.every((path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))
+    )
+      return "never";
     return "filtered";
   }
   return branch && !("branches-ignore" in filters) ? "always" : "filtered";
@@ -161,8 +173,11 @@ function readOn(text, selectedEvent) {
     } else {
       events.set(event, null);
       index++;
-      while (index < section.length &&
-        (section[index].indent > indent || (section[index].indent === indent && isItem(section[index].text)))) index++;
+      while (
+        index < section.length &&
+        (section[index].indent > indent || (section[index].indent === indent && isItem(section[index].text)))
+      )
+        index++;
     }
   }
   return events;
@@ -187,8 +202,10 @@ function mappingValue(lines, at, rest) {
   if (rest === "") {
     const child = lines[next];
     // YAML lets a sequence under a mapping key start at the key's own indentation.
-    const nested = child !== undefined && (child.indent > lines[at].indent ||
-      (child.indent === lines[at].indent && isItem(child.text) && !isItem(lines[at].text)));
+    const nested =
+      child !== undefined &&
+      (child.indent > lines[at].indent ||
+        (child.indent === lines[at].indent && isItem(child.text) && !isItem(lines[at].text)));
     if (!nested) return [null, next];
     if (isFlowCollection(child.text)) return mappingValue(lines, next, child.text);
     return block(lines, next);

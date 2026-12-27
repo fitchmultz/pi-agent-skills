@@ -222,7 +222,13 @@ test("lyrics CLI enforces artist matching, Unicode titles, free-text queries, an
     "/api/search": {
       status: 200,
       body: [
-        { id: 10, trackName: "Hurt", artistName: "Nine Inch Nails", albumName: "The Downward Spiral", plainLyrics: "a" },
+        {
+          id: 10,
+          trackName: "Hurt",
+          artistName: "Nine Inch Nails",
+          albumName: "The Downward Spiral",
+          plainLyrics: "a",
+        },
         { id: 11, trackName: "Hurt", artistName: "Johnny Cash", albumName: "American IV", plainLyrics: "b" },
       ],
     },

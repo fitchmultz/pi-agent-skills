@@ -34,7 +34,9 @@ function parseUrl(value) {
     return { provider: "check", owner, repo, checkId, host: "github.com", url: url.href };
   }
   if (url.origin !== "https://github.com") return null;
-  const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(url.pathname);
+  const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(
+    url.pathname,
+  );
   if (actions) {
     const [, owner, repo, runId, attempt, jobId] = actions;
     return { provider: "github", owner, repo, runId, attempt, jobId, host: "github.com", url: url.href };
@@ -42,18 +44,23 @@ function parseUrl(value) {
   const check = /^\/([\w.-]+)\/([\w.-]+)\/(?:runs\/(\d+)|pull\/\d+\/checks)\/?$/.exec(url.pathname);
   const checkId = check?.[3] ?? url.searchParams.get("check_run_id");
   return check && /^\d+$/.test(checkId ?? "")
-    ? { provider: "check", owner: check[1], repo: check[2], checkId, host: "github.com", url: url.href } : null;
+    ? { provider: "check", owner: check[1], repo: check[2], checkId, host: "github.com", url: url.href }
+    : null;
 }
 
 async function parse(argv) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, options: {
-      repo: { type: "string" },
-      "max-lines": { type: "string", default: String(BLOCK_LINES) },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    } });
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        repo: { type: "string" },
+        "max-lines": { type: "string", default: String(BLOCK_LINES) },
+        json: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
   } catch (error) {
     throw new UsageError(error.message);
   }
@@ -80,10 +87,11 @@ async function parse(argv) {
 }
 
 const repoPath = ({ owner, repo }) => `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-const githubFailed = ({ status, conclusion }) => status === "completed" &&
-  conclusion && !["success", "neutral", "skipped"].includes(conclusion);
+const githubFailed = ({ status, conclusion }) =>
+  status === "completed" && conclusion && !["success", "neutral", "skipped"].includes(conclusion);
 const depotFailed = (status) => status === "failed" || status === "cancelled";
-const hasOmittedDuplicates = (diagnosis) => diagnosis?.bounds?.omitted_failure_group_count > 0 ||
+const hasOmittedDuplicates = (diagnosis) =>
+  diagnosis?.bounds?.omitted_failure_group_count > 0 ||
   diagnosis?.bounds?.omitted_attempt_count > 0 ||
   (diagnosis?.failure_groups ?? []).some((group) => group.omitted_representative_count > 0);
 const tail = (text, count) => text.trimEnd().split(/\r?\n/).filter(Boolean).slice(-count);
@@ -125,7 +133,8 @@ async function inspectActions(client, target, report, maxLines) {
   let jobs, run;
   if (target.jobId) {
     const job = await client.rest(`${base}/jobs/${target.jobId}`, { paginate: false });
-    if (String(job.run_id) !== target.runId) throw new QueryError(`job ${target.jobId} does not belong to run ${target.runId}`);
+    if (String(job.run_id) !== target.runId)
+      throw new QueryError(`job ${target.jobId} does not belong to run ${target.runId}`);
     jobs = [job];
     report.status = job.conclusion || job.status;
   } else {
@@ -146,23 +155,44 @@ async function inspectActions(client, target, report, maxLines) {
   }
   report.jobs = await mapConcurrent(failed, CONCURRENCY, async (job) => {
     const failedSteps = (job.steps ?? []).filter(githubFailed);
-    const detail = { id: String(job.id), name: job.name, status: job.conclusion, url: job.html_url,
-      failedSteps: failedSteps.map((step) => step.name) };
-    detail.annotations = target.check?.id === job.id ? [] : await collect(report.errors,
-      () => annotations(client, target, job.id), []);
-    detail.logTail = await collect(report.errors, async () => {
-      const { code, stdout, stderr } = await client.run(["run", "view", "--repo", repo, "--job", String(job.id), "--log-failed"]);
-      if (code === 0) return tail(stdout, maxLines);
-      if (/still in progress/i.test(stderr)) {
-        const jobPath = `${base}/jobs/${job.id}`;
-        const numberedSteps = failedSteps.filter((step) => step.number != null);
-        const paths = numberedSteps.length ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`) : [`${jobPath}/logs`];
-        const logs = [];
-        for (const path of paths) logs.push(await collect(report.errors, () => client.text(path), ""));
-        return tail(logs.join("\n"), maxLines);
-      }
-      throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
-    }, []);
+    const detail = {
+      id: String(job.id),
+      name: job.name,
+      status: job.conclusion,
+      url: job.html_url,
+      failedSteps: failedSteps.map((step) => step.name),
+    };
+    detail.annotations =
+      target.check?.id === job.id ? [] : await collect(report.errors, () => annotations(client, target, job.id), []);
+    detail.logTail = await collect(
+      report.errors,
+      async () => {
+        const { code, stdout, stderr } = await client.run([
+          "run",
+          "view",
+          "--repo",
+          repo,
+          "--job",
+          String(job.id),
+          "--log-failed",
+        ]);
+        if (code === 0) return tail(stdout, maxLines);
+        if (/still in progress/i.test(stderr)) {
+          const jobPath = `${base}/jobs/${job.id}`;
+          const numberedSteps = failedSteps.filter((step) => step.number != null);
+          const paths = numberedSteps.length
+            ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
+            : [`${jobPath}/logs`];
+          const logs = [];
+          for (const path of paths) logs.push(await collect(report.errors, () => client.text(path), ""));
+          return tail(logs.join("\n"), maxLines);
+        }
+        throw new QueryError(
+          `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
+        );
+      },
+      [],
+    );
     return detail;
   });
 }
@@ -175,7 +205,11 @@ function getDepotRun(target, runs) {
   return runs.get(key);
 }
 
-async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun }) {
+async function inspectDepot(
+  target,
+  report,
+  { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun },
+) {
   const { run, workflowId } = await getDepotRun(target, runs);
   report.runId = run.run_id;
   const statusKey = depotRunKey(target, run);
@@ -202,21 +236,33 @@ async function inspectDepot(target, report, { maxLines, clientFor, runs, statuse
     }
   }
   report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, async ({ workflow, job }) => {
-    const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
-      !latest || item.attempt > latest.attempt ? item : latest, null);
-    const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
-      url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
+    const jobAttempt =
+      attempt ??
+      job.attempts.reduce((latest, item) => (!latest || item.attempt > latest.attempt ? item : latest), null);
+    const detail = {
+      id: job.job_id,
+      name: job.job_display_name,
+      status: attempt?.status ?? job.status,
+      url: jobAttempt?.view_url,
+      failedSteps: [],
+      logTail: [],
+      annotations: [],
+    };
     if (!target.check && owner && repo && sha) {
-      detail.annotations = await collect(report.errors, async () => {
-        const client = clientFor(repoTarget);
-        const key = `${run.repo}@${sha}`;
-        if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
-        const match = (await checks.get(key)).find((check) => {
-          const link = parseDepotUrl(check.details_url);
-          return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
-        });
-        return match ? annotations(client, repoTarget, match.id) : [];
-      }, []);
+      detail.annotations = await collect(
+        report.errors,
+        async () => {
+          const client = clientFor(repoTarget);
+          const key = `${run.repo}@${sha}`;
+          if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
+          const match = (await checks.get(key)).find((check) => {
+            const link = parseDepotUrl(check.details_url);
+            return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
+          });
+          return match ? annotations(client, repoTarget, match.id) : [];
+        },
+        [],
+      );
     }
     if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
     const { attempt_id: attemptId } = jobAttempt;
@@ -231,7 +277,11 @@ async function inspectDepot(target, report, { maxLines, clientFor, runs, statuse
       }
     }
     if (!failure) {
-      const attemptDiag = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
+      const attemptDiag = await collect(
+        report.errors,
+        () => depotJson(target.org, ["diagnose", "--attempt", attemptId]),
+        null,
+      );
       failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
     }
     const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
@@ -244,14 +294,26 @@ async function inspectDepot(target, report, { maxLines, clientFor, runs, statuse
 }
 
 async function inspect(target, context) {
-  const report = { provider: target.provider, url: target.check?.link || target.url, jobs: [], annotations: [],
-    workflowErrors: [], rerunCommands: [], errors: [] };
+  const report = {
+    provider: target.provider,
+    url: target.check?.link || target.url,
+    jobs: [],
+    annotations: [],
+    workflowErrors: [],
+    rerunCommands: [],
+    errors: [],
+  };
   await collect(report.errors, async () => {
     if (target.provider === "check") {
       const client = context.clientFor(target);
       const raw = await client.rest(`${repoPath(target)}/check-runs/${target.checkId}`, { paginate: false });
-      const check = { id: raw.id, name: raw.name, detail: raw.conclusion || raw.status,
-        link: raw.html_url, detailsUrl: raw.details_url };
+      const check = {
+        id: raw.id,
+        name: raw.name,
+        detail: raw.conclusion || raw.status,
+        link: raw.html_url,
+        detailsUrl: raw.details_url,
+      };
       target = targetForCheck(target, check);
       report.provider = target.provider;
     }
@@ -259,8 +321,11 @@ async function inspect(target, context) {
       report.name = target.check.name;
       report.status = target.check.detail;
       if (target.check.id != null) {
-        report.annotations = await collect(report.errors,
-          () => annotations(context.clientFor(target.checkRepo), target.checkRepo, target.check.id), []);
+        report.annotations = await collect(
+          report.errors,
+          () => annotations(context.clientFor(target.checkRepo), target.checkRepo, target.check.id),
+          [],
+        );
       }
     }
     if (target.provider === "github") await inspectActions(context.clientFor(target), target, report, context.maxLines);
@@ -269,18 +334,20 @@ async function inspect(target, context) {
   return report;
 }
 
-const shellWord = (value) => /^[\w./=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+const shellWord = (value) => (/^[\w./=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
 function render({ pr, head, results }) {
   if (pr) console.log(`PR: ${pr}\nHead: ${head}`);
   if (!results.length) console.log("No failed checks on this head.");
   const printAnnotations = (entries) => {
-    for (const note of entries) console.log(`  ${note.annotation_level}: ${note.path}:${note.start_line} ${note.message}`);
+    for (const note of entries)
+      console.log(`  ${note.annotation_level}: ${note.path}:${note.start_line} ${note.message}`);
   };
   for (const report of results) {
     console.log(`\n${report.name || report.url || "Check"}${report.status ? ` (${report.status})` : ""}`);
     if (report.url && report.name) console.log(`  Check: ${report.url}`);
     if (report.runId) console.log(`  Run: ${report.runId}`);
-    if (report.provider === "unsupported") console.log("  This check does not link to GitHub Actions or Depot CI logs.");
+    if (report.provider === "unsupported")
+      console.log("  This check does not link to GitHub Actions or Depot CI logs.");
     printAnnotations(report.annotations);
     for (const { name, message } of report.workflowErrors) console.log(`  ${name}: ${message}`);
     for (const job of report.jobs) {
@@ -311,8 +378,15 @@ async function main(argv, env) {
     return clients.get(key);
   }
   try {
-    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map(),
-      diagnoses: new Map(), failedJobsByRun: new Map() };
+    const context = {
+      maxLines: options.maxLines,
+      clientFor,
+      runs: new Map(),
+      statuses: new Map(),
+      checks: new Map(),
+      diagnoses: new Map(),
+      failedJobsByRun: new Map(),
+    };
     let targets = options.targets;
     const payload = { results: [] };
     if (options.pr) {
@@ -324,8 +398,12 @@ async function main(argv, env) {
       const { checks } = await github.commitChecks(pr, facts.head, facts);
       const failedChecks = checks.filter((check) => check.state === "failed");
       const hasFailure = failedChecks.some((check) => check.detail !== "cancelled");
-      targets = failedChecks.filter((check) => !hasFailure || check.detail !== "cancelled").map((check) => targetForCheck(pr, check));
-      const depotJobs = targets.filter((target) => target.provider === "depot" && target.jobId && target.check.detail !== "cancelled");
+      targets = failedChecks
+        .filter((check) => !hasFailure || check.detail !== "cancelled")
+        .map((check) => targetForCheck(pr, check));
+      const depotJobs = targets.filter(
+        (target) => target.provider === "depot" && target.jobId && target.check.detail !== "cancelled",
+      );
       // Distinct workflow dashboard URLs can point at jobs in the same run.
       await mapConcurrent(depotJobs, CONCURRENCY, async (target) => {
         const resolved = await collect([], () => getDepotRun(target, context.runs), null);
@@ -335,8 +413,11 @@ async function main(argv, env) {
         context.failedJobsByRun.get(key).add(target.jobId);
       });
     }
-    payload.results = await mapConcurrent(targets, targets.every((target) => Boolean(target.jobId)) ? CONCURRENCY : 1,
-      (target) => inspect(target, context));
+    payload.results = await mapConcurrent(
+      targets,
+      targets.every((target) => Boolean(target.jobId)) ? CONCURRENCY : 1,
+      (target) => inspect(target, context),
+    );
     if (options.json) console.log(JSON.stringify(payload, null, 2));
     else render(payload);
     return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;

@@ -32,12 +32,27 @@ const RUN_ID = "42858443183";
 function createTestCert(dir) {
   const keyPath = join(dir, "key.pem");
   const certPath = join(dir, "cert.pem");
-  execFileSync("openssl", [
-    "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-    "-keyout", keyPath, "-out", certPath,
-    "-days", "1", "-subj", "/CN=127.0.0.1",
-    "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
-  ], { stdio: "ignore" });
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
   return {
     key: readFileSync(keyPath, "utf8"),
     cert: readFileSync(certPath, "utf8"),
@@ -70,23 +85,28 @@ async function startHttpsServer(certBundle, handler) {
       handler(record, res, requests);
     });
   });
-  server.on("connection", () => { connections++; });
+  server.on("connection", () => {
+    connections++;
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   return {
     baseUrl: `https://127.0.0.1:${port}`,
     requests,
     getConnections: () => connections,
-    close: () => new Promise((resolve) => {
-      server.closeAllConnections?.();
-      server.close(resolve);
-    }),
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(resolve);
+      }),
   };
 }
 
 function writeFakeGh(dir, name, { stateFile, logFile }) {
   const path = join(dir, name);
-  writeFileSync(path, `#!${process.execPath}
+  writeFileSync(
+    path,
+    `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
@@ -126,7 +146,9 @@ for (const page of apiNext.pages ?? []) {
 }
 if (apiNext.stderr) process.stderr.write(apiNext.stderr);
 process.exit(apiNext.code ?? 0);
-`, { mode: 0o755 });
+`,
+    { mode: 0o755 },
+  );
   return path;
 }
 
@@ -197,8 +219,10 @@ test("direct node:https resolves token once with sanitized env, sends GitHub hea
   assert.equal(cliCalls[0].env.hasGithubToken, false);
 
   assert.equal(server.requests.length, 5);
-  assert.ok(server.getConnections() < server.requests.length,
-    `expected keep-alive socket reuse (${server.getConnections()} connections for ${server.requests.length} requests)`);
+  assert.ok(
+    server.getConnections() < server.requests.length,
+    `expected keep-alive socket reuse (${server.getConnections()} connections for ${server.requests.length} requests)`,
+  );
   for (const req of server.requests) {
     assert.equal(req.headers.authorization, "Bearer tok_resolved_once");
     assert.equal(req.headers.accept, "application/vnd.github+json");
@@ -228,7 +252,10 @@ test("text logs follow GitHub's signed redirect without forwarding the token", a
   t.after(() => api.close());
   const agent = new https.Agent({ ca: cert.cert });
   const client = createGhClient(executable, { apiBaseUrl: api.baseUrl, agent });
-  t.after(() => { client.close(); agent.destroy(); });
+  t.after(() => {
+    client.close();
+    agent.destroy();
+  });
 
   const path = "repos/acme/app/actions/jobs/42/steps/2/logs";
   assert.equal(await client.text(path), plainText);
@@ -237,7 +264,10 @@ test("text logs follow GitHub's signed redirect without forwarding the token", a
   assert.equal(api.requests[0].headers.authorization, "Bearer test-token");
   assert.equal(storage.requests[0].url, "/log.txt?sig=signed");
   assert.equal(storage.requests[0].headers.authorization, undefined);
-  assert.deepEqual(readLog(logFile).map(({ argv }) => argv), [["auth", "token", "--hostname", "github.com"]]);
+  assert.deepEqual(
+    readLog(logFile).map(({ argv }) => argv),
+    [["auth", "token", "--hostname", "github.com"]],
+  );
 });
 
 test("HTTPS classifies the private-repo rulesets plan limit without swallowing SSO or rate limits", async (t) => {
@@ -262,15 +292,24 @@ test("HTTPS classifies the private-repo rulesets plan limit without swallowing S
   t.after(() => server.close());
   const agent = new https.Agent({ ca: cert.cert });
   const client = createGhClient(executable, { apiBaseUrl: server.baseUrl, agent });
-  t.after(() => { client.close(); agent.destroy(); });
+  t.after(() => {
+    client.close();
+    agent.destroy();
+  });
   await assert.rejects(client.rest("repos/acme/app/rules/branches/main?per_page=100"), {
-    name: "QueryError", status: 403, retryable: false, message: /Upgrade to GitHub Pro/,
+    name: "QueryError",
+    status: 403,
+    retryable: false,
+    message: /Upgrade to GitHub Pro/,
   });
   const github = createGitHub(client);
   const pr = { owner: "acme", repo: "app" };
   assert.deepEqual(await github.requiredChecks(pr, "main"), ["classic CI"]);
   await assert.rejects(github.requiredChecks(pr, "sso"), (error) => error.status === 403 && Boolean(error.sso));
-  await assert.rejects(github.requiredChecks(pr, "limit"), (error) => error.status === 403 && error.rateLimit?.kind === "secondary");
+  await assert.rejects(
+    github.requiredChecks(pr, "limit"),
+    (error) => error.status === 403 && error.rateLimit?.kind === "secondary",
+  );
 });
 
 test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cursor pagination, and GraphQL 200 errors", async (t) => {
@@ -368,11 +407,21 @@ test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cu
                   comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
                   reviewThreads: {
                     pageInfo: { hasNextPage: true, endCursor: "CUR_PAGE_2" },
-                    nodes: [{
-                      id: "PRRT_1", isResolved: false, isOutdated: false, path: "a.ts", line: 1, originalLine: 1,
-                      rootComment: { nodes: [{ id: "PRRC_1", author: { login: "bob" }, body: "page 1" }] },
-                      comments: { totalCount: 1, nodes: [{ id: "PRRC_1", author: { login: "bob" }, body: "page 1" }] },
-                    }],
+                    nodes: [
+                      {
+                        id: "PRRT_1",
+                        isResolved: false,
+                        isOutdated: false,
+                        path: "a.ts",
+                        line: 1,
+                        originalLine: 1,
+                        rootComment: { nodes: [{ id: "PRRC_1", author: { login: "bob" }, body: "page 1" }] },
+                        comments: {
+                          totalCount: 1,
+                          nodes: [{ id: "PRRC_1", author: { login: "bob" }, body: "page 1" }],
+                        },
+                      },
+                    ],
                   },
                 },
               },
@@ -398,11 +447,21 @@ test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cu
                   comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
                   reviewThreads: {
                     pageInfo: { hasNextPage: false, endCursor: null },
-                    nodes: [{
-                      id: "PRRT_2", isResolved: false, isOutdated: false, path: "b.ts", line: 2, originalLine: 2,
-                      rootComment: { nodes: [{ id: "PRRC_2", author: { login: "carol" }, body: "page 2" }] },
-                      comments: { totalCount: 1, nodes: [{ id: "PRRC_2", author: { login: "carol" }, body: "page 2" }] },
-                    }],
+                    nodes: [
+                      {
+                        id: "PRRT_2",
+                        isResolved: false,
+                        isOutdated: false,
+                        path: "b.ts",
+                        line: 2,
+                        originalLine: 2,
+                        rootComment: { nodes: [{ id: "PRRC_2", author: { login: "carol" }, body: "page 2" }] },
+                        comments: {
+                          totalCount: 1,
+                          nodes: [{ id: "PRRC_2", author: { login: "carol" }, body: "page 2" }],
+                        },
+                      },
+                    ],
                   },
                 },
               },
@@ -450,7 +509,10 @@ test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cu
 
   // 4. GraphQL cursor pagination across reviewThreads (skipping comments.pageInfo.hasPreviousPage)
   const pr = await github.pullRequest({ owner: "o", repo: "r", number: 1 });
-  assert.deepEqual(pr.threads.map((item) => item.id), ["PRRT_1", "PRRT_2"]);
+  assert.deepEqual(
+    pr.threads.map((item) => item.id),
+    ["PRRT_1", "PRRT_2"],
+  );
 
   // 5. GraphQL HTTP 200 with non-empty errors is rejected even when data is present
   await assert.rejects(
@@ -478,11 +540,16 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
 
   const server = await startHttpsServer(cert, (req, res) => {
     if (req.url === "/repos/workos/app/rest-limit") {
-      sendJson(res, 403, { message: "API rate limit exceeded for user ID 1." }, {
-        "X-RateLimit-Resource": "core",
-        "X-RateLimit-Remaining": "0",
-        "X-RateLimit-Reset": String(restReset),
-      });
+      sendJson(
+        res,
+        403,
+        { message: "API rate limit exceeded for user ID 1." },
+        {
+          "X-RateLimit-Resource": "core",
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": String(restReset),
+        },
+      );
       return;
     }
     if (req.url === "/repos/workos/app/retry-after-date") {
@@ -490,9 +557,15 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
       return;
     }
     if (req.url === "/repos/workos/app/abuse-403") {
-      sendJson(res, 403, {
-        message: "You have triggered an abuse detection mechanism and have been temporarily blocked from content creation.",
-      }, { "Retry-After": "60" });
+      sendJson(
+        res,
+        403,
+        {
+          message:
+            "You have triggered an abuse detection mechanism and have been temporarily blocked from content creation.",
+        },
+        { "Retry-After": "60" },
+      );
       return;
     }
     if (req.url === "/repos/workos/app/unrecognized-403") {
@@ -500,35 +573,51 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
       return;
     }
     if (req.url === "/repos/workos/app/saml") {
-      sendJson(res, 403, {
-        message: "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
-      }, {
-        "X-GitHub-SSO": `required; url=${ssoUrl}`,
-        // Even if remaining were 0, SAML must NEVER be misclassified as a rate limit.
-        "X-RateLimit-Remaining": "0",
-        "X-RateLimit-Reset": String(restReset),
-      });
+      sendJson(
+        res,
+        403,
+        {
+          message:
+            "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
+        },
+        {
+          "X-GitHub-SSO": `required; url=${ssoUrl}`,
+          // Even if remaining were 0, SAML must NEVER be misclassified as a rate limit.
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": String(restReset),
+        },
+      );
       return;
     }
     if (req.url === "/graphql") {
       if (req.jsonBody.query.includes("gqlRateLimit")) {
-        sendJson(res, 200, {
-          data: null,
-          errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user ID 1." }],
-        }, {
-          "X-RateLimit-Resource": "graphql",
-          "X-RateLimit-Remaining": "0",
-          "X-RateLimit-Reset": String(gqlReset),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            data: null,
+            errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user ID 1." }],
+          },
+          {
+            "X-RateLimit-Resource": "graphql",
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": String(gqlReset),
+          },
+        );
         return;
       }
       if (req.jsonBody.query.includes("gqlSaml")) {
-        sendJson(res, 200, {
-          data: { repository: null },
-          errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement." }],
-        }, {
-          "X-GitHub-SSO": `required; url=${ssoUrl}`,
-        });
+        sendJson(
+          res,
+          200,
+          {
+            data: { repository: null },
+            errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement." }],
+          },
+          {
+            "X-GitHub-SSO": `required; url=${ssoUrl}`,
+          },
+        );
         return;
       }
     }
@@ -546,21 +635,29 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
   // REST primary rate limit uses REST reset timestamp.
   await assert.rejects(
     () => client.rest("repos/workos/app/rest-limit", { paginate: false }),
-    (error) => error instanceof QueryError && error.retryable &&
-      error.rateLimit?.kind === "primary" && error.rateLimit?.notBefore === restReset * 1000,
+    (error) =>
+      error instanceof QueryError &&
+      error.retryable &&
+      error.rateLimit?.kind === "primary" &&
+      error.rateLimit?.notBefore === restReset * 1000,
   );
 
   // GraphQL primary rate limit uses its own separate GraphQL reset timestamp.
   await assert.rejects(
     () => client.graphql("query gqlRateLimit { viewer { login } }"),
-    (error) => error instanceof QueryError && error.retryable &&
-      error.rateLimit?.kind === "primary" && error.rateLimit?.notBefore === gqlReset * 1000,
+    (error) =>
+      error instanceof QueryError &&
+      error.retryable &&
+      error.rateLimit?.kind === "primary" &&
+      error.rateLimit?.notBefore === gqlReset * 1000,
   );
 
   // HTTP 429 with HTTP-date Retry-After parses the date cleanly.
   await assert.rejects(
     () => client.rest("repos/workos/app/retry-after-date", { paginate: false }),
-    (error) => error instanceof QueryError && error.retryable &&
+    (error) =>
+      error instanceof QueryError &&
+      error.retryable &&
       error.rateLimit?.kind === "secondary" &&
       error.rateLimit?.notBefore === Date.parse(retryDate),
   );
@@ -572,12 +669,14 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
     () => client.rest("repos/workos/app/abuse-403", { paginate: false }),
     (error) => {
       abuseError = error;
-      return error instanceof QueryError &&
+      return (
+        error instanceof QueryError &&
         error.retryable &&
         error.status === 403 &&
         error.rateLimit?.kind === "secondary" &&
         error.rateLimit?.notBefore >= beforeAbuse + 59_000 &&
-        error.rateLimit?.notBefore <= beforeAbuse + 65_000;
+        error.rateLimit?.notBefore <= beforeAbuse + 65_000
+      );
     },
   );
   const backoff = createRateLimitBackoff({ interval: 30, now: () => beforeAbuse });
@@ -587,14 +686,19 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
 
   // Any non-SAML 403 carrying Retry-After is also classified as a secondary rate limit.
   assert.deepEqual(
-    rateLimitOf({ status: 403, headers: new Map([["retry-after", "45"]]), body: { message: "Forbidden" } }, [], beforeAbuse),
+    rateLimitOf(
+      { status: 403, headers: new Map([["retry-after", "45"]]), body: { message: "Forbidden" } },
+      [],
+      beforeAbuse,
+    ),
     { kind: "secondary", notBefore: beforeAbuse + 45_000 },
   );
 
   // Unrecognized non-SAML 403 without Retry-After or rate-limit text stays retryable (CLI parity).
   await assert.rejects(
     () => client.rest("repos/workos/app/unrecognized-403", { paginate: false }),
-    (error) => error instanceof QueryError &&
+    (error) =>
+      error instanceof QueryError &&
       error.retryable &&
       error.status === 403 &&
       error.rateLimit === undefined &&
@@ -605,7 +709,8 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
   // SAML 403 on REST: non-retryable, distinct from 401 and rateLimit, carries SSO URL.
   await assert.rejects(
     () => client.rest("repos/workos/app/saml", { paginate: false }),
-    (error) => error instanceof QueryError &&
+    (error) =>
+      error instanceof QueryError &&
       !error.retryable &&
       !error.authError &&
       error.rateLimit === undefined &&
@@ -618,7 +723,8 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
   // SAML on GraphQL HTTP 200: same distinct diagnostic.
   await assert.rejects(
     () => client.graphql("query gqlSaml { viewer { login } }"),
-    (error) => error instanceof QueryError &&
+    (error) =>
+      error instanceof QueryError &&
       !error.retryable &&
       !error.authError &&
       error.rateLimit === undefined &&
@@ -632,7 +738,11 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
   // Direct unit check on samlSsoOf / rateLimitOf helpers.
   const samlRes = {
     status: 403,
-    headers: new Map([["x-github-sso", `required; url=${ssoUrl}`], ["x-ratelimit-remaining", "0"], ["x-ratelimit-reset", String(restReset)]]),
+    headers: new Map([
+      ["x-github-sso", `required; url=${ssoUrl}`],
+      ["x-ratelimit-remaining", "0"],
+      ["x-ratelimit-reset", String(restReset)],
+    ]),
     body: { message: "Resource protected by organization SAML enforcement." },
   };
   assert.equal(samlSsoOf(samlRes)?.url, ssoUrl);
@@ -645,13 +755,12 @@ test("PPS-207: single 401 refreshes token once (deduplicated across readTogether
   const cert = createTestCert(temp);
   const stateFile = join(temp, "state.json");
   const logFile = join(temp, "calls.ndjson");
-  writeFileSync(stateFile, JSON.stringify({
-    tokens: [
-      { token: "tok_v1" },
-      { token: "tok_v2" },
-      { token: "tok_v3_still_bad" },
-    ],
-  }));
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      tokens: [{ token: "tok_v1" }, { token: "tok_v2" }, { token: "tok_v3_still_bad" }],
+    }),
+  );
   writeFileSync(logFile, "");
   const fakeGh = writeFakeGh(temp, "gh-work", { stateFile, logFile });
 
@@ -705,7 +814,8 @@ test("PPS-207: single 401 refreshes token once (deduplicated across readTogether
   validToken = "tok_never_matches";
   await assert.rejects(
     () => client.rest("repos/workos/tars/a", { paginate: false }),
-    (error) => error instanceof QueryError &&
+    (error) =>
+      error instanceof QueryError &&
       !error.retryable &&
       error.status === 401 &&
       error.authError &&
@@ -737,11 +847,16 @@ test("reads arriving during the first 401 refresh can still retry on the next po
     else sendJson(res, 401, { message: "Bad credentials" });
   });
   t.after(() => server.close());
-  writeFileSync(stateFile, JSON.stringify({ tokens: [
-    { token: "tok_stale" },
-    { token: "tok_stale", waitFor: `${server.baseUrl}/refresh-started` },
-    { token: "tok_fresh" },
-  ] }));
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      tokens: [
+        { token: "tok_stale" },
+        { token: "tok_stale", waitFor: `${server.baseUrl}/refresh-started` },
+        { token: "tok_fresh" },
+      ],
+    }),
+  );
 
   const agent = new https.Agent({ keepAlive: true, ca: cert.cert });
   t.after(() => agent.destroy());
@@ -772,10 +887,13 @@ test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token n
   // 1. Failing `auth token` falls back cleanly to CLI and NEVER uses ambient GH_TOKEN/GITHUB_TOKEN.
   const state1 = join(temp, "state1.json");
   const log1 = join(temp, "log1.ndjson");
-  writeFileSync(state1, JSON.stringify({
-    tokens: [{ code: 1, stderr: "unknown subcommand auth\n" }],
-    cliResponses: [{ pages: [{ status: 200, body: { from: "cli-fallback" } }] }],
-  }));
+  writeFileSync(
+    state1,
+    JSON.stringify({
+      tokens: [{ code: 1, stderr: "unknown subcommand auth\n" }],
+      cliResponses: [{ pages: [{ status: 200, body: { from: "cli-fallback" } }] }],
+    }),
+  );
   writeFileSync(log1, "");
   const fakeCustom = writeFakeGh(temp, "gh-custom", { stateFile: state1, logFile: log1 });
 
@@ -802,10 +920,13 @@ test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token n
   // 2. Malformed/multi-line stdout from `auth token` also falls back cleanly to CLI.
   const state2 = join(temp, "state2.json");
   const log2 = join(temp, "log2.ndjson");
-  writeFileSync(state2, JSON.stringify({
-    tokens: [{ stdout: "warning line\nnot a token\n" }],
-    cliResponses: [{ pages: [{ status: 200, body: { from: "cli-malformed" } }] }],
-  }));
+  writeFileSync(
+    state2,
+    JSON.stringify({
+      tokens: [{ stdout: "warning line\nnot a token\n" }],
+      cliResponses: [{ pages: [{ status: 200, body: { from: "cli-malformed" } }] }],
+    }),
+  );
   writeFileSync(log2, "");
   const fakeMalformed = writeFakeGh(temp, "gh-weird", { stateFile: state2, logFile: log2 });
   const client2 = createGhClient(fakeMalformed, { apiBaseUrl: server.baseUrl, agent });
@@ -816,10 +937,13 @@ test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token n
   // 3. Non-github.com GH_HOST skips `auth token --hostname github.com` entirely and uses CLI.
   const state3 = join(temp, "state3.json");
   const log3 = join(temp, "log3.ndjson");
-  writeFileSync(state3, JSON.stringify({
-    tokens: [{ token: "should_never_be_called" }],
-    cliResponses: [{ pages: [{ status: 200, body: { from: "ghe-cli" } }] }],
-  }));
+  writeFileSync(
+    state3,
+    JSON.stringify({
+      tokens: [{ token: "should_never_be_called" }],
+      cliResponses: [{ pages: [{ status: 200, body: { from: "ghe-cli" } }] }],
+    }),
+  );
   writeFileSync(log3, "");
   const fakeGhe = writeFakeGh(temp, "gh-ghe", { stateFile: state3, logFile: log3 });
   const client3 = createGhClient(fakeGhe, {
@@ -839,10 +963,13 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   const cert = createTestCert(temp);
 
   const configFile = join(temp, "watch-pr.json");
-  writeFileSync(configFile, JSON.stringify({
-    "*": { gh: "gh-personal" },
-    workos: { gh: "gh-work" },
-  }));
+  writeFileSync(
+    configFile,
+    JSON.stringify({
+      "*": { gh: "gh-personal" },
+      workos: { gh: "gh-work" },
+    }),
+  );
 
   let prPoll = 0;
   let runPoll = 0;
@@ -852,7 +979,10 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   const revisions = {
     defaultBranchRef: { target: { oid: "base" } },
     pullRequest: {
-      headRefOid: HEAD, baseRefName: "main", baseRefOid: "base", baseRef: { target: { oid: "base" } },
+      headRefOid: HEAD,
+      baseRefName: "main",
+      baseRefOid: "base",
+      baseRef: { target: { oid: "base" } },
       potentialMergeCommit: { oid: "merge", parents: { nodes: [{ oid: "base" }, { oid: HEAD }] } },
     },
   };
@@ -913,8 +1043,12 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
       }
     }
     if (req.url === `/repos/fitchmultz/pi/compare/base...${HEAD}?per_page=1`) {
-      sendJson(res, 200, { base_commit: { sha: "base" }, behind_by: 0 },
-        { Link: `<${server.baseUrl}/compare-page-2>; rel="next"` });
+      sendJson(
+        res,
+        200,
+        { base_commit: { sha: "base" }, behind_by: 0 },
+        { Link: `<${server.baseUrl}/compare-page-2>; rel="next"` },
+      );
       return;
     }
     if (req.url.includes(`/commits/${HEAD}/check-runs`)) {
@@ -924,13 +1058,41 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         return;
       }
       if (prPoll === 1) {
-        sendJson(res, 200, {
-          check_runs: [{ id: 1, name: "test", status: "in_progress", conclusion: null, html_url: "https://example.test/1", check_suite: { id: 1 } }],
-        }, { ETag: '"cr-pending"' });
+        sendJson(
+          res,
+          200,
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: "test",
+                status: "in_progress",
+                conclusion: null,
+                html_url: "https://example.test/1",
+                check_suite: { id: 1 },
+              },
+            ],
+          },
+          { ETag: '"cr-pending"' },
+        );
       } else {
-        sendJson(res, 200, {
-          check_runs: [{ id: 1, name: "test", status: "completed", conclusion: "success", html_url: "https://example.test/1", check_suite: { id: 1 } }],
-        }, { ETag: '"cr-passed"' });
+        sendJson(
+          res,
+          200,
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: "test",
+                status: "completed",
+                conclusion: "success",
+                html_url: "https://example.test/1",
+                check_suite: { id: 1 },
+              },
+            ],
+          },
+          { ETag: '"cr-passed"' },
+        );
       }
       return;
     }
@@ -982,26 +1144,41 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
       if (samlOnPendingDeployments) {
         sendJson(res, 200, {
           total_count: 1,
-          jobs: [{ id: 10, name: "Deploy Prod", status: "waiting", conclusion: null, html_url: "https://example.test/job/10" }],
+          jobs: [
+            {
+              id: 10,
+              name: "Deploy Prod",
+              status: "waiting",
+              conclusion: null,
+              html_url: "https://example.test/job/10",
+            },
+          ],
         });
         return;
       }
       sendJson(res, 200, {
         total_count: 1,
-        jobs: [{
-          id: 10,
-          name: "Test",
-          status: runPoll === 1 ? "in_progress" : "completed",
-          conclusion: runPoll === 1 ? null : "success",
-          html_url: "https://example.test/job/10",
-        }],
+        jobs: [
+          {
+            id: 10,
+            name: "Test",
+            status: runPoll === 1 ? "in_progress" : "completed",
+            conclusion: runPoll === 1 ? null : "success",
+            html_url: "https://example.test/job/10",
+          },
+        ],
       });
       return;
     }
     if (req.url === `/repos/workos/tars/actions/runs/${RUN_ID}/pending_deployments` && samlOnPendingDeployments) {
-      sendJson(res, 403, { message: "Resource protected by organization SAML enforcement." }, {
-        "X-GitHub-SSO": "required; url=https://github.com/orgs/workos/sso?authorization_request=RUNSSO",
-      });
+      sendJson(
+        res,
+        403,
+        { message: "Resource protected by organization SAML enforcement." },
+        {
+          "X-GitHub-SSO": "required; url=https://github.com/orgs/workos/sso?authorization_request=RUNSSO",
+        },
+      );
       return;
     }
     sendJson(res, 404, { message: `Unhandled ${req.url}` });
@@ -1019,12 +1196,7 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
     writeFileSync(logFile, "");
     const beforeReqs = server.requests.length;
     const result = await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [
-        "--import", fastClock,
-        "--import", httpsRedirect,
-        scriptPath,
-        ...args,
-      ], {
+      const child = spawn(process.execPath, ["--import", fastClock, "--import", httpsRedirect, scriptPath, ...args], {
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
@@ -1039,8 +1211,12 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
       });
       let stdout = "";
       let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => {
+        stderr += chunk;
+      });
       child.on("error", reject);
       child.on("close", (status) => resolve({ status, stdout, stderr }));
     });
@@ -1065,8 +1241,10 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.equal(prWatch.cliCalls.length, 1);
   assert.equal(basename(prWatch.cliCalls[0].program), "gh-personal");
   assert.deepEqual(prWatch.cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
-  assert.ok(prWatch.httpsRequests.some((r) => r.url.includes("/status") && r.headers["if-none-match"] === '"status-empty"'),
-    "second poll should revalidate unchanged REST endpoint via If-None-Match");
+  assert.ok(
+    prWatch.httpsRequests.some((r) => r.url.includes("/status") && r.headers["if-none-match"] === '"status-empty"'),
+    "second poll should revalidate unchanged REST endpoint via If-None-Match",
+  );
   assert.equal(prWatch.httpsRequests.filter((r) => r.url.includes("/compare")).length, 1);
 
   // 2. Poll-cadence 401 recovery on watch-pr.mjs:
@@ -1129,15 +1307,30 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   expectedToken = "tok_work_1";
   const bodyFile = join(temp, "reply.md");
   writeFileSync(bodyFile, "Addressed in latest commit.\n");
-  const mutated = await runScript(prThreadsScript, [
-    "--repo", "workos/tars", "--reply", "PRRT_1", "--body-file", bodyFile, "--resolve", "PRRT_1",
-  ], {
-    tokens: [{ token: "tok_work_1" }],
-    cliResponses: [
-      { pages: [{ status: 200, body: { data: { addPullRequestReviewThreadReply: { comment: { id: "C1", url: "https://example.test/c1" } } } } }] },
-      { pages: [{ status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } } }] },
-    ],
-  });
+  const mutated = await runScript(
+    prThreadsScript,
+    ["--repo", "workos/tars", "--reply", "PRRT_1", "--body-file", bodyFile, "--resolve", "PRRT_1"],
+    {
+      tokens: [{ token: "tok_work_1" }],
+      cliResponses: [
+        {
+          pages: [
+            {
+              status: 200,
+              body: {
+                data: { addPullRequestReviewThreadReply: { comment: { id: "C1", url: "https://example.test/c1" } } },
+              },
+            },
+          ],
+        },
+        {
+          pages: [
+            { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } } },
+          ],
+        },
+      ],
+    },
+  );
   assert.equal(mutated.code, 0, mutated.out + mutated.err);
   assert.equal(mutated.httpsRequests.length, 1, "ownership preflight uses HTTPS");
   assert.equal(mutated.cliCalls.length, 3, "1 auth token + 2 CLI mutations");
@@ -1145,27 +1338,43 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.ok(mutated.cliCalls.slice(1).every((call) => call.argv[0] === "api" && basename(call.program) === "gh-work"));
 
   // Explicit https://github.com/... PR URL pins GH_HOST=github.com even when ambient GH_HOST points at GHE.
-  const pinnedHost = await runScript(prThreadsScript, [
-    "https://github.com/workos/tars/pull/418", "--resolve", "IC_1",
-  ], {
-    tokens: [{ token: "tok_work_1" }],
-    cliResponses: [
-      { pages: [{ status: 200, body: { data: { minimizeComment: { minimizedComment: { isMinimized: true } } } } }] },
-    ],
-    extraEnv: { GH_HOST: "ghe.example.com" },
-  });
+  const pinnedHost = await runScript(
+    prThreadsScript,
+    ["https://github.com/workos/tars/pull/418", "--resolve", "IC_1"],
+    {
+      tokens: [{ token: "tok_work_1" }],
+      cliResponses: [
+        { pages: [{ status: 200, body: { data: { minimizeComment: { minimizedComment: { isMinimized: true } } } } }] },
+      ],
+      extraEnv: { GH_HOST: "ghe.example.com" },
+    },
+  );
   assert.equal(pinnedHost.code, 0, pinnedHost.out + pinnedHost.err);
-  assert.equal(pinnedHost.httpsRequests.length, 1, "explicit github.com URL stays on github.com HTTPS despite ambient GHE GH_HOST");
+  assert.equal(
+    pinnedHost.httpsRequests.length,
+    1,
+    "explicit github.com URL stays on github.com HTTPS despite ambient GHE GH_HOST",
+  );
   assert.equal(pinnedHost.cliCalls.length, 2);
   assert.deepEqual(pinnedHost.cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
 
   // Mutation hitting 401 / exit 4 is NEVER replayed.
   const mutated401 = await runScript(prThreadsScript, ["--repo", "workos/tars", "--resolve", "IC_1"], {
     tokens: [{ token: "tok_work_1" }],
-    cliResponses: [{ code: 4, stderr: "gh: Bad credentials (HTTP 401)\n", pages: [{ status: 401, body: { message: "Bad credentials" } }] }],
+    cliResponses: [
+      {
+        code: 4,
+        stderr: "gh: Bad credentials (HTTP 401)\n",
+        pages: [{ status: 401, body: { message: "Bad credentials" } }],
+      },
+    ],
   });
   assert.equal(mutated401.code, 7);
-  assert.equal(mutated401.cliCalls.filter((call) => call.argv[0] === "api").length, 1, "mutations must never be replayed on 401");
+  assert.equal(
+    mutated401.cliCalls.filter((call) => call.argv[0] === "api").length,
+    1,
+    "mutations must never be replayed on 401",
+  );
   assert.equal(mutated401.httpsRequests.length, 1);
 
   // pr-threads.mjs --list uses direct HTTPS (1 `auth token`, 0 `gh api`).
@@ -1183,30 +1392,32 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   //    persistent CLI exit 4 aborts after 1 bounded retry (polling) and immediately under --once.
   const cliExit4 = { code: 4, stderr: "To get started with GitHub CLI, please run: gh auth login\n" };
   const cliPrMerged = {
-    pages: [{
-      status: 200,
-      body: {
-        data: {
-          repository: {
-            pullRequest: {
-              url: "https://github.com/fitchmultz/pi/pull/418",
-              state: "MERGED",
-              isDraft: false,
-              mergedAt: "2026-11-10T17:16:21Z",
-              mergeCommit: { oid: "96ab2f855" },
-              mergeable: "UNKNOWN",
-              mergeStateStatus: "UNKNOWN",
-              reviewDecision: null,
-              headRefOid: HEAD,
-              baseRefName: "main",
-              author: { __typename: "User", login: "fitchmultz" },
-              comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-              reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    pages: [
+      {
+        status: 200,
+        body: {
+          data: {
+            repository: {
+              pullRequest: {
+                url: "https://github.com/fitchmultz/pi/pull/418",
+                state: "MERGED",
+                isDraft: false,
+                mergedAt: "2026-11-10T17:16:21Z",
+                mergeCommit: { oid: "96ab2f855" },
+                mergeable: "UNKNOWN",
+                mergeStateStatus: "UNKNOWN",
+                reviewDecision: null,
+                headRefOid: HEAD,
+                baseRefName: "main",
+                author: { __typename: "User", login: "fitchmultz" },
+                comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+                reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              },
             },
           },
         },
       },
-    }],
+    ],
   };
   const cliRecovered = await runScript(watchPrScript, ["418", "--repo", "fitchmultz/pi"], {
     tokens: [{ code: 1 }],
@@ -1233,21 +1444,28 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.equal(cliOnceExit4.cliCalls.filter((c) => c.argv[0] === "api").length, 1);
 
   await t.test("default gh keeps repository-aware workflow run routing", async () => {
-    const watchedRun = await runScript(watchRunScript, [`https://github.com/workos/tars/actions/runs/${RUN_ID}`, "--once"], {
-      env: { WATCH_PR_CONFIG: join(temp, "absent.json"), WATCH_PR_GH: "" },
-      tokens: [{ token: "tok_personal" }],
-      cliResponses: [
-        { pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }] },
-        { pages: [{ status: 200, body: { total_count: 0, jobs: [] } }] },
-      ],
-    });
+    const watchedRun = await runScript(
+      watchRunScript,
+      [`https://github.com/workos/tars/actions/runs/${RUN_ID}`, "--once"],
+      {
+        env: { WATCH_PR_CONFIG: join(temp, "absent.json"), WATCH_PR_GH: "" },
+        tokens: [{ token: "tok_personal" }],
+        cliResponses: [
+          { pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }] },
+          { pages: [{ status: 200, body: { total_count: 0, jobs: [] } }] },
+        ],
+      },
+    );
     assert.equal(watchedRun.code, 0, watchedRun.out + watchedRun.err);
     assert.match(watchedRun.out, /^PASSED\n/);
     assert.equal(watchedRun.httpsRequests.length, 0);
-    assert.deepEqual(watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]), [
-      ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}`],
-      ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`],
-    ]);
+    assert.deepEqual(
+      watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]),
+      [
+        ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}`],
+        ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`],
+      ],
+    );
   });
 
   await t.test("a transient 422 fetching check runs retries the PR poll", async () => {

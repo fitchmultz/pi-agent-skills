@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -9,9 +20,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills/diagram-creation/scripts/render_diagram.sh");
-const toolsAvailable = process.platform !== "win32" && ["d2", "rsvg-convert"].every((command) =>
-  spawnSync("sh", ["-c", `command -v ${command}`]).status === 0,
-);
+const toolsAvailable =
+  process.platform !== "win32" &&
+  ["d2", "rsvg-convert"].every((command) => spawnSync("sh", ["-c", `command -v ${command}`]).status === 0);
 const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 function pngDimensions(file) {
@@ -26,18 +37,23 @@ function render(args, env = {}) {
 
 function renderAsync(args, env = {}) {
   return new Promise((resolve, reject) => {
-    execFile(script, args, { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", ...env } }, (error, stdout, stderr) => {
-      if (error && typeof error.code !== "number" && !error.signal) {
-        reject(error);
-        return;
-      }
-      resolve({
-        status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
-        signal: error?.signal ?? null,
-        stdout: stdout ?? "",
-        stderr: stderr ?? "",
-      });
-    });
+    execFile(
+      script,
+      args,
+      { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", ...env } },
+      (error, stdout, stderr) => {
+        if (error && typeof error.code !== "number" && !error.signal) {
+          reject(error);
+          return;
+        }
+        resolve({
+          status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+          signal: error?.signal ?? null,
+          stdout: stdout ?? "",
+          stderr: stderr ?? "",
+        });
+      },
+    );
   });
 }
 
@@ -46,15 +62,21 @@ function renderAsync(args, env = {}) {
 function installFastRenderTools(binDir) {
   const pngFile = path.join(binDir, "tiny.png");
   writeFileSync(pngFile, Buffer.from(TINY_PNG_BASE64, "base64"));
-  writeFileSync(path.join(binDir, "d2"), `#!/bin/sh
+  writeFileSync(
+    path.join(binDir, "d2"),
+    `#!/bin/sh
 case "$1" in
   --version) printf '0.9.0\\n'; exit 0 ;;
   validate) exit 0 ;;
 esac
 for last do :; done
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\\n' >"$last"
-`, { mode: 0o755 });
-  writeFileSync(path.join(binDir, "rsvg-convert"), `#!/bin/sh
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    path.join(binDir, "rsvg-convert"),
+    `#!/bin/sh
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-o" ]; then
     cp ${JSON.stringify(pngFile)} "$2"
@@ -63,7 +85,9 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 exit 1
-`, { mode: 0o755 });
+`,
+    { mode: 0o755 },
+  );
 }
 
 test("renderer creates a 980px preview and overlapping native crops", { skip: !toolsAvailable }, () => {
@@ -75,14 +99,24 @@ test("renderer creates a 980px preview and overlapping native crops", { skip: !t
     writeFileSync(input, "a -> b\n");
 
     const result = render([
-      "--zoom", "1.5", "--crop-size", "100", "--crop-overlap", "20",
-      "--review-dir", review, input, output,
+      "--zoom",
+      "1.5",
+      "--crop-size",
+      "100",
+      "--crop-overlap",
+      "20",
+      "--review-dir",
+      review,
+      input,
+      output,
     ]);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
     assert.equal(pngDimensions(path.join(review, "preview-980.png")).width, 980);
     const native = pngDimensions(`${output}.png`);
-    const crops = readdirSync(review).filter((file) => file.startsWith("crop-")).sort();
+    const crops = readdirSync(review)
+      .filter((file) => file.startsWith("crop-"))
+      .sort();
     assert.ok(crops.length > 1);
 
     const rectangles = crops.map((file) => {
@@ -119,24 +153,23 @@ test("renderer rejects unsafe destinations before replacing outputs", { skip: !t
     writeFileSync(`${output}.png`, "old png");
     const blockedParent = path.join(tmp, "blocked-parent");
     writeFileSync(blockedParent, "not a directory");
-    const publicationFailure = render([
-      "--review-dir", path.join(blockedParent, "review"), input, output,
-    ]);
+    const publicationFailure = render(["--review-dir", path.join(blockedParent, "review"), input, output]);
     assert.notEqual(publicationFailure.status, 0);
     assert.equal(readFileSync(`${output}.svg`, "utf8"), "old svg");
     assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
 
     const collision = path.join(tmp, "collision");
-    const overlapFailure = render([
-      "--review-dir", collision, input, path.join(collision, "flow"),
-    ]);
+    const overlapFailure = render(["--review-dir", collision, input, path.join(collision, "flow")]);
     assert.notEqual(overlapFailure.status, 0);
     assert.match(overlapFailure.stderr, /must not equal, contain/);
     assert.equal(existsSync(path.join(collision, "flow.svg")), false);
 
     const poisonedOutput = path.join(tmp, "poisoned");
     const poisonedFailure = render([
-      "--review-dir", path.join(`${poisonedOutput}.png`, "review"), input, poisonedOutput,
+      "--review-dir",
+      path.join(`${poisonedOutput}.png`, "review"),
+      input,
+      poisonedOutput,
     ]);
     assert.notEqual(poisonedFailure.status, 0);
     assert.match(poisonedFailure.stderr, /sit beneath a final output path/);
@@ -151,10 +184,9 @@ test("renderer rejects unsafe destinations before replacing outputs", { skip: !t
         ["É", "e\u0301"],
       ]) {
         const caseOutput = path.join(tmp, outputName);
-        const caseFailure = render(
-          ["--review-dir", path.join(tmp, `${reviewName}.svg`, "review"), input, caseOutput],
-          { LC_ALL: "C" },
-        );
+        const caseFailure = render(["--review-dir", path.join(tmp, `${reviewName}.svg`, "review"), input, caseOutput], {
+          LC_ALL: "C",
+        });
         assert.notEqual(caseFailure.status, 0);
         assert.match(caseFailure.stderr, /overlaps a final output path on this filesystem/);
         assert.equal(existsSync(`${caseOutput}.svg`), false);
@@ -184,9 +216,7 @@ test("renderer rejects unsafe destinations before replacing outputs", { skip: !t
     assert.equal(existsSync(`${noReviewOutput}.png`), true);
     assert.doesNotMatch(noReview.stdout, /Review directory:/);
 
-    const leadingZero = render([
-      "--crop-overlap", "08", "--no-review-images", input, path.join(tmp, "zero"),
-    ]);
+    const leadingZero = render(["--crop-overlap", "08", "--no-review-images", input, path.join(tmp, "zero")]);
     assert.notEqual(leadingZero.status, 0);
     assert.match(leadingZero.stderr, /non-negative integer/);
   } finally {
@@ -201,7 +231,9 @@ test("temporary allocation failures stop cleanly at every site", { skip: !toolsA
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeMktemp = path.join(fakeBin, "mktemp");
-    writeFileSync(fakeMktemp, `#!/bin/sh
+    writeFileSync(
+      fakeMktemp,
+      `#!/bin/sh
 case "$*" in
   *diagram-review*|*diagram-render*|*.diagram-publish*|*.diagram-backup*)
     count=0
@@ -212,7 +244,8 @@ case "$*" in
     ;;
 esac
 exec /usr/bin/mktemp "$@"
-`);
+`,
+    );
     chmodSync(fakeMktemp, 0o755);
     const expectedErrors = [
       /temporary review directory/,
@@ -221,33 +254,34 @@ exec /usr/bin/mktemp "$@"
       /output backup directory/,
     ];
 
-    await Promise.all([1, 2, 3, 4].map(async (boundary) => {
-      const scenario = path.join(tmp, `failure-${boundary}`);
-      mkdirSync(scenario);
-      const input = path.join(scenario, "flow.d2");
-      const output = path.join(scenario, "flow");
-      writeFileSync(input, "a -> b\n");
-      writeFileSync(`${output}.svg`, `old svg ${boundary}`);
-      writeFileSync(`${output}.png`, `old png ${boundary}`);
-      const result = await renderAsync(
-        [input, output],
-        {
+    await Promise.all(
+      [1, 2, 3, 4].map(async (boundary) => {
+        const scenario = path.join(tmp, `failure-${boundary}`);
+        mkdirSync(scenario);
+        const input = path.join(scenario, "flow.d2");
+        const output = path.join(scenario, "flow");
+        writeFileSync(input, "a -> b\n");
+        writeFileSync(`${output}.svg`, `old svg ${boundary}`);
+        writeFileSync(`${output}.png`, `old png ${boundary}`);
+        const result = await renderAsync([input, output], {
           PATH: `${fakeBin}:${process.env.PATH}`,
           TMPDIR: scenario,
           FAIL_AT: String(boundary),
           ALLOC_COUNT_FILE: path.join(scenario, "allocation-count"),
-        },
-      );
-      assert.notEqual(result.status, 0, `boundary ${boundary}`);
-      assert.match(result.stderr, expectedErrors[boundary - 1]);
-      assert.equal(readFileSync(`${output}.svg`, "utf8"), `old svg ${boundary}`);
-      assert.equal(readFileSync(`${output}.png`, "utf8"), `old png ${boundary}`);
-      assert.deepEqual(
-        readdirSync(scenario).filter((file) =>
-          file.startsWith(".diagram-") || file.startsWith("diagram-review.") || file.startsWith("diagram-render.")),
-        [],
-      );
-    }));
+        });
+        assert.notEqual(result.status, 0, `boundary ${boundary}`);
+        assert.match(result.stderr, expectedErrors[boundary - 1]);
+        assert.equal(readFileSync(`${output}.svg`, "utf8"), `old svg ${boundary}`);
+        assert.equal(readFileSync(`${output}.png`, "utf8"), `old png ${boundary}`);
+        assert.deepEqual(
+          readdirSync(scenario).filter(
+            (file) =>
+              file.startsWith(".diagram-") || file.startsWith("diagram-review.") || file.startsWith("diagram-render."),
+          ),
+          [],
+        );
+      }),
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -266,7 +300,9 @@ test("custom review allocation never claims a raced root", { skip: !toolsAvailab
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeMkdir = path.join(fakeBin, "mkdir");
-    writeFileSync(fakeMkdir, `#!/bin/sh
+    writeFileSync(
+      fakeMkdir,
+      `#!/bin/sh
 last=''
 for argument in "$@"; do last=$argument; done
 if [ "$last" = "$RACED_ROOT" ] && [ ! -e "$RACE_MARKER" ]; then
@@ -275,17 +311,15 @@ if [ "$last" = "$RACED_ROOT" ] && [ ! -e "$RACE_MARKER" ]; then
   : >"$RACE_MARKER"
 fi
 exec /bin/mkdir "$@"
-`);
+`,
+    );
     chmodSync(fakeMkdir, 0o755);
 
-    const result = render(
-      ["--review-dir", review, input, output],
-      {
-        PATH: `${fakeBin}:${process.env.PATH}`,
-        RACED_ROOT: racedRoot,
-        RACE_MARKER: path.join(tmp, "race-triggered"),
-      },
-    );
+    const result = render(["--review-dir", review, input, output], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      RACED_ROOT: racedRoot,
+      RACE_MARKER: path.join(tmp, "race-triggered"),
+    });
     assert.notEqual(result.status, 0);
     assert.equal(readFileSync(path.join(racedRoot, "outsider.txt"), "utf8"), "outsider\n");
     assert.equal(existsSync(`${output}.svg`), false);
@@ -306,7 +340,9 @@ test("a final-output race during backup allocation preserves outsider data", { s
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeMktemp = path.join(fakeBin, "mktemp");
-    writeFileSync(fakeMktemp, `#!/bin/sh
+    writeFileSync(
+      fakeMktemp,
+      `#!/bin/sh
 case "$*" in
   *.diagram-backup*)
     allocated=$(/usr/bin/mktemp "$@") || exit $?
@@ -317,18 +353,22 @@ case "$*" in
     ;;
 esac
 exec /usr/bin/mktemp "$@"
-`);
+`,
+    );
     chmodSync(fakeMktemp, 0o755);
 
-    const result = render(
-      ["--no-review-images", input, output],
-      { PATH: `${fakeBin}:${process.env.PATH}`, RACED_OUTPUT: `${output}.svg` },
-    );
+    const result = render(["--no-review-images", input, output], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      RACED_OUTPUT: `${output}.svg`,
+    });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /changed during backup allocation/);
     assert.equal(readFileSync(path.join(`${output}.svg`, "outsider.txt"), "utf8"), "outsider\n");
     assert.equal(existsSync(`${output}.png`), false);
-    assert.deepEqual(readdirSync(tmp).filter((file) => file.startsWith(".diagram-")), []);
+    assert.deepEqual(
+      readdirSync(tmp).filter((file) => file.startsWith(".diagram-")),
+      [],
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -353,7 +393,9 @@ test("allocation signals cannot strand temporary or review directories", { skip:
 }
 `;
     const fakeMktemp = path.join(fakeBin, "mktemp");
-    writeFileSync(fakeMktemp, `#!/bin/sh
+    writeFileSync(
+      fakeMktemp,
+      `#!/bin/sh
 ${findParent}
 allocated=$(/usr/bin/mktemp "$@") || exit $?
 printf '%s\\n' "$allocated"
@@ -371,10 +413,13 @@ case "$*" in
     fi
     ;;
 esac
-`);
+`,
+    );
     chmodSync(fakeMktemp, 0o755);
     const fakeMkdir = path.join(fakeBin, "mkdir");
-    writeFileSync(fakeMkdir, `#!/bin/sh
+    writeFileSync(
+      fakeMkdir,
+      `#!/bin/sh
 ${findParent}
 /bin/mkdir "$@"
 status=$?
@@ -385,7 +430,8 @@ if [ "$status" -eq 0 ] && [ "$#" -eq 1 ] && [ -n "$ALLOC_REVIEW_DIR" ] && [ "$1"
   sleep 0.05
 fi
 exit "$status"
-`);
+`,
+    );
     chmodSync(fakeMkdir, 0o755);
 
     await Promise.all([
@@ -395,16 +441,13 @@ exit "$status"
         const input = path.join(scenario, "flow.d2");
         const output = path.join(scenario, "flow");
         writeFileSync(input, "a -> b\n");
-        const result = await renderAsync(
-          [input, output],
-          {
-            PATH: `${fakeBin}:${process.env.PATH}`,
-            TMPDIR: scenario,
-            INTERRUPT_AT: String(boundary),
-            ALLOC_COUNT_FILE: path.join(scenario, "allocation-count"),
-            ALLOC_INTERRUPT_MARKER: path.join(scenario, "interrupted"),
-          },
-        );
+        const result = await renderAsync([input, output], {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          TMPDIR: scenario,
+          INTERRUPT_AT: String(boundary),
+          ALLOC_COUNT_FILE: path.join(scenario, "allocation-count"),
+          ALLOC_INTERRUPT_MARKER: path.join(scenario, "interrupted"),
+        });
         assert.equal(result.status, 0, `boundary ${boundary}: ${result.stdout}\n${result.stderr}`);
         assert.equal(existsSync(path.join(scenario, "interrupted")), true);
         const review = result.stdout.match(/^Review directory: (.+)$/m)?.[1];
@@ -422,14 +465,11 @@ exit "$status"
         const customOutput = path.join(custom, "flow");
         const customReview = path.join(custom, "nested", "review");
         writeFileSync(customInput, "a -> b\n");
-        const customResult = await renderAsync(
-          ["--review-dir", customReview, customInput, customOutput],
-          {
-            PATH: `${fakeBin}:${process.env.PATH}`,
-            ALLOC_REVIEW_DIR: customReview,
-            ALLOC_INTERRUPT_MARKER: path.join(custom, "interrupted"),
-          },
-        );
+        const customResult = await renderAsync(["--review-dir", customReview, customInput, customOutput], {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          ALLOC_REVIEW_DIR: customReview,
+          ALLOC_INTERRUPT_MARKER: path.join(custom, "interrupted"),
+        });
         assert.equal(customResult.status, 0, `${customResult.stdout}\n${customResult.stderr}`);
         assert.equal(existsSync(path.join(custom, "interrupted")), true);
         assert.equal(existsSync(customReview), true);
@@ -447,7 +487,9 @@ test("atomic publication preserves raced FIFOs and directories", { skip: !toolsA
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
-    writeFileSync(fakeNode, `#!/bin/sh
+    writeFileSync(
+      fakeNode,
+      `#!/bin/sh
 case "$2:$4" in
   *linkSync*:*flow.svg)
     if [ ! -e "$FOREIGN_MARKER" ]; then
@@ -462,40 +504,40 @@ case "$2:$4" in
     ;;
 esac
 exec "$REAL_NODE" "$@"
-`);
+`,
+    );
     chmodSync(fakeNode, 0o755);
 
-    await Promise.all(["fifo", "directory"].map(async (foreignType) => {
-      const scenario = path.join(tmp, foreignType);
-      mkdirSync(scenario);
-      const input = path.join(scenario, "flow.d2");
-      const output = path.join(scenario, "flow");
-      const review = path.join(scenario, "review");
-      writeFileSync(input, "a -> b\n");
-      writeFileSync(`${output}.svg`, "old svg");
-      writeFileSync(`${output}.png`, "old png");
-      const result = await renderAsync(
-        ["--review-dir", review, input, output],
-        {
+    await Promise.all(
+      ["fifo", "directory"].map(async (foreignType) => {
+        const scenario = path.join(tmp, foreignType);
+        mkdirSync(scenario);
+        const input = path.join(scenario, "flow.d2");
+        const output = path.join(scenario, "flow");
+        const review = path.join(scenario, "review");
+        writeFileSync(input, "a -> b\n");
+        writeFileSync(`${output}.svg`, "old svg");
+        writeFileSync(`${output}.png`, "old png");
+        const result = await renderAsync(["--review-dir", review, input, output], {
           PATH: `${fakeBin}:${process.env.PATH}`,
           REAL_NODE: process.execPath,
           FOREIGN_TYPE: foreignType,
           FOREIGN_MARKER: path.join(scenario, "foreign-created"),
-        },
-      );
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /recovery retained/);
-      if (foreignType === "fifo") {
-        assert.equal(lstatSync(`${output}.svg`).isFIFO(), true);
-      } else {
-        assert.equal(readFileSync(path.join(`${output}.svg`, "outsider.txt"), "utf8"), "outsider\n");
-      }
-      const backupName = readdirSync(scenario).find((file) => file.startsWith(".diagram-backup."));
-      assert.ok(backupName);
-      assert.equal(readFileSync(path.join(scenario, backupName, "render.svg"), "utf8"), "old svg");
-      assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
-      assert.equal(existsSync(review), false);
-    }));
+        });
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /recovery retained/);
+        if (foreignType === "fifo") {
+          assert.equal(lstatSync(`${output}.svg`).isFIFO(), true);
+        } else {
+          assert.equal(readFileSync(path.join(`${output}.svg`, "outsider.txt"), "utf8"), "outsider\n");
+        }
+        const backupName = readdirSync(scenario).find((file) => file.startsWith(".diagram-backup."));
+        assert.ok(backupName);
+        assert.equal(readFileSync(path.join(scenario, backupName, "render.svg"), "utf8"), "old svg");
+        assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
+        assert.equal(existsSync(review), false);
+      }),
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -508,7 +550,9 @@ test("publication interruptions retain every old and new artifact", { skip: !too
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
-    writeFileSync(fakeNode, `#!/bin/sh
+    writeFileSync(
+      fakeNode,
+      `#!/bin/sh
 case "$2" in
   *renameSync*|*linkSync*)
     count=0
@@ -526,49 +570,49 @@ case "$2" in
     ;;
 esac
 exec "$REAL_NODE" "$@"
-`);
+`,
+    );
     chmodSync(fakeNode, 0o755);
 
-    await Promise.all([1, 2, 3, 4].map(async (boundary) => {
-      const scenario = path.join(tmp, `boundary-${boundary}`);
-      mkdirSync(scenario);
-      const input = path.join(scenario, "flow.d2");
-      const output = path.join(scenario, "flow");
-      const review = path.join(scenario, "review");
-      writeFileSync(input, "a -> b\n");
-      writeFileSync(`${output}.svg`, `old svg ${boundary}`);
-      writeFileSync(`${output}.png`, `old png ${boundary}`);
-      const result = await renderAsync(
-        ["--review-dir", review, input, output],
-        {
+    await Promise.all(
+      [1, 2, 3, 4].map(async (boundary) => {
+        const scenario = path.join(tmp, `boundary-${boundary}`);
+        mkdirSync(scenario);
+        const input = path.join(scenario, "flow.d2");
+        const output = path.join(scenario, "flow");
+        const review = path.join(scenario, "review");
+        writeFileSync(input, "a -> b\n");
+        writeFileSync(`${output}.svg`, `old svg ${boundary}`);
+        writeFileSync(`${output}.png`, `old png ${boundary}`);
+        const result = await renderAsync(["--review-dir", review, input, output], {
           PATH: `${fakeBin}:${process.env.PATH}`,
           REAL_NODE: process.execPath,
           INTERRUPT_AT: String(boundary),
           OP_COUNT_FILE: path.join(scenario, "operation-count"),
           OP_INTERRUPT_MARKER: path.join(scenario, "interrupted"),
-        },
-      );
-      assert.notEqual(result.status, 0, `boundary ${boundary}`);
-      assert.match(result.stderr, /recovery retained/);
-      assert.equal(existsSync(review), false);
+        });
+        assert.notEqual(result.status, 0, `boundary ${boundary}`);
+        assert.match(result.stderr, /recovery retained/);
+        assert.equal(existsSync(review), false);
 
-      const backupName = readdirSync(scenario).find((file) => file.startsWith(".diagram-backup."));
-      const publishName = readdirSync(scenario).find((file) => file.startsWith(".diagram-publish."));
-      assert.ok(backupName);
-      assert.ok(publishName);
-      const backup = path.join(scenario, backupName);
-      const publish = path.join(scenario, publishName);
-      for (const [extension, oldContent] of [
-        ["svg", `old svg ${boundary}`],
-        ["png", `old png ${boundary}`],
-      ]) {
-        const contents = [`${output}.${extension}`, path.join(backup, `render.${extension}`)]
-          .filter(existsSync)
-          .map((file) => readFileSync(file, "utf8"));
-        assert.ok(contents.includes(oldContent), `${extension} boundary ${boundary}`);
-        assert.equal(existsSync(path.join(publish, `render.${extension}`)), true);
-      }
-    }));
+        const backupName = readdirSync(scenario).find((file) => file.startsWith(".diagram-backup."));
+        const publishName = readdirSync(scenario).find((file) => file.startsWith(".diagram-publish."));
+        assert.ok(backupName);
+        assert.ok(publishName);
+        const backup = path.join(scenario, backupName);
+        const publish = path.join(scenario, publishName);
+        for (const [extension, oldContent] of [
+          ["svg", `old svg ${boundary}`],
+          ["png", `old png ${boundary}`],
+        ]) {
+          const contents = [`${output}.${extension}`, path.join(backup, `render.${extension}`)]
+            .filter(existsSync)
+            .map((file) => readFileSync(file, "utf8"));
+          assert.ok(contents.includes(oldContent), `${extension} boundary ${boundary}`);
+          assert.equal(existsSync(path.join(publish, `render.${extension}`)), true);
+        }
+      }),
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -579,7 +623,9 @@ function publicationRace(tmp) {
   mkdirSync(bin);
   installFastRenderTools(bin);
   const wrapper = path.join(bin, "node");
-  writeFileSync(wrapper, `#!${process.execPath}
+  writeFileSync(
+    wrapper,
+    `#!${process.execPath}
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
@@ -601,7 +647,8 @@ if (role && process.env.RACE_MARKS && args[0] === "-e" && /renameSync|linkSync/.
 }
 const result = spawnSync(process.env.REAL_NODE, args, { stdio: "inherit" });
 process.exit(result.status ?? 1);
-`);
+`,
+  );
   chmodSync(wrapper, 0o755);
   const input = path.join(tmp, "input.d2");
   writeFileSync(input, "a -> b\n");
@@ -614,20 +661,32 @@ process.exit(result.status ?? 1);
       const child = spawn(script, ["--no-review-images", input, output], {
         cwd: tmp,
         detached: true,
-        env: { ...process.env, BASH_ENV: "/dev/null", PATH: `${bin}:${process.env.PATH}`,
-          REAL_NODE: process.execPath, RACE_ROLE: role, RACE_MARKS: tmp },
+        env: {
+          ...process.env,
+          BASH_ENV: "/dev/null",
+          PATH: `${bin}:${process.env.PATH}`,
+          REAL_NODE: process.execPath,
+          RACE_ROLE: role,
+          RACE_MARKS: tmp,
+        },
       });
       const result = { child, exited: false, stderr: "" };
       child.stdout.resume();
-      child.stderr.on("data", (data) => { result.stderr += data; });
-      child.on("exit", (code, signal) => { Object.assign(result, { exited: true, code, signal }); });
+      child.stderr.on("data", (data) => {
+        result.stderr += data;
+      });
+      child.on("exit", (code, signal) => {
+        Object.assign(result, { exited: true, code, signal });
+      });
       result.closed = new Promise((resolve) => child.on("close", resolve));
       processes.push(result);
       return result;
     },
     async cleanup() {
       for (const { child } of processes) {
-        try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
           if (error.code !== "ESRCH") throw error;
         }
       }
@@ -645,91 +704,112 @@ async function waitForPublication(predicate, description) {
   }
 }
 
-test("competing live publishers preserve originals through rollback and path aliases", { skip: !toolsAvailable, concurrency: 3 }, async (t) => {
-  await Promise.all(["absolute", "relative", "symlink"].map((alias) =>
-    t.test(alias, async (t) => {
-      const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-live-race-"));
-      const race = publicationRace(tmp);
-      try {
-        const output = path.join(tmp, "flow");
-        writeFileSync(`${output}.svg`, "old svg");
-        writeFileSync(`${output}.png`, "old png");
-        symlinkSync(tmp, path.join(tmp, "alias"), "dir");
-        const otherOutput = alias === "relative" ? "./flow" : alias === "symlink" ? path.join(tmp, "alias", "flow") : output;
-        const a = race.start("A", output);
-        await waitForPublication(() => existsSync(race.mark("A-paused")) || a.exited, "A before its SVG link");
-        assert.equal(a.exited, false, a.stderr);
-        assert.equal(existsSync(`${output}.svg`), false);
-        assert.equal(existsSync(`${output}.png`), false);
+test(
+  "competing live publishers preserve originals through rollback and path aliases",
+  { skip: !toolsAvailable, concurrency: 3 },
+  async (t) => {
+    await Promise.all(
+      ["absolute", "relative", "symlink"].map((alias) =>
+        t.test(alias, async (t) => {
+          const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-live-race-"));
+          const race = publicationRace(tmp);
+          try {
+            const output = path.join(tmp, "flow");
+            writeFileSync(`${output}.svg`, "old svg");
+            writeFileSync(`${output}.png`, "old png");
+            symlinkSync(tmp, path.join(tmp, "alias"), "dir");
+            const otherOutput =
+              alias === "relative" ? "./flow" : alias === "symlink" ? path.join(tmp, "alias", "flow") : output;
+            const a = race.start("A", output);
+            await waitForPublication(() => existsSync(race.mark("A-paused")) || a.exited, "A before its SVG link");
+            assert.equal(a.exited, false, a.stderr);
+            assert.equal(existsSync(`${output}.svg`), false);
+            assert.equal(existsSync(`${output}.png`), false);
 
-        const independent = render(["--no-review-images", race.input, path.join(tmp, "independent")],
-          { PATH: `${race.bin}:${process.env.PATH}`, REAL_NODE: process.execPath });
-        assert.equal(independent.status, 0, independent.stderr);
+            const independent = render(["--no-review-images", race.input, path.join(tmp, "independent")], {
+              PATH: `${race.bin}:${process.env.PATH}`,
+              REAL_NODE: process.execPath,
+            });
+            assert.equal(independent.status, 0, independent.stderr);
 
-        const b = race.start("B", otherOutput);
-        await waitForPublication(() => existsSync(race.mark("B-paused")) || b.exited, "B rejected or before its PNG link");
-        const bEnteredPublication = existsSync(race.mark("B-paused"));
-        if (bEnteredPublication) {
-          assert.equal(existsSync(`${output}.svg`), true);
-          assert.equal(existsSync(`${output}.png`), false);
-        }
-        writeFileSync(race.mark("A-resume"), "");
-        await a.closed;
-        if (bEnteredPublication) assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
-        writeFileSync(race.mark("B-resume"), "");
-        await b.closed;
-        const svg = existsSync(`${output}.svg`) ? readFileSync(`${output}.svg`, "utf8") : "missing";
-        const png = existsSync(`${output}.png`) ? readFileSync(`${output}.png`, "utf8") : "missing";
-        t.diagnostic(JSON.stringify({ alias, a: a.code, b: b.code, bEnteredPublication, svg, png }));
-        assert.equal(svg, "old svg", "concurrent failure must restore the original SVG");
-        assert.equal(png, "old png");
-        assert.notEqual(a.code, 0);
-        assert.notEqual(b.code, 0);
-        assert.match(b.stderr, /another renderer is publishing/);
-        assert.equal(existsSync(race.mark("B-operations")), false, "loser must not move or link either output");
-      } finally {
-        await race.cleanup();
-      }
-    }),
-  ));
-});
+            const b = race.start("B", otherOutput);
+            await waitForPublication(
+              () => existsSync(race.mark("B-paused")) || b.exited,
+              "B rejected or before its PNG link",
+            );
+            const bEnteredPublication = existsSync(race.mark("B-paused"));
+            if (bEnteredPublication) {
+              assert.equal(existsSync(`${output}.svg`), true);
+              assert.equal(existsSync(`${output}.png`), false);
+            }
+            writeFileSync(race.mark("A-resume"), "");
+            await a.closed;
+            if (bEnteredPublication) assert.equal(readFileSync(`${output}.png`, "utf8"), "old png");
+            writeFileSync(race.mark("B-resume"), "");
+            await b.closed;
+            const svg = existsSync(`${output}.svg`) ? readFileSync(`${output}.svg`, "utf8") : "missing";
+            const png = existsSync(`${output}.png`) ? readFileSync(`${output}.png`, "utf8") : "missing";
+            t.diagnostic(JSON.stringify({ alias, a: a.code, b: b.code, bEnteredPublication, svg, png }));
+            assert.equal(svg, "old svg", "concurrent failure must restore the original SVG");
+            assert.equal(png, "old png");
+            assert.notEqual(a.code, 0);
+            assert.notEqual(b.code, 0);
+            assert.match(b.stderr, /another renderer is publishing/);
+            assert.equal(existsSync(race.mark("B-operations")), false, "loser must not move or link either output");
+          } finally {
+            await race.cleanup();
+          }
+        }),
+      ),
+    );
+  },
+);
 
-test("publication lock survives a killed shell until its live child exits, then releases", { skip: !toolsAvailable }, async () => {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-lock-lifetime-"));
-  const race = publicationRace(tmp);
-  try {
-    const output = path.join(tmp, "flow");
-    writeFileSync(`${output}.svg`, "old svg");
-    writeFileSync(`${output}.png`, "old png");
-    const a = race.start("A", output);
-    await waitForPublication(() => existsSync(race.mark("A-paused")) || a.exited, "A before its SVG link");
-    assert.equal(a.exited, false, a.stderr);
-    a.child.kill("SIGKILL");
-    await waitForPublication(() => a.exited, "killed Bash owner");
-    assert.equal(a.signal, "SIGKILL");
-    const b = race.start("B", output);
-    await waitForPublication(() => b.exited || existsSync(race.mark("B-paused")), "contender while orphaned publisher is live");
-    assert.equal(b.exited, true, "must not steal the live child's lock");
-    await b.closed;
-    assert.notEqual(b.code, 0);
-    assert.match(b.stderr, /another renderer is publishing/);
-    assert.equal(existsSync(race.mark("B-operations")), false);
-    writeFileSync(race.mark("A-resume"), "");
-    await a.closed;
+test(
+  "publication lock survives a killed shell until its live child exits, then releases",
+  { skip: !toolsAvailable },
+  async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-lock-lifetime-"));
+    const race = publicationRace(tmp);
+    try {
+      const output = path.join(tmp, "flow");
+      writeFileSync(`${output}.svg`, "old svg");
+      writeFileSync(`${output}.png`, "old png");
+      const a = race.start("A", output);
+      await waitForPublication(() => existsSync(race.mark("A-paused")) || a.exited, "A before its SVG link");
+      assert.equal(a.exited, false, a.stderr);
+      a.child.kill("SIGKILL");
+      await waitForPublication(() => a.exited, "killed Bash owner");
+      assert.equal(a.signal, "SIGKILL");
+      const b = race.start("B", output);
+      await waitForPublication(
+        () => b.exited || existsSync(race.mark("B-paused")),
+        "contender while orphaned publisher is live",
+      );
+      assert.equal(b.exited, true, "must not steal the live child's lock");
+      await b.closed;
+      assert.notEqual(b.code, 0);
+      assert.match(b.stderr, /another renderer is publishing/);
+      assert.equal(existsSync(race.mark("B-operations")), false);
+      writeFileSync(race.mark("A-resume"), "");
+      await a.closed;
 
-    const retry = render(["--no-review-images", race.input, output],
-      { PATH: `${race.bin}:${process.env.PATH}`, REAL_NODE: process.execPath });
-    assert.equal(retry.status, 0, `${retry.stdout}\n${retry.stderr}`);
-    assert.match(readFileSync(`${output}.svg`, "utf8"), /<svg/);
-    assert.ok(pngDimensions(`${output}.png`).width > 0);
-    const backup = readdirSync(tmp).find((name) => name.startsWith(".diagram-backup."));
-    assert.ok(backup);
-    assert.equal(readFileSync(path.join(tmp, backup, "render.svg"), "utf8"), "old svg");
-    assert.equal(readFileSync(path.join(tmp, backup, "render.png"), "utf8"), "old png");
-  } finally {
-    await race.cleanup();
-  }
-});
+      const retry = render(["--no-review-images", race.input, output], {
+        PATH: `${race.bin}:${process.env.PATH}`,
+        REAL_NODE: process.execPath,
+      });
+      assert.equal(retry.status, 0, `${retry.stdout}\n${retry.stderr}`);
+      assert.match(readFileSync(`${output}.svg`, "utf8"), /<svg/);
+      assert.ok(pngDimensions(`${output}.png`).width > 0);
+      const backup = readdirSync(tmp).find((name) => name.startsWith(".diagram-backup."));
+      assert.ok(backup);
+      assert.equal(readFileSync(path.join(tmp, backup, "render.svg"), "utf8"), "old svg");
+      assert.equal(readFileSync(path.join(tmp, backup, "render.png"), "utf8"), "old png");
+    } finally {
+      await race.cleanup();
+    }
+  },
+);
 
 test("a failed second publication restores both prior outputs", { skip: !toolsAvailable }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-transaction-test-"));
@@ -745,18 +825,21 @@ test("a failed second publication restores both prior outputs", { skip: !toolsAv
     mkdirSync(fakeBin);
     installFastRenderTools(fakeBin);
     const fakeNode = path.join(fakeBin, "node");
-    writeFileSync(fakeNode, `#!/bin/sh
+    writeFileSync(
+      fakeNode,
+      `#!/bin/sh
 case "$2:$3:$4" in
   *linkSync*:*.diagram-publish.*/render.png:*) exit 73 ;;
 esac
 exec "$REAL_NODE" "$@"
-`);
+`,
+    );
     chmodSync(fakeNode, 0o755);
 
-    const result = render(
-      ["--review-dir", review, input, output],
-      { PATH: `${fakeBin}:${process.env.PATH}`, REAL_NODE: process.execPath },
-    );
+    const result = render(["--review-dir", review, input, output], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      REAL_NODE: process.execPath,
+    });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /recovery retained/);
     assert.equal(existsSync(review), false);
@@ -775,14 +858,11 @@ exec "$REAL_NODE" "$@"
     assert.equal(existsSync(path.join(publish, "render.png")), true);
 
     const absentOutput = path.join(tmp, "absent");
-    const absentResult = render(
-      ["--no-review-images", input, absentOutput],
-      {
-        PATH: `${fakeBin}:${process.env.PATH}`,
-        REAL_NODE: process.execPath,
-        TEST_LINK_COUNT: path.join(tmp, "absent-link-count"),
-      },
-    );
+    const absentResult = render(["--no-review-images", input, absentOutput], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      REAL_NODE: process.execPath,
+      TEST_LINK_COUNT: path.join(tmp, "absent-link-count"),
+    });
     assert.notEqual(absentResult.status, 0);
     assert.equal(existsSync(`${absentOutput}.svg`), false);
     assert.equal(existsSync(`${absentOutput}.png`), false);

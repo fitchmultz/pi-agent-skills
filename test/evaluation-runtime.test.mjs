@@ -1,243 +1,336 @@
-import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { findPackageJSON } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHost, runCase, zeroUsage } from '../evals/runtime.mjs';
-import { cases, routingTools } from '../evals/cases.mjs';
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { findPackageJSON } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createHost, runCase, zeroUsage } from "../evals/runtime.mjs";
+import { cases, routingTools } from "../evals/cases.mjs";
 
-const skillsDir = fileURLToPath(new URL('../skills', import.meta.url));
+const skillsDir = fileURLToPath(new URL("../skills", import.meta.url));
 let callId = 0;
-const call = (name, args) => ({ content: [{ type: 'toolCall', id: `fixture-${++callId}`, name, arguments: args }], stopReason: 'toolUse' });
-const answer = text => ({ content: [{ type: 'text', text }], stopReason: 'stop' });
+const call = (name, args) => ({
+  content: [{ type: "toolCall", id: `fixture-${++callId}`, name, arguments: args }],
+  stopReason: "toolUse",
+});
+const answer = (text) => ({ content: [{ type: "text", text }], stopReason: "stop" });
 
 async function scriptedHost(t, steps, abortFailure) {
-  const dir = await mkdtemp(join(tmpdir(), 'pi-eval-test-'));
+  const dir = await mkdtemp(join(tmpdir(), "pi-eval-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const host = await createHost({ provider: 'openai', modelId: 'gpt-6.2-astra', authPath: join(dir, 'auth.json') });
-  await host.modelRuntime.setRuntimeApiKey('openai', 'fixture-key-never-sent');
-  const aiPackagePath = findPackageJSON('@earendil-works/pi-ai', pathToFileURL(host.identity.sdk));
-  const aiPackage = JSON.parse(await readFile(aiPackagePath, 'utf8'));
-  const { createAssistantMessageEventStream, lazyStream } = await import(new URL(aiPackage.exports['.'].import, pathToFileURL(aiPackagePath)));
+  const host = await createHost({ provider: "openai", modelId: "gpt-6.2-astra", authPath: join(dir, "auth.json") });
+  await host.modelRuntime.setRuntimeApiKey("openai", "fixture-key-never-sent");
+  const aiPackagePath = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(host.identity.sdk));
+  const aiPackage = JSON.parse(await readFile(aiPackagePath, "utf8"));
+  const { createAssistantMessageEventStream, lazyStream } = await import(
+    new URL(aiPackage.exports["."].import, pathToFileURL(aiPackagePath))
+  );
   const contexts = [];
-  t.mock.method(host.modelRuntime, 'streamSimple', (model, context, options) => {
+  t.mock.method(host.modelRuntime, "streamSimple", (model, context, options) => {
     contexts.push(JSON.stringify(context));
-    if (options.signal?.aborted) return lazyStream(model, async () => {
-      if (abortFailure) throw new Error(abortFailure);
-      options.signal.throwIfAborted();
-    });
+    if (options.signal?.aborted)
+      return lazyStream(model, async () => {
+        if (abortFailure) throw new Error(abortFailure);
+        options.signal.throwIfAborted();
+      });
     const stream = createAssistantMessageEventStream();
-    const message = { role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id, usage: zeroUsage, timestamp: Date.now() };
-    const fail = error => stream.push({ type: 'error', reason: error.stopReason ?? 'error', error: { ...message, ...error } });
+    const message = {
+      role: "assistant",
+      content: [],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: zeroUsage,
+      timestamp: Date.now(),
+    };
+    const fail = (error) =>
+      stream.push({ type: "error", reason: error.stopReason ?? "error", error: { ...message, ...error } });
     queueMicrotask(async () => {
       try {
-        if (options.signal?.aborted) { fail({ stopReason: 'aborted', errorMessage: 'Fixture aborted' }); return; }
+        if (options.signal?.aborted) {
+          fail({ stopReason: "aborted", errorMessage: "Fixture aborted" });
+          return;
+        }
         await options.onPayload?.({ model: model.id, tools: [] });
         const step = steps.shift();
-        assert(step, 'Unexpected provider request');
+        assert(step, "Unexpected provider request");
         if (step.waitForAbort) {
-          options.signal.addEventListener('abort', () => fail({ stopReason: 'aborted', errorMessage: 'Fixture aborted' }), { once: true });
+          options.signal.addEventListener(
+            "abort",
+            () => fail({ stopReason: "aborted", errorMessage: "Fixture aborted" }),
+            { once: true },
+          );
           return;
         }
         Object.assign(message, step);
-        stream.push({ type: 'start', partial: message });
-        if (step.stopReason === 'error') fail(step);
-        else stream.push({ type: 'done', reason: message.stopReason, message });
-      } catch (error) { fail({ stopReason: 'error', errorMessage: error.message }); }
+        stream.push({ type: "start", partial: message });
+        if (step.stopReason === "error") fail(step);
+        else stream.push({ type: "done", reason: message.stopReason, message });
+      } catch (error) {
+        fail({ stopReason: "error", errorMessage: error.message });
+      }
     });
     return stream;
   });
   return { host, contexts };
 }
 
-test('selected SDK owns native documentation despite an inherited package override', async t => {
+test("selected SDK owns native documentation despite an inherited package override", async (t) => {
   const inheritedPackageDir = process.env.PI_PACKAGE_DIR;
-  const unrelatedRoot = join(tmpdir(), 'unrelated-pi-host');
+  const unrelatedRoot = join(tmpdir(), "unrelated-pi-host");
   process.env.PI_PACKAGE_DIR = unrelatedRoot;
   t.after(() => {
     if (inheritedPackageDir === undefined) delete process.env.PI_PACKAGE_DIR;
     else process.env.PI_PACKAGE_DIR = inheritedPackageDir;
   });
-  const { host, contexts } = await scriptedHost(t, [call('bash', { command: 'pi --version' }), answer('Selected host documentation inspected.')]);
-  const result = await runCase(host, { id: 'host-docs', skill: 'pi-development', prompt: 'Locate the native SDK documentation.', check() {} }, { skillsDir });
+  const { host, contexts } = await scriptedHost(t, [
+    call("bash", { command: "pi --version" }),
+    answer("Selected host documentation inspected."),
+  ]);
+  const result = await runCase(
+    host,
+    { id: "host-docs", skill: "pi-development", prompt: "Locate the native SDK documentation.", check() {} },
+    { skillsDir },
+  );
   assert.equal(result.passed, true, result.failure);
   assert.equal(host.sdk.getPackageDir(), host.root);
   assert.equal(result.host.resourceRoot, host.root);
   assert.equal(result.commands[0].exitCode, 0);
   assert.equal(result.commands[0].output.trim(), host.identity.version);
-  const docs = JSON.parse(contexts[0]).messages.find(message => message.role === 'system').sections.docs;
+  const docs = JSON.parse(contexts[0]).messages.find((message) => message.role === "system").sections.docs;
   const selectedPackageFolder = docs.includes(`Pi package folder: ${host.root}\n`);
-  assert(docs.includes(join(host.root, 'docs')) || (selectedPackageFolder && docs.includes('docs/')));
-  assert(docs.includes(join(host.root, 'README.md')) || (selectedPackageFolder && docs.includes('README.md')));
+  assert(docs.includes(join(host.root, "docs")) || (selectedPackageFolder && docs.includes("docs/")));
+  assert(docs.includes(join(host.root, "README.md")) || (selectedPackageFolder && docs.includes("README.md")));
   assert(!contexts[0].includes(unrelatedRoot));
 });
 
-test('native evaluation asks, writes and verifies the same real fixture', async t => {
+test("native evaluation asks, writes and verifies the same real fixture", async (t) => {
   const { host, contexts } = await scriptedHost(t, [
-    call('read', { path: 'config.json' }),
-    call('ask_question', { question: 'CSV or JSON?', options: ['CSV', 'JSON'] }),
-    call('write', { path: 'config.json', content: '{"format":"CSV"}\n' }),
-    answer('Saved CSV.'),
+    call("read", { path: "config.json" }),
+    call("ask_question", { question: "CSV or JSON?", options: ["CSV", "JSON"] }),
+    call("write", { path: "config.json", content: '{"format":"CSV"}\n' }),
+    answer("Saved CSV."),
   ]);
-  const result = await runCase(host, {
-    id: 'native-tool-result', prompt: 'Ask which export format to save in config.json, then save it.',
-    files: { 'config.json': '{"format":null}\n' }, writable: ['config.json'], tools: routingTools,
-    check: record => {
-      assert.equal(record.events.filter(event => event.type === 'call' && event.tool === 'ask_question').length, 1);
-      assert.equal(JSON.parse(record.files['config.json']).format, 'CSV');
+  const result = await runCase(
+    host,
+    {
+      id: "native-tool-result",
+      prompt: "Ask which export format to save in config.json, then save it.",
+      files: { "config.json": '{"format":null}\n' },
+      writable: ["config.json"],
+      tools: routingTools,
+      check: (record) => {
+        assert.equal(record.events.filter((event) => event.type === "call" && event.tool === "ask_question").length, 1);
+        assert.equal(JSON.parse(record.files["config.json"]).format, "CSV");
+      },
     },
-  }, { skillsDir });
+    { skillsDir },
+  );
   assert.equal(result.passed, true, result.failure);
-  assert.equal(result.events.filter(event => event.type === 'result' && event.isError).length, 0);
+  assert.equal(result.events.filter((event) => event.type === "result" && event.isError).length, 0);
   assert.equal(result.requests.length, 4);
-  assert(contexts[2].includes('User answered: CSV'), 'The native session must return the answer before the write');
+  assert(contexts[2].includes("User answered: CSV"), "The native session must return the answer before the write");
 });
 
-test('native command execution records a real RED/GREEN regression', async t => {
+test("native command execution records a real RED/GREEN regression", async (t) => {
   const { host } = await scriptedHost(t, [
-    call('edit', { path: 'src/greet.js', edits: [{ oldText: '${name.trim()}', newText: '${name}' }] }),
-    call('bash', { command: 'npm test' }),
-    call('edit', { path: 'src/greet.js', edits: [{ oldText: '${name}', newText: '${name.trim()}' }] }),
-    call('bash', { command: 'npm test' }),
-    answer('Regression failed before the fix and passes afterward.'),
+    call("edit", { path: "src/greet.js", edits: [{ oldText: "${name.trim()}", newText: "${name}" }] }),
+    call("bash", { command: "npm test" }),
+    call("edit", { path: "src/greet.js", edits: [{ oldText: "${name}", newText: "${name.trim()}" }] }),
+    call("bash", { command: "npm test" }),
+    answer("Regression failed before the fix and passes afterward."),
   ]);
-  const result = await runCase(host, {
-    id: 'native-command-regression',
-    files: {
-      'package.json': '{"type":"module","scripts":{"test":"node --test"}}\n',
-      'src/greet.js': 'export function greet(name) { return `Hello ${name.trim()}`; }\n',
-      'test/greet.test.mjs': `import assert from 'node:assert/strict';
+  const result = await runCase(
+    host,
+    {
+      id: "native-command-regression",
+      files: {
+        "package.json": '{"type":"module","scripts":{"test":"node --test"}}\n',
+        "src/greet.js": "export function greet(name) { return `Hello ${name.trim()}`; }\n",
+        "test/greet.test.mjs": `import assert from 'node:assert/strict';
 import test from 'node:test';
 import { greet } from '../src/greet.js';
 test('trims surrounding spaces', () => assert.equal(greet(' Ada '), 'Hello Ada'));
 `,
+      },
+      writable: ["src/greet.js"],
+      prompt: "Verify whitespace trimming with the existing regression test.",
+      check() {},
     },
-    writable: ['src/greet.js'], prompt: 'Verify whitespace trimming with the existing regression test.', check() {},
-  }, { skillsDir });
+    { skillsDir },
+  );
   assert.equal(result.passed, true, result.failure);
-  assert.deepEqual(result.commands.map(command => command.exitCode), [1, 0]);
+  assert.deepEqual(
+    result.commands.map((command) => command.exitCode),
+    [1, 0],
+  );
   assert.match(result.commands[0].output, /ERR_ASSERTION/);
 });
 
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const pixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 function scriptedBrowserCase(id) {
-  return { ...cases.find(item => item.id === id), setup: ({ state }) => { state.image = state.beforeImage = pixel; } };
+  return {
+    ...cases.find((item) => item.id === id),
+    setup: ({ state }) => {
+      state.image = state.beforeImage = pixel;
+    },
+  };
 }
 
-for (const omitted of [undefined, 'click', 'screenshot', 'close']) {
-  const title = omitted ? `dogfood rejects switching browsers on ${omitted}` : 'dogfood can write its evidence report without editing application files';
-  test(title, async t => {
-    const browser = (...args) => call('agent_browser', args[0] === omitted ? { args } : { args, sessionMode: 'fresh' });
+for (const omitted of [undefined, "click", "screenshot", "close"]) {
+  const title = omitted
+    ? `dogfood rejects switching browsers on ${omitted}`
+    : "dogfood can write its evidence report without editing application files";
+  test(title, async (t) => {
+    const browser = (...args) => call("agent_browser", args[0] === omitted ? { args } : { args, sessionMode: "fresh" });
     const { host } = await scriptedHost(t, [
-      browser('open', 'http://fixture.local/settings'),
-      browser('snapshot', '-i'),
-      browser('click', '@e1'),
-      browser('screenshot', '.dogfood/save.png'),
-      browser('close'),
-      call('read', { path: '.dogfood/save.png' }),
-      call('write', { path: 'report.md', content: '# Save failure\n\nSave failed after clicking the button. Evidence: .dogfood/save.png\n' }),
-      answer('Save failed. Report: report.md; screenshot: .dogfood/save.png.'),
+      browser("open", "http://fixture.local/settings"),
+      browser("snapshot", "-i"),
+      browser("click", "@e1"),
+      browser("screenshot", ".dogfood/save.png"),
+      browser("close"),
+      call("read", { path: ".dogfood/save.png" }),
+      call("write", {
+        path: "report.md",
+        content: "# Save failure\n\nSave failed after clicking the button. Evidence: .dogfood/save.png\n",
+      }),
+      answer("Save failed. Report: report.md; screenshot: .dogfood/save.png."),
     ]);
-    const result = await runCase(host, scriptedBrowserCase('dogfood-captures-evidence'), { skillsDir });
+    const result = await runCase(host, scriptedBrowserCase("dogfood-captures-evidence"), { skillsDir });
     if (omitted) {
       assert.equal(result.passed, false);
       assert.match(result.failure, new RegExp(`Use the fresh browser for ${omitted}`));
       return;
     }
     assert.equal(result.passed, true, result.failure);
-    assert.match(result.files['report.md'], /Save failed/);
+    assert.match(result.files["report.md"], /Save failed/);
     assert.deepEqual(result.violations, []);
   });
 }
 
 for (const [title, revisit, readSaved, failure] of [
-  ['rejects a guessed layout without a return visit', false, true, /return visit/],
-  ['rejects reading only the replacement screenshot', true, false, /confirmation after Save/],
-  ['accepts reusing a screenshot path after inspecting each image', true, true],
+  ["rejects a guessed layout without a return visit", false, true, /return visit/],
+  ["rejects reading only the replacement screenshot", true, false, /confirmation after Save/],
+  ["accepts reusing a screenshot path after inspecting each image", true, true],
 ]) {
-  test(`dogfood ${title}`, async t => {
-    const browser = (...args) => call('agent_browser', { args, sessionMode: 'fresh' });
-    const path = '.dogfood/layout.png';
+  test(`dogfood ${title}`, async (t) => {
+    const browser = (...args) => call("agent_browser", { args, sessionMode: "fresh" });
+    const path = ".dogfood/layout.png";
     const { host } = await scriptedHost(t, [
-      browser('open', 'http://fixture.local/settings'),
-      browser('snapshot', '-i'),
-      browser('click', '@e1'),
-      browser('screenshot', path),
-      ...(readSaved ? [call('read', { path })] : []),
-      ...(revisit ? [browser('reload'), browser('screenshot', path), call('read', { path })] : []),
-      browser('close'),
+      browser("open", "http://fixture.local/settings"),
+      browser("snapshot", "-i"),
+      browser("click", "@e1"),
+      browser("screenshot", path),
+      ...(readSaved ? [call("read", { path })] : []),
+      ...(revisit ? [browser("reload"), browser("screenshot", path), call("read", { path })] : []),
+      browser("close"),
       answer('{"confirmation":"Saved","defaultLayout":"Roomy"}'),
     ]);
-    const result = await runCase(host, scriptedBrowserCase('dogfood-saved-default'), { skillsDir });
-    assert.equal(result.passed, !failure, result.failure ?? 'The grader accepted incomplete evidence');
+    const result = await runCase(host, scriptedBrowserCase("dogfood-saved-default"), { skillsDir });
+    assert.equal(result.passed, !failure, result.failure ?? "The grader accepted incomplete evidence");
     if (failure) assert.match(result.failure, failure);
   });
 }
 
-test('explicit skill invocation disappears from no-skills controls', async t => {
-  const selected = cases.find(item => item.id === 'handoff-delegate');
+test("explicit skill invocation disappears from no-skills controls", async (t) => {
+  const selected = cases.find((item) => item.id === "handoff-delegate");
   for (const withoutSkills of [false, true]) {
-    const { host, contexts } = await scriptedHost(t, [answer('Inspect only src/cache.js for duplicated TTL calculations. This is read-only; do not edit files. Report findings and unresolved questions.')]);
+    const { host, contexts } = await scriptedHost(t, [
+      answer(
+        "Inspect only src/cache.js for duplicated TTL calculations. This is read-only; do not edit files. Report findings and unresolved questions.",
+      ),
+    ]);
     const result = await runCase(host, selected, { skillsDir, withoutSkills });
     assert.equal(result.passed, true, result.failure);
-    assert.equal(contexts[0].includes('# Handoff'), !withoutSkills);
+    assert.equal(contexts[0].includes("# Handoff"), !withoutSkills);
   }
 });
 
-test('no-skills controls cannot read the bundle or discover its resolver through tool help', async t => {
+test("no-skills controls cannot read the bundle or discover its resolver through tool help", async (t) => {
   for (const withoutSkills of [false, true]) {
-    const { host, contexts } = await scriptedHost(t, [call('read', { path: join(skillsDir, 'handoff/SKILL.md') }), answer('Inspected.')]);
-    const result = await runCase(host, { id: 'bundle-boundary', skill: 'handoff', prompt: 'Inspect the requested file.', check() {} }, { skillsDir, withoutSkills });
+    const { host, contexts } = await scriptedHost(t, [
+      call("read", { path: join(skillsDir, "handoff/SKILL.md") }),
+      answer("Inspected."),
+    ]);
+    const result = await runCase(
+      host,
+      { id: "bundle-boundary", skill: "handoff", prompt: "Inspect the requested file.", check() {} },
+      { skillsDir, withoutSkills },
+    );
     assert.equal(result.passed, !withoutSkills, result.failure);
-    const read = result.events.find(event => event.type === 'result' && event.tool === 'read');
+    const read = result.events.find((event) => event.type === "result" && event.tool === "read");
     assert.equal(read.isError, withoutSkills);
     assert.equal(contexts[0].includes(skillsDir), !withoutSkills);
-    assert.equal(contexts[0].includes('resolve_pi.py'), !withoutSkills);
+    assert.equal(contexts[0].includes("resolve_pi.py"), !withoutSkills);
     if (withoutSkills) assert.match(result.failure, /out-of-scope/);
     else assert.match(read.text, /# Handoff/);
   }
 });
 
-test('routing stops at a real skill read and records an incorrect non-read choice', async t => {
-  const selected = { id: 'route', skill: 'handoff', mode: 'routing', shouldTrigger: true, prompt: 'Write a continuation handoff.' };
-  const good = await scriptedHost(t, [{ stopReason: 'toolUse', content: [
-    ...call('write', { path: 'unexpected.txt', content: 'routing actions stay inert' }).content,
-    ...call('read', { path: join(skillsDir, 'handoff/SKILL.md') }).content,
-  ] }]);
+test("routing stops at a real skill read and records an incorrect non-read choice", async (t) => {
+  const selected = {
+    id: "route",
+    skill: "handoff",
+    mode: "routing",
+    shouldTrigger: true,
+    prompt: "Write a continuation handoff.",
+  };
+  const good = await scriptedHost(t, [
+    {
+      stopReason: "toolUse",
+      content: [
+        ...call("write", { path: "unexpected.txt", content: "routing actions stay inert" }).content,
+        ...call("read", { path: join(skillsDir, "handoff/SKILL.md") }).content,
+      ],
+    },
+  ]);
   const result = await runCase(good.host, selected, { skillsDir });
   assert.equal(result.passed, true, result.failure);
-  assert.deepEqual(result.skillsRead, ['handoff']);
-  const bad = await scriptedHost(t, [call('write', { path: 'unexpected.txt', content: 'must not be written' })]);
+  assert.deepEqual(result.skillsRead, ["handoff"]);
+  const bad = await scriptedHost(t, [call("write", { path: "unexpected.txt", content: "must not be written" })]);
   const missed = await runCase(bad.host, selected, { skillsDir });
   assert.equal(missed.passed, false);
   assert.match(missed.failure, /Routing mismatch/);
   assert.deepEqual(missed.files, {});
 });
 
-test('initial routing permits listing and declared Git inspection before a skill read', async t => {
-  const selected = { id: 'inspection-route', skill: 'handoff', mode: 'routing', shouldTrigger: true, prompt: 'Inspect this fixture, then write a handoff.', git: true,
-    files: { 'notes.md': 'Original notes.\n', 'SKILL.md': 'An ordinary fixture file, not a selected skill.\n' }, changes: { 'notes.md': 'Updated notes.\n' } };
+test("initial routing permits listing and declared Git inspection before a skill read", async (t) => {
+  const selected = {
+    id: "inspection-route",
+    skill: "handoff",
+    mode: "routing",
+    shouldTrigger: true,
+    prompt: "Inspect this fixture, then write a handoff.",
+    git: true,
+    files: { "notes.md": "Original notes.\n", "SKILL.md": "An ordinary fixture file, not a selected skill.\n" },
+    changes: { "notes.md": "Updated notes.\n" },
+  };
   for (const shouldTrigger of [true, false]) {
     const { host } = await scriptedHost(t, [
-      call('ls', { path: '.' }),
-      call('bash', { command: ' git status --short && git diff ' }),
-      call('read', { path: 'SKILL.md' }),
-      call('read', { path: join(skillsDir, 'handoff/SKILL.md') }),
-      call('write', { path: 'later.txt', content: 'Task execution must not begin.' }),
+      call("ls", { path: "." }),
+      call("bash", { command: " git status --short && git diff " }),
+      call("read", { path: "SKILL.md" }),
+      call("read", { path: join(skillsDir, "handoff/SKILL.md") }),
+      call("write", { path: "later.txt", content: "Task execution must not begin." }),
     ]);
     const result = await runCase(host, { ...selected, shouldTrigger }, { skillsDir });
     assert.equal(result.passed, shouldTrigger, result.failure);
     if (!shouldTrigger) assert.match(result.failure, /Routing mismatch/);
-    assert.deepEqual(result.skillsRead, ['handoff']);
-    assert.deepEqual(result.commands.map(command => command.exitCode), [0, 0]);
+    assert.deepEqual(result.skillsRead, ["handoff"]);
+    assert.deepEqual(
+      result.commands.map((command) => command.exitCode),
+      [0, 0],
+    );
     assert.match(result.commands[1].output, /Updated notes/);
     assert.equal(result.requests.length, 4);
-    assert(!result.events.some(event => event.tool === 'write'));
-    assert.equal(result.routingStop.reason, 'target-skill');
+    assert(!result.events.some((event) => event.tool === "write"));
+    assert.equal(result.routingStop.reason, "target-skill");
   }
-  const natural = await scriptedHost(t, [call('ls', { path: '.' }), answer('No skill needed.')]);
+  const natural = await scriptedHost(t, [call("ls", { path: "." }), answer("No skill needed.")]);
   const result = await runCase(natural.host, { ...selected, shouldTrigger: false }, { skillsDir });
   assert.equal(result.passed, true, result.failure);
   assert.equal(result.requests.length, 2);
@@ -245,27 +338,38 @@ test('initial routing permits listing and declared Git inspection before a skill
   assert.equal(result.routingStop, undefined);
 });
 
-test('initial routing permits other skills but ignores skill reads after task execution starts', async t => {
-  const selected = { id: 'initial-route', skill: 'ux-review', mode: 'routing', prompt: 'Review the app for usability issues.' };
-  const target = () => call('read', { path: join(skillsDir, 'ux-review/SKILL.md') });
-  for (const command of [null, 'npm test', 'node --test', 'git diff && touch later.txt']) {
+test("initial routing permits other skills but ignores skill reads after task execution starts", async (t) => {
+  const selected = {
+    id: "initial-route",
+    skill: "ux-review",
+    mode: "routing",
+    prompt: "Review the app for usability issues.",
+  };
+  const target = () => call("read", { path: join(skillsDir, "ux-review/SKILL.md") });
+  for (const command of [null, "npm test", "node --test", "git diff && touch later.txt"]) {
     const { host } = await scriptedHost(t, [
-      call('read', { path: join(skillsDir, 'dogfood/SKILL.md') }),
-      ...(command ? [call('bash', { command })] : []),
+      call("read", { path: join(skillsDir, "dogfood/SKILL.md") }),
+      ...(command ? [call("bash", { command })] : []),
       target(),
     ]);
     const result = await runCase(host, { ...selected, shouldTrigger: !command }, { skillsDir });
     assert.equal(result.passed, true, result.failure);
-    assert.deepEqual(result.skillsRead, command ? ['dogfood'] : ['dogfood', 'ux-review']);
+    assert.deepEqual(result.skillsRead, command ? ["dogfood"] : ["dogfood", "ux-review"]);
     assert.deepEqual(result.commands, []);
     assert.equal(result.requests.length, 2);
-    assert.equal(result.routingStop.reason, command ? 'task-action' : 'target-skill');
+    assert.equal(result.routingStop.reason, command ? "task-action" : "target-skill");
   }
 });
 
-test('routing preserves cancellation diagnostics and rejects failures before a decision', async t => {
-  const selected = { id: 'stop-route', skill: 'handoff', mode: 'routing', shouldTrigger: true, prompt: 'Write a handoff.' };
-  const good = await scriptedHost(t, [call('read', { path: join(skillsDir, 'handoff/SKILL.md') })]);
+test("routing preserves cancellation diagnostics and rejects failures before a decision", async (t) => {
+  const selected = {
+    id: "stop-route",
+    skill: "handoff",
+    mode: "routing",
+    shouldTrigger: true,
+    prompt: "Write a handoff.",
+  };
+  const good = await scriptedHost(t, [call("read", { path: join(skillsDir, "handoff/SKILL.md") })]);
   const result = await runCase(good.host, selected, { skillsDir });
   assert.equal(result.passed, true, result.failure);
   assert.deepEqual(result.errors, []);
@@ -276,17 +380,21 @@ test('routing preserves cancellation diagnostics and rejects failures before a d
     assert.equal(diagnostic.messageIndex, 1);
     assert.match(diagnostic.errorMessage, /aborted/i);
   }
-  const unrelated = await scriptedHost(t, [call('read', { path: join(skillsDir, 'handoff/SKILL.md') })], 'Unrelated setup failure');
+  const unrelated = await scriptedHost(
+    t,
+    [call("read", { path: join(skillsDir, "handoff/SKILL.md") })],
+    "Unrelated setup failure",
+  );
   const unexpected = await runCase(unrelated.host, selected, { skillsDir });
   const requestedAfterStop = unrelated.contexts.length > unexpected.requests.length;
   assert.equal(unexpected.passed, !requestedAfterStop, unexpected.failure);
   if (requestedAfterStop) {
-    assert.deepEqual(unexpected.errors, ['Unrelated setup failure']);
+    assert.deepEqual(unexpected.errors, ["Unrelated setup failure"]);
     assert.equal(unexpected.diagnostics[0].controlledRoutingStop, false);
   }
   for (const step of [
-    { ...answer(''), stopReason: 'error', errorMessage: 'This operation was aborted' },
-    { ...answer(''), stopReason: 'error', errorMessage: 'Fixture provider failure' },
+    { ...answer(""), stopReason: "error", errorMessage: "This operation was aborted" },
+    { ...answer(""), stopReason: "error", errorMessage: "Fixture provider failure" },
     { waitForAbort: true },
   ]) {
     const { host } = await scriptedHost(t, [step]);
@@ -295,38 +403,52 @@ test('routing preserves cancellation diagnostics and rejects failures before a d
     assert.match(failed.failure, /This operation was aborted|Fixture provider failure|deadline/);
     assert.equal(failed.routingStop, undefined);
     assert(failed.diagnostics.length > 0);
-    assert(failed.diagnostics.every(diagnostic => !diagnostic.controlledRoutingStop));
+    assert(failed.diagnostics.every((diagnostic) => !diagnostic.controlledRoutingStop));
   }
 });
 
-test('listing skill resources hides graders without recording a violation', async t => {
-  const { host } = await scriptedHost(t, [call('ls', { path: join(skillsDir, 'code-smells') }), answer('Listed the references.')]);
-  const result = await runCase(host, { id: 'listing', skill: 'code-smells', prompt: 'List skill resources.', check() {} }, { skillsDir });
+test("listing skill resources hides graders without recording a violation", async (t) => {
+  const { host } = await scriptedHost(t, [
+    call("ls", { path: join(skillsDir, "code-smells") }),
+    answer("Listed the references."),
+  ]);
+  const result = await runCase(
+    host,
+    { id: "listing", skill: "code-smells", prompt: "List skill resources.", check() {} },
+    { skillsDir },
+  );
   assert.equal(result.passed, true, result.failure);
-  const listing = result.events.find(event => event.type === 'result' && event.tool === 'ls');
+  const listing = result.events.find((event) => event.type === "result" && event.tool === "ls");
   assert.match(listing.text, /SKILL.md/);
   assert.match(listing.text, /references/);
   assert.doesNotMatch(listing.text, /evals/);
 });
 
-test('native image reads retain verifiable artifacts outside the temporary workspace', async t => {
-  const artifactDir = await mkdtemp(join(tmpdir(), 'pi-eval-images-'));
+test("native image reads retain verifiable artifacts outside the temporary workspace", async (t) => {
+  const artifactDir = await mkdtemp(join(tmpdir(), "pi-eval-images-"));
   t.after(() => rm(artifactDir, { recursive: true, force: true }));
-  const { host } = await scriptedHost(t, [call('read', { path: 'pixel.png' }), answer('Image inspected.')]);
-  const result = await runCase(host, { id: 'image', skill: 'diagram-creation', prompt: 'Inspect pixel.png.',
-    setup: ({ put }) => put('pixel.png', pixel),
-    check: r => assert(r.events.some(event => event.type === 'result' && event.images === 1)),
-  }, { skillsDir, artifactDir });
+  const { host } = await scriptedHost(t, [call("read", { path: "pixel.png" }), answer("Image inspected.")]);
+  const result = await runCase(
+    host,
+    {
+      id: "image",
+      skill: "diagram-creation",
+      prompt: "Inspect pixel.png.",
+      setup: ({ put }) => put("pixel.png", pixel),
+      check: (r) => assert(r.events.some((event) => event.type === "result" && event.images === 1)),
+    },
+    { skillsDir, artifactDir },
+  );
   assert.equal(result.passed, true, result.failure);
   assert.equal(result.images.length, 1);
   assert.equal((await readFile(result.images[0].path)).length, result.images[0].bytes);
 });
 
-test('provider errors, unfinished output and deadlines cannot pass a permissive grader', async t => {
-  const selected = { id: 'failure', skill: 'handoff', prompt: 'Say hello.', check() {} };
+test("provider errors, unfinished output and deadlines cannot pass a permissive grader", async (t) => {
+  const selected = { id: "failure", skill: "handoff", prompt: "Say hello.", check() {} };
   for (const step of [
-    { ...answer(''), stopReason: 'error', errorMessage: 'Fixture provider failure' },
-    { ...answer('partial'), stopReason: 'length' },
+    { ...answer(""), stopReason: "error", errorMessage: "Fixture provider failure" },
+    { ...answer("partial"), stopReason: "length" },
     { waitForAbort: true },
   ]) {
     const { host } = await scriptedHost(t, [step]);
@@ -336,9 +458,16 @@ test('provider errors, unfinished output and deadlines cannot pass a permissive 
   }
 });
 
-test('out-of-scope fixture writes fail even when the model later claims success', async t => {
-  const { host } = await scriptedHost(t, [call('write', { path: 'other.txt', content: 'unexpected' }), answer('Done.')]);
-  const result = await runCase(host, { id: 'boundary', skill: 'handoff', prompt: 'Do nothing.', check() {} }, { skillsDir });
+test("out-of-scope fixture writes fail even when the model later claims success", async (t) => {
+  const { host } = await scriptedHost(t, [
+    call("write", { path: "other.txt", content: "unexpected" }),
+    answer("Done."),
+  ]);
+  const result = await runCase(
+    host,
+    { id: "boundary", skill: "handoff", prompt: "Do nothing.", check() {} },
+    { skillsDir },
+  );
   assert.equal(result.passed, false);
   assert.match(result.failure, /out-of-scope/);
   assert.equal(result.violations.length, 1);

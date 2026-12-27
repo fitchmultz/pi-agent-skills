@@ -95,8 +95,10 @@ export async function readTogether(reads) {
     const terminal = errors.find((error) => !(error instanceof QueryError) || !error.retryable);
     const limits = errors.filter((error) => error.rateLimit);
     // Preserve the longest reported pause when more than one request was limited.
-    const latest = limits.reduce((last, error) => !last ||
-      error.rateLimit.notBefore > last.rateLimit.notBefore ? error : last, null);
+    const latest = limits.reduce(
+      (last, error) => (!last || error.rateLimit.notBefore > last.rateLimit.notBefore ? error : last),
+      null,
+    );
     const auth = errors.find((error) => error.authError);
     throw terminal ?? latest ?? auth ?? errors[0];
   }
@@ -127,10 +129,12 @@ export function responsePages(stdout) {
   return blocks.filter(Boolean).map((block) => {
     const [head, ...body] = block.split(/\r?\n\r?\n/);
     const [line, ...fields] = head.split(/\r?\n/);
-    const headers = new Map(fields.map((field) => {
-      const colon = field.indexOf(":");
-      return [field.slice(0, colon).toLowerCase(), field.slice(colon + 1).trim()];
-    }));
+    const headers = new Map(
+      fields.map((field) => {
+        const colon = field.indexOf(":");
+        return [field.slice(0, colon).toLowerCase(), field.slice(colon + 1).trim()];
+      }),
+    );
     return { status: Number(/^HTTP\/[\d.]+ (\d{3})\b/.exec(line)?.[1]), headers, body: parseJSON(body.join("\n\n")) };
   });
 }
@@ -159,9 +163,10 @@ export function samlSsoOf({ status, headers, body }, graphqlErrors = []) {
   const required = /\brequired\b/i.test(ssoHeader);
   const messages = [body?.message, ...graphqlErrors.map((error) => error.message)].filter(Boolean);
   const samlMessage = messages.find((message) => /\bsaml\b/i.test(message));
-  const isSaml = (status === 403 && (required || Boolean(samlMessage))) ||
-    (graphqlErrors.length > 0 && (Boolean(samlMessage) ||
-      (required && graphqlErrors.some((error) => error.type === "FORBIDDEN"))));
+  const isSaml =
+    (status === 403 && (required || Boolean(samlMessage))) ||
+    (graphqlErrors.length > 0 &&
+      (Boolean(samlMessage) || (required && graphqlErrors.some((error) => error.type === "FORBIDDEN"))));
   if (!isSaml) return undefined;
   return { url, header: ssoHeader || null, message: samlMessage ?? messages[0] ?? null };
 }
@@ -169,16 +174,15 @@ export function samlSsoOf({ status, headers, body }, graphqlErrors = []) {
 export function rateLimitOf({ status, headers, body }, graphqlErrors = [], now = Date.now()) {
   if (status !== 403 && status !== 429 && !(status === 200 && graphqlErrors.length)) return;
   if (samlSsoOf({ status, headers, body }, graphqlErrors)) return;
-  const reset = headers.get("x-ratelimit-remaining") === "0"
-    ? headerTime(headers.get("x-ratelimit-reset")) : undefined;
+  const reset = headers.get("x-ratelimit-remaining") === "0" ? headerTime(headers.get("x-ratelimit-reset")) : undefined;
   const after = retryAfterTime(headers.get("retry-after"), now);
   const messages = [body?.message, ...graphqlErrors.map((error) => error.message)];
   const primaryMessage = /^API rate limit exceeded\b/i.test(body?.message ?? "");
-  const secondary = messages.some((message) => /\b(?:secondary rate limit|abuse detection)\b/i.test(message ?? "")) ||
+  const secondary =
+    messages.some((message) => /\b(?:secondary rate limit|abuse detection)\b/i.test(message ?? "")) ||
     ((status === 403 || status === 429) && after !== undefined && reset === undefined && !primaryMessage);
   // A plain 403 can also mean insufficient permissions, even when quota is low.
-  const quotaError = graphqlErrors.some((error) => error.type === "RATE_LIMITED") ||
-    primaryMessage || status === 429;
+  const quotaError = graphqlErrors.some((error) => error.type === "RATE_LIMITED") || primaryMessage || status === 429;
   if (!secondary && !quotaError) return;
   if (!secondary && reset === undefined && after === undefined) return;
   const kind = secondary ? "secondary" : reset !== undefined ? "primary" : null;
@@ -231,8 +235,15 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
      */
     onRateLimit(rateLimit, { once = false, timedOut = false, timeout = 0 } = {}) {
       const description = formatRateLimit(rateLimit);
-      if (once) return { action: "abort", kind: "queryFailed", description, message: `GitHub query failed: ${description}` };
-      if (timedOut) return { action: "abort", kind: "timeout", description, message: `timed out after ${timeout} s; ${description}` };
+      if (once)
+        return { action: "abort", kind: "queryFailed", description, message: `GitHub query failed: ${description}` };
+      if (timedOut)
+        return {
+          action: "abort",
+          kind: "timeout",
+          description,
+          message: `timed out after ${timeout} s; ${description}`,
+        };
       const untilReset = (rateLimit.notBefore - now()) / 1000;
       let waitSeconds = untilReset > 0 ? untilReset : interval;
       if (rateLimit.kind === "secondary") {
@@ -260,9 +271,7 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
         authFailures++;
         const gaveUp = !error.retryable || once || authFailures > 1;
         if (gaveUp || timedOut) {
-          const reason = gaveUp
-            ? "GitHub query failed"
-            : `timed out after ${timeout} s; GitHub query failed`;
+          const reason = gaveUp ? "GitHub query failed" : `timed out after ${timeout} s; GitHub query failed`;
           return {
             action: "abort",
             kind: gaveUp ? "queryFailed" : "timeout",
@@ -376,7 +385,10 @@ function findGraphqlNextCursor(node) {
 }
 
 function firstLine(text, maxLength = 240) {
-  return String(text ?? "").trim().split(/\r?\n/, 1)[0].slice(0, maxLength);
+  return String(text ?? "")
+    .trim()
+    .split(/\r?\n/, 1)[0]
+    .slice(0, maxLength);
 }
 
 function formatSamlMessage(sso, fallback) {
@@ -402,14 +414,17 @@ function formatSamlMessage(sso, fallback) {
  *   cliTimeoutMs?: number,
  * }} [options]
  */
-export function createGhClient(executable, {
-  env = process.env,
-  host,
-  apiBaseUrl,
-  agent: providedAgent,
-  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
-  cliTimeoutMs = timeoutMs,
-} = {}) {
+export function createGhClient(
+  executable,
+  {
+    env = process.env,
+    host,
+    apiBaseUrl,
+    agent: providedAgent,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    cliTimeoutMs = timeoutMs,
+  } = {},
+) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
   const ghHost = (host ?? env.GH_HOST)?.trim().toLowerCase();
@@ -427,9 +442,8 @@ export function createGhClient(executable, {
   function getAgent() {
     if (providedAgent) return providedAgent;
     if (!ownedAgent) {
-      ownedAgent = baseUrl.protocol === "http:"
-        ? new http.Agent({ keepAlive: true })
-        : new https.Agent({ keepAlive: true });
+      ownedAgent =
+        baseUrl.protocol === "http:" ? new http.Agent({ keepAlive: true }) : new https.Agent({ keepAlive: true });
     }
     return ownedAgent;
   }
@@ -451,15 +465,24 @@ export function createGhClient(executable, {
       });
       let stdout = "";
       let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-      child.on("error", (error) => reject(error.name === "AbortError"
-        ? new QueryError(`GitHub CLI "${executable}" timed out after ${cliTimeoutMs} ms`, { retryable })
-        : new QueryError(`cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => {
+        stderr += chunk;
+      });
+      child.on("error", (error) =>
+        reject(
+          error.name === "AbortError"
+            ? new QueryError(`GitHub CLI "${executable}" timed out after ${cliTimeoutMs} ms`, { retryable })
+            : new QueryError(`cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false }),
+        ),
+      );
       if (child.stdin) {
         // If the CLI exits early, report its exit status and error output.
         child.stdin.on("error", (error) => {
-          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`, { retryable }));
+          if (error.code !== "EPIPE")
+            reject(new QueryError(`cannot write to "${executable}": ${error.message}`, { retryable }));
         });
         child.stdin.end(input);
       }
@@ -545,76 +568,88 @@ export function createGhClient(executable, {
         fn(value);
       };
 
-      const req = mod.request(url, {
-        method,
-        agent: getAgent(),
-        headers,
-      }, (res) => {
-        const status = res.statusCode ?? 0;
-        const responseHeaders = normalizeHeaders(res.headers);
+      const req = mod.request(
+        url,
+        {
+          method,
+          agent: getAgent(),
+          headers,
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          const responseHeaders = normalizeHeaders(res.headers);
 
-        const isRedirect = status === 301 || status === 302 || status === 307 || status === 308;
-        const location = responseHeaders.get("location");
-        if (isRedirect && location && (method === "GET" || status === 307 || status === 308)) {
-          res.resume();
-          if (redirectCount >= MAX_REDIRECTS) {
-            done(reject, new QueryError(`GitHub API ${method} ${url.pathname} exceeded ${MAX_REDIRECTS} redirects`));
+          const isRedirect = status === 301 || status === 302 || status === 307 || status === 308;
+          const location = responseHeaders.get("location");
+          if (isRedirect && location && (method === "GET" || status === 307 || status === 308)) {
+            res.resume();
+            if (redirectCount >= MAX_REDIRECTS) {
+              done(reject, new QueryError(`GitHub API ${method} ${url.pathname} exceeded ${MAX_REDIRECTS} redirects`));
+              return;
+            }
+            let nextUrl;
+            try {
+              nextUrl = new URL(location, url);
+            } catch {
+              done(reject, new QueryError(`GitHub API ${method} ${url.pathname} returned invalid redirect location`));
+              return;
+            }
+            if (
+              (nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:") ||
+              (url.protocol === "https:" && nextUrl.protocol !== "https:")
+            ) {
+              done(
+                reject,
+                new QueryError(
+                  `GitHub API ${method} ${url.pathname} redirected to disallowed protocol ${nextUrl.protocol}`,
+                  { retryable: false },
+                ),
+              );
+              return;
+            }
+            const nextHeaders = nextUrl.origin === baseUrl.origin ? extraHeaders : {};
+            done(resolve, requestOnce(nextUrl, { method, token, headers: nextHeaders, body }, redirectCount + 1));
             return;
           }
-          let nextUrl;
-          try {
-            nextUrl = new URL(location, url);
-          } catch {
-            done(reject, new QueryError(`GitHub API ${method} ${url.pathname} returned invalid redirect location`));
+
+          if (status === 304 || status === 204) {
+            res.resume();
+            res.on("end", () => done(resolve, { status, headers: responseHeaders, body: undefined, rawBody: "" }));
+            res.on("error", (error) =>
+              done(reject, new QueryError(`GitHub API ${method} ${url.pathname} stream error: ${error.message}`)),
+            );
             return;
           }
-          if ((nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:") ||
-              (url.protocol === "https:" && nextUrl.protocol !== "https:")) {
-            done(reject, new QueryError(`GitHub API ${method} ${url.pathname} redirected to disallowed protocol ${nextUrl.protocol}`,
-              { retryable: false }));
-            return;
+
+          const encoding = responseHeaders.get("content-encoding")?.toLowerCase().trim();
+          let stream = res;
+          if (encoding === "gzip" || encoding === "x-gzip") {
+            stream = res.pipe(createGunzip());
+          } else if (encoding === "deflate") {
+            stream = res.pipe(createInflate());
+          } else if (encoding === "br") {
+            stream = res.pipe(createBrotliDecompress());
           }
-          const nextHeaders = nextUrl.origin === baseUrl.origin ? extraHeaders : {};
-          done(resolve, requestOnce(nextUrl, { method, token, headers: nextHeaders, body }, redirectCount + 1));
-          return;
-        }
 
-        if (status === 304 || status === 204) {
-          res.resume();
-          res.on("end", () => done(resolve, { status, headers: responseHeaders, body: undefined, rawBody: "" }));
-          res.on("error", (error) => done(reject, new QueryError(`GitHub API ${method} ${url.pathname} stream error: ${error.message}`)));
-          return;
-        }
-
-        const encoding = responseHeaders.get("content-encoding")?.toLowerCase().trim();
-        let stream = res;
-        if (encoding === "gzip" || encoding === "x-gzip") {
-          stream = res.pipe(createGunzip());
-        } else if (encoding === "deflate") {
-          stream = res.pipe(createInflate());
-        } else if (encoding === "br") {
-          stream = res.pipe(createBrotliDecompress());
-        }
-
-        const chunks = [];
-        stream.on("data", (chunk) => chunks.push(chunk));
-        stream.on("end", () => {
-          const rawBody = Buffer.concat(chunks).toString("utf8");
-          done(resolve, { status, headers: responseHeaders, body: parseJSON(rawBody), rawBody });
-        });
-        const onStreamError = (error) => done(reject, new QueryError(
-          `GitHub API ${method} ${url.pathname} failed: ${error.message}`,
-        ));
-        res.on("error", onStreamError);
-        if (stream !== res) stream.on("error", onStreamError);
-      });
+          const chunks = [];
+          stream.on("data", (chunk) => chunks.push(chunk));
+          stream.on("end", () => {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            done(resolve, { status, headers: responseHeaders, body: parseJSON(rawBody), rawBody });
+          });
+          const onStreamError = (error) =>
+            done(reject, new QueryError(`GitHub API ${method} ${url.pathname} failed: ${error.message}`));
+          res.on("error", onStreamError);
+          if (stream !== res) stream.on("error", onStreamError);
+        },
+      );
 
       req.setTimeout(timeoutMs, () => {
         req.destroy(new Error(`request timed out after ${timeoutMs} ms`));
       });
-      req.on("error", (error) => done(reject, new QueryError(
-        `GitHub API ${method} ${url.pathname} failed: ${error.message}`,
-      )));
+      req.on("error", (error) =>
+        done(reject, new QueryError(`GitHub API ${method} ${url.pathname} failed: ${error.message}`)),
+      );
       if (payload !== null) req.write(payload);
       req.end();
     });
@@ -631,22 +666,22 @@ export function createGhClient(executable, {
     }
     if (response.status === 401) {
       const detail = firstLine(response.body?.message || graphqlErrors[0]?.message || response.rawBody);
-      return new QueryError(
-        `GitHub API ${label} returned HTTP 401${detail ? `: ${detail}` : ""}`,
-        { retryable: true, status: 401, authError: true },
-      );
+      return new QueryError(`GitHub API ${label} returned HTTP 401${detail ? `: ${detail}` : ""}`, {
+        retryable: true,
+        status: 401,
+        authError: true,
+      });
     }
     const rateLimit = rateLimitOf(response, graphqlErrors);
-    const detail = firstLine(
-      graphqlErrors[0]?.message || response.body?.message || response.rawBody,
-    );
+    const detail = firstLine(graphqlErrors[0]?.message || response.body?.message || response.rawBody);
     const planLimit = response.status === 403 && RULESETS_PLAN_LIMIT.test(detail);
-    const retryable = !planLimit &&
-      !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
-    return new QueryError(
-      `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
-      { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response.status },
-    );
+    const retryable =
+      !planLimit && !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
+    return new QueryError(`GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`, {
+      retryable,
+      rateLimit: retryable || planLimit ? rateLimit : undefined,
+      status: response.status,
+    });
   }
 
   async function withHttpsAuth(executeWithToken) {
@@ -673,16 +708,18 @@ export function createGhClient(executable, {
         throw error;
       }
       if (refreshedBeforeRequest) {
-        throw new QueryError(
-          `${error.message} (after refreshing token via ${executable})`,
-          { retryable: false, status: 401, authError: true },
-        );
+        throw new QueryError(`${error.message} (after refreshing token via ${executable})`, {
+          retryable: false,
+          status: 401,
+          authError: true,
+        });
       }
       if (pendingTokenRefresh && usedToken === activeToken) {
-        throw new QueryError(
-          `${error.message} (${executable} auth token already checked for this poll)`,
-          { retryable: true, status: 401, authError: true },
-        );
+        throw new QueryError(`${error.message} (${executable} auth token already checked for this poll)`, {
+          retryable: true,
+          status: 401,
+          authError: true,
+        });
       }
       const outcome = await refreshToken(usedToken);
       if (outcome.ok && outcome.changed) {
@@ -690,10 +727,11 @@ export function createGhClient(executable, {
           return await executeWithToken(outcome.token);
         } catch (retryError) {
           if (retryError instanceof QueryError && retryError.status === 401 && retryError.authError) {
-            throw new QueryError(
-              `${retryError.message} (after refreshing token via ${executable})`,
-              { retryable: false, status: 401, authError: true },
-            );
+            throw new QueryError(`${retryError.message} (after refreshing token via ${executable})`, {
+              retryable: false,
+              status: 401,
+              authError: true,
+            });
           }
           throw retryError;
         }
@@ -744,8 +782,9 @@ export function createGhClient(executable, {
             throw new QueryError(`GitHub API ${path} returned invalid pagination Link`, { retryable: false });
           }
           if (nextUrl.origin !== baseUrl.origin) {
-            throw new QueryError(`GitHub API ${path} returned off-origin pagination Link (${nextUrl.origin})`,
-              { retryable: false });
+            throw new QueryError(`GitHub API ${path} returned off-origin pagination Link (${nextUrl.origin})`, {
+              retryable: false,
+            });
           }
           if (seenUrls.has(nextUrl.href)) break;
           seenUrls.add(nextUrl.href);
@@ -785,9 +824,7 @@ export function createGhClient(executable, {
       const seenCursors = new Set();
       let cursor = baseVariables.endCursor;
       for (;;) {
-        const pageVariables = cursor === undefined
-          ? baseVariables
-          : { ...baseVariables, endCursor: cursor };
+        const pageVariables = cursor === undefined ? baseVariables : { ...baseVariables, endCursor: cursor };
         const response = await requestOnce(graphqlUrl, {
           method: "POST",
           token,
@@ -851,14 +888,20 @@ export function createGhClient(executable, {
       }
       const rateLimit = allowAuthRetry && response ? rateLimitOf(response, graphqlErrors) : undefined;
       const planLimit = response?.status === 403 && RULESETS_PLAN_LIMIT.test(response.body?.message ?? detail);
-      const retryable = allowAuthRetry && !planLimit &&
+      const retryable =
+        allowAuthRetry &&
+        !planLimit &&
         !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
       const message = planLimit ? firstLine(response.body?.message) || detail : detail;
-      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} exited ${code}${message ? `: ${message}` : ""}`,
-        { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response?.status });
+      throw new QueryError(
+        `${executable} ${args.slice(0, 2).join(" ")} exited ${code}${message ? `: ${message}` : ""}`,
+        { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response?.status },
+      );
     }
     if (!pages.length || pages.some((page) => page.body === undefined)) {
-      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`, { retryable: allowAuthRetry });
+      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`, {
+        retryable: allowAuthRetry,
+      });
     }
     const paginate = args.includes("--paginate");
     const value = paginate ? pages.map((page) => page.body) : pages[0].body;

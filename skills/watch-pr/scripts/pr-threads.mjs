@@ -131,18 +131,32 @@ function readBatch(path) {
       (expectedLatestCommentId !== undefined &&
         (!inline || typeof expectedLatestCommentId !== "string" || !expectedLatestCommentId))
     ) {
-      throw new UsageError(`invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`);
+      throw new UsageError(
+        `invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`,
+      );
     }
-    return { id, inline, body: bodyFile === undefined ? body : readBodyFile(bodyFile), resolve, expectedLatestCommentId };
+    return {
+      id,
+      inline,
+      body: bodyFile === undefined ? body : readBodyFile(bodyFile),
+      resolve,
+      expectedLatestCommentId,
+    };
   });
 }
 
 function readEdits(path) {
   return readItems(path, "--patch-body", "edits").map((edit, index) => {
     const { oldText, newText, all } = edit ?? {};
-    if (typeof oldText !== "string" || !oldText || typeof newText !== "string" ||
-        (all !== undefined && typeof all !== "boolean")) {
-      throw new UsageError(`invalid --patch-body edit ${index + 1}: need non-empty oldText, string newText, and optional boolean all`);
+    if (
+      typeof oldText !== "string" ||
+      !oldText ||
+      typeof newText !== "string" ||
+      (all !== undefined && typeof all !== "boolean")
+    ) {
+      throw new UsageError(
+        `invalid --patch-body edit ${index + 1}: need non-empty oldText, string newText, and optional boolean all`,
+      );
     }
     return { oldText, newText, all };
   });
@@ -187,9 +201,10 @@ async function parse(argv) {
 
   const batchFile = values.batch;
   const patchFile = values["patch-body"];
-  if ((batchFile !== undefined || patchFile !== undefined) &&
-      (replyId || resolveId || values.list || values.all ||
-      (batchFile !== undefined && patchFile !== undefined))) {
+  if (
+    (batchFile !== undefined || patchFile !== undefined) &&
+    (replyId || resolveId || values.list || values.all || (batchFile !== undefined && patchFile !== undefined))
+  ) {
     throw new UsageError("use --batch or --patch-body on its own");
   }
   if (patchFile !== undefined && target === undefined) {
@@ -266,7 +281,9 @@ async function patchBody(client, pr, edits) {
     const first = body.indexOf(oldText);
     if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
     if (!all && first !== body.lastIndexOf(oldText)) {
-      throw new UsageError(`--patch-body edit ${index + 1}: oldText matches more than once; use a unique anchor or set all: true`);
+      throw new UsageError(
+        `--patch-body edit ${index + 1}: oldText matches more than once; use a unique anchor or set all: true`,
+      );
     }
     body = body.replaceAll(oldText, () => newText);
   }
@@ -286,8 +303,10 @@ async function dispositionTarget(client, id, options) {
   const result = await client.graphql(DISPOSITION_TARGET, { id });
   const target = result?.data?.node;
   const repo = `${options.repo.owner}/${options.repo.repo}`.toLowerCase();
-  if (target?.pullRequest?.repository?.nameWithOwner?.toLowerCase() !== repo ||
-      (options.pr && target.pullRequest.number !== options.pr.number)) {
+  if (
+    target?.pullRequest?.repository?.nameWithOwner?.toLowerCase() !== repo ||
+    (options.pr && target.pullRequest.number !== options.pr.number)
+  ) {
     throw new DispositionRefusal(`${id} is not on the selected ${options.pr ? "pull request" : "repository"}`);
   }
   return target;
@@ -310,7 +329,9 @@ async function runBatch(client, options) {
       const latestId = target.latest?.nodes?.at(-1)?.id;
       const expected = expectedLatestCommentId ?? (inline && resolve ? target.root?.nodes?.[0]?.id : undefined);
       if ((inline && resolve && !expected) || (expected !== undefined && latestId !== expected)) {
-        throw new DispositionRefusal(`latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`);
+        throw new DispositionRefusal(
+          `latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`,
+        );
       }
       if (body !== undefined) {
         inFlight = "reply";
@@ -364,7 +385,9 @@ async function main(argv, env) {
     if (options.batch) return await runBatch(client, options);
     if (options.edits) {
       const changed = await patchBody(client, options.pr, options.edits);
-      process.stdout.write(`${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`);
+      process.stdout.write(
+        `${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`,
+      );
     }
     const singleTargets = [...new Set([options.replyId, options.resolveId].filter(Boolean))];
     for (const id of singleTargets) {
@@ -389,25 +412,33 @@ async function main(argv, env) {
       const threads = options.all ? facts.allThreads : threadState.all;
       const comments = options.all ? (facts.issueComments ?? []) : unaddressedComments;
       if (options.json) {
-        process.stdout.write(`${JSON.stringify({
-          pr: facts.url,
-          head: facts.head,
-          unresolvedCount: threadState.unresolved.length,
-          resurfacedCount: threadState.resurfaced.length,
-          unaddressedCommentCount: unaddressedComments.length,
-          threads,
-          comments,
-        }, null, 2)}\n`);
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              pr: facts.url,
+              head: facts.head,
+              unresolvedCount: threadState.unresolved.length,
+              resurfacedCount: threadState.resurfaced.length,
+              unaddressedCommentCount: unaddressedComments.length,
+              threads,
+              comments,
+            },
+            null,
+            2,
+          )}\n`,
+        );
       } else {
-        process.stdout.write(formatThreadList({
-          url: facts.url,
-          head: facts.head,
-          threads,
-          comments,
-          includeResolved: options.all,
-          unresolvedCount: threadState.unresolved.length,
-          resurfacedCount: threadState.resurfaced.length,
-        }));
+        process.stdout.write(
+          formatThreadList({
+            url: facts.url,
+            head: facts.head,
+            threads,
+            comments,
+            includeResolved: options.all,
+            unresolvedCount: threadState.unresolved.length,
+            resurfacedCount: threadState.resurfaced.length,
+          }),
+        );
       }
     }
     return 0;
@@ -418,10 +449,9 @@ async function main(argv, env) {
     }
     if (!(error instanceof QueryError)) throw error;
     const reason = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
-    process.stderr.write([
-      `pr-threads: GitHub query failed: ${reason}`,
-      `github cli: ${executable} (${source})`,
-    ].join("\n").concat("\n"));
+    process.stderr.write(
+      [`pr-threads: GitHub query failed: ${reason}`, `github cli: ${executable} (${source})`].join("\n").concat("\n"),
+    );
     return EXIT.queryFailed;
   } finally {
     client.close();

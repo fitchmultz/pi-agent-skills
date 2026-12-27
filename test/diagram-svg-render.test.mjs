@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,9 +27,14 @@ test("SVG renderer creates verified review images and rejects truncated PNGs", {
     const input = path.join(tmp, "flow.svg");
     const output = path.join(tmp, "flow.png");
     const review = path.join(tmp, "review");
-    writeFileSync(input, '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#111827"/><text x="12" y="44" fill="white">flow</text></svg>');
+    writeFileSync(
+      input,
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#111827"/><text x="12" y="44" fill="white">flow</text></svg>',
+    );
 
-    const rendered = spawnSync(renderer, ["--preview-width", "60", "--review-dir", review, input, output], { encoding: "utf8" });
+    const rendered = spawnSync(renderer, ["--preview-width", "60", "--review-dir", review, input, output], {
+      encoding: "utf8",
+    });
     assert.equal(rendered.status, 0, `${rendered.stdout}\n${rendered.stderr}`);
     assert.ok(readFileSync(output).length > 8);
     assert.deepEqual(readdirSync(review).sort(), ["crop-r01-c01-x0-y0-240x160.png", "preview-60.png"]);
@@ -39,15 +54,28 @@ test("SVG renderer rejects unsupported content split across lines", { skip: !too
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-active-test-"));
   try {
     for (const [name, svg, error = /active SVG content is not allowed/] of [
-      ["onload", `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"
-onload="document.documentElement.setAttribute('data-executed','true')"></svg>`],
-      ["onload-equals", `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"
+      [
+        "onload",
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"
+onload="document.documentElement.setAttribute('data-executed','true')"></svg>`,
+      ],
+      [
+        "onload-equals",
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"
 onload
-="document.documentElement.setAttribute('data-executed','true')"></svg>`],
-      ["script", `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><script
-type="application/ecmascript">document.documentElement.setAttribute('data-executed','true')</script></svg>`],
-      ["foreignObject", `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><foreignObject
-width="120" height="80"><div xmlns="http://www.w3.org/1999/xhtml">Essential label</div></foreignObject></svg>`, /foreignObject content is not portable/],
+="document.documentElement.setAttribute('data-executed','true')"></svg>`,
+      ],
+      [
+        "script",
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><script
+type="application/ecmascript">document.documentElement.setAttribute('data-executed','true')</script></svg>`,
+      ],
+      [
+        "foreignObject",
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><foreignObject
+width="120" height="80"><div xmlns="http://www.w3.org/1999/xhtml">Essential label</div></foreignObject></svg>`,
+        /foreignObject content is not portable/,
+      ],
     ]) {
       const input = path.join(tmp, `${name}.svg`);
       const output = path.join(tmp, `${name}.png`);
@@ -69,13 +97,18 @@ test("SVG review publication failure preserves the prior final PNG", { skip: !to
     const output = path.join(tmp, "flow.png");
     const review = path.join(tmp, "review");
     const oldOutput = Buffer.from("old svg-native png\n");
-    writeFileSync(input, '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#111827"/></svg>');
+    writeFileSync(
+      input,
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#111827"/></svg>',
+    );
     writeFileSync(output, oldOutput);
 
     const fakeBin = path.join(tmp, "bin");
     mkdirSync(fakeBin);
     const fakeInstall = path.join(fakeBin, "install");
-    writeFileSync(fakeInstall, `#!/usr/bin/env bash
+    writeFileSync(
+      fakeInstall,
+      `#!/usr/bin/env bash
 set -euo pipefail
 destination=\${!#}
 if [[ "$destination" == "$TEST_FAIL_REVIEW_DIR/"* ]]; then
@@ -83,7 +116,8 @@ if [[ "$destination" == "$TEST_FAIL_REVIEW_DIR/"* ]]; then
   exit 91
 fi
 exec "$REAL_INSTALL" "$@"
-`);
+`,
+    );
     chmodSync(fakeInstall, 0o755);
 
     const result = spawnSync("env", ["-u", "BASH_ENV", renderer, "--review-dir", review, input, output], {
