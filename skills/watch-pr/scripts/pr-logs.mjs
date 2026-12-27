@@ -251,7 +251,7 @@ async function inspectActions(client, target, report, maxLines, context) {
             const failure = new QueryError(
               `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
             );
-            if (/(still in progress|not available)/i.test(stderr)) {
+            if (/(still in progress|not available|\b404\b)/i.test(stderr)) {
               const jobPath = `${base}/jobs/${job.id}`;
               const numberedSteps = failedSteps.filter((step) => step.number != null);
               if (!numberedSteps.length) throw failure;

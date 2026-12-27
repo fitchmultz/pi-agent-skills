@@ -594,6 +594,12 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   const notAvailable = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notAvailable.status, 0, notAvailable.stdout);
   assert.deepEqual(JSON.parse(notAvailable.stdout).results[0].jobs[0].logTail, ["not available fallback"]);
+
+  github[ghLogs] = { code: 1, stderr: "gh: Not Found (HTTP 404)" };
+  github[`${jobPath}/steps/2/logs`] = { text: "404 fallback\n" };
+  const notFound = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(notFound.status, 0, notFound.stdout);
+  assert.deepEqual(JSON.parse(notFound.stdout).results[0].jobs[0].logTail, ["404 fallback"]);
 });
 
 test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
