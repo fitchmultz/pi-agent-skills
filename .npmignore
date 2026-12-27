@@ -1,4 +1,6 @@
 .github/
+.oxfmtrc.json
+.oxlintrc.json
 docs/
 test/
 test-support/

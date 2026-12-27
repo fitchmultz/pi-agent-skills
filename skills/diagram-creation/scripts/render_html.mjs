@@ -3,8 +3,18 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
-  accessSync, constants, globSync, lstatSync, mkdirSync, mkdtempSync, readdirSync,
-  readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  accessSync,
+  constants,
+  globSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -29,7 +39,10 @@ PNG and refresh preview.png and native crops in <output-stem>-review/.
   -h, --help            Show this help`;
 
 function options() {
-  const { values, positionals: [input, output, ...extra] } = parseArgs({
+  const {
+    values,
+    positionals: [input, output, ...extra],
+  } = parseArgs({
     allowPositionals: true,
     options: {
       scale: { type: "string", default: "2" },
@@ -59,10 +72,20 @@ function options() {
   const target = lstatSync(output, { throwIfNoEntry: false });
   if (!/\.png$/i.test(output) || (target && !target.isFile())) throw new Error(`invalid .png output: ${output}`);
   const chrome = findChrome(values.chrome);
-  if (!chrome) throw new Error("Chrome or Chromium not found. Set DIAGRAM_CHROME to a browser executable or use render_svg.sh on browserless systems such as Termux.");
+  if (!chrome)
+    throw new Error(
+      "Chrome or Chromium not found. Set DIAGRAM_CHROME to a browser executable or use render_svg.sh on browserless systems such as Termux.",
+    );
   return {
-    input, output, chrome, scale, selector: values.selector, timeout: Number(values.timeout),
-    previewWidth: Number(values["preview-width"]), embed: values["embed-fonts"], allowOverflow: values["allow-overflow"],
+    input,
+    output,
+    chrome,
+    scale,
+    selector: values.selector,
+    timeout: Number(values.timeout),
+    previewWidth: Number(values["preview-width"]),
+    embed: values["embed-fonts"],
+    allowOverflow: values["allow-overflow"],
     review: values["no-review-images"] ? null : output.slice(0, -4) + "-review",
   };
 }
@@ -72,23 +95,32 @@ function* candidates(explicit) {
     yield explicit;
     return;
   }
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(
-    process.platform === "darwin" ? path.join(homedir(), "Library/Caches") :
-    process.platform === "win32" ? process.env.LOCALAPPDATA || path.join(homedir(), "AppData/Local") :
-    process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache"), "ms-playwright",
-  );
+  const cache =
+    process.env.PLAYWRIGHT_BROWSERS_PATH ||
+    path.join(
+      process.platform === "darwin"
+        ? path.join(homedir(), "Library/Caches")
+        : process.platform === "win32"
+          ? process.env.LOCALAPPDATA || path.join(homedir(), "AppData/Local")
+          : process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache"),
+      "ms-playwright",
+    );
   for (const pattern of [
     "chromium_headless_shell-*/*/{chrome-headless-shell,headless_shell}{,.exe}",
     "chromium-*/*/*.app/Contents/MacOS/{Google Chrome for Testing,Chromium}",
     "chromium-*/*/{chrome,chrome.exe}",
   ]) {
     const matches = globSync(pattern, { cwd: cache });
-    for (const file of matches.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) yield path.join(cache, file);
+    for (const file of matches.sort((a, b) => b.localeCompare(a, "en", { numeric: true })))
+      yield path.join(cache, file);
   }
   if (process.platform === "darwin") {
-    for (const app of ["Google Chrome", "Brave Browser", "Chromium"]) yield `/Applications/${app}.app/Contents/MacOS/${app}`;
+    for (const app of ["Google Chrome", "Brave Browser", "Chromium"])
+      yield `/Applications/${app}.app/Contents/MacOS/${app}`;
   } else if (process.platform === "win32") {
-    for (const root of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean)) {
+    for (const root of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(
+      Boolean,
+    )) {
       yield path.join(root, "Google/Chrome/Application/chrome.exe");
       yield path.join(root, "Microsoft/Edge/Application/msedge.exe");
     }
@@ -101,11 +133,15 @@ function* candidates(explicit) {
 export function findChrome(explicit = process.env.DIAGRAM_CHROME || process.env.CHROME_BIN) {
   const dirs = (process.env.PATH || "").split(path.delimiter);
   for (const candidate of candidates(explicit)) {
-    for (const file of path.basename(candidate) === candidate ? dirs.map(dir => path.join(dir, candidate)) : [candidate]) {
+    for (const file of path.basename(candidate) === candidate
+      ? dirs.map((dir) => path.join(dir, candidate))
+      : [candidate]) {
       try {
         accessSync(file, constants.X_OK);
         if (statSync(file).isFile()) return path.resolve(file);
-      } catch { /* Try the next installation. */ }
+      } catch {
+        /* Try the next installation. */
+      }
     }
   }
 }
@@ -115,21 +151,28 @@ export function embedFonts(input) {
   const link = /<link\b[^>]*?\sdata-diagram-fonts(?=[\s=/>])[^>]*>/gi;
   if (!html.match(link)) {
     if (/<style\s+data-diagram-fonts\b/i.test(html)) return;
-    throw new Error("--embed-fonts requires a <link rel=\"stylesheet\" data-diagram-fonts> in the input HTML");
+    throw new Error('--embed-fonts requires a <link rel="stylesheet" data-diagram-fonts> in the input HTML');
   }
   const dir = new URL("../assets/fonts/", import.meta.url);
   const license = readFileSync(new URL("OFL.txt", dir), "utf8");
-  const css = readFileSync(new URL("fonts.css", dir), "utf8").replace(/url\("\.\/([\w-]+\.woff2)"\)/g,
-    (_, name) => `url("data:font/woff2;base64,${readFileSync(new URL(name, dir), "base64")}")`);
-  writeFileSync(input, html.replace(link, () => `<style data-diagram-fonts>\n/* ${license} */\n${css}</style>`));
+  const css = readFileSync(new URL("fonts.css", dir), "utf8").replace(
+    /url\("\.\/([\w-]+\.woff2)"\)/g,
+    (_, name) => `url("data:font/woff2;base64,${readFileSync(new URL(name, dir), "base64")}")`,
+  );
+  writeFileSync(
+    input,
+    html.replace(link, () => `<style data-diagram-fonts>\n/* ${license} */\n${css}</style>`),
+  );
 }
 
 // Runs inside the page, after navigation. Coordinates are CSS pixels relative to the document.
 async function measure(selector) {
-  if (document.readyState !== "complete") await new Promise(resolve => window.addEventListener("load", resolve, { once: true }));
+  if (document.readyState !== "complete")
+    await new Promise((resolve) => window.addEventListener("load", resolve, { once: true }));
   await document.fonts.ready;
-  await new Promise(resolve => setTimeout(resolve, 50));
-  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true) await new Promise(resolve => setTimeout(resolve, 16));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true)
+    await new Promise((resolve) => setTimeout(resolve, 16));
   await document.fonts.ready;
   for (const face of document.fonts) {
     if (face.status === "error") throw new Error(`Font failed to load: ${face.family} ${face.weight} ${face.style}`);
@@ -138,14 +181,21 @@ async function measure(selector) {
   if (!canvas) throw new Error(`No element matches ${selector}`);
   const { left, top, right, bottom, width, height } = canvas.getBoundingClientRect();
   if (!width || !height) throw new Error(`${selector} has no visible area`);
-  const overflow = [], overlaps = [];
+  const overflow = [],
+    overlaps = [];
   if (canvas.scrollWidth > canvas.clientWidth + 1 || canvas.scrollHeight > canvas.clientHeight + 1) {
-    overflow.push(`${canvas.scrollWidth}x${canvas.scrollHeight} content in ${canvas.clientWidth}x${canvas.clientHeight} canvas`);
+    overflow.push(
+      `${canvas.scrollWidth}x${canvas.scrollHeight} content in ${canvas.clientWidth}x${canvas.clientHeight} canvas`,
+    );
   }
-  const boxes = [...canvas.querySelectorAll(".node, .edge")].map(el => ({
-    el, rect: el.getBoundingClientRect(), node: el.matches(".node"),
-    name: el.id ? `#${el.id}` : JSON.stringify(el.textContent.trim().replace(/\s+/g, " ")),
-  })).filter(({ rect }) => rect.width && rect.height);
+  const boxes = [...canvas.querySelectorAll(".node, .edge")]
+    .map((el) => ({
+      el,
+      rect: el.getBoundingClientRect(),
+      node: el.matches(".node"),
+      name: el.id ? `#${el.id}` : JSON.stringify(el.textContent.trim().replace(/\s+/g, " ")),
+    }))
+    .filter(({ rect }) => rect.width && rect.height);
   for (const [i, a] of boxes.entries()) {
     const r = a.rect;
     if (r.left < left || r.top < top || r.right > right || r.bottom > bottom) overflow.push(`${a.name} outside canvas`);
@@ -160,43 +210,63 @@ async function measure(selector) {
       if (!a.node && !b.node) continue;
       if (a.node && b.node && a.el.contains(b.el)) continue;
       const s = b.rect;
-      if (r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top) overlaps.push(`${a.name} overlaps ${b.name}`);
+      if (r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top)
+        overlaps.push(`${a.name} overlaps ${b.name}`);
     }
   }
   return { x: left + scrollX, y: top + scrollY, width, height, overflow, overlaps };
 }
 
 function pageError(method, params) {
-  if (method === "Network.loadingFailed" && params.blockedReason === "inspector") return `Blocked external ${params.type} request: diagrams must work offline`;
-  if (method === "Runtime.exceptionThrown") return params.exceptionDetails.exception?.description || params.exceptionDetails.text;
-  if (method === "Log.entryAdded" && params.entry.level === "error") return `${params.entry.text} ${params.entry.url || ""}`;
+  if (method === "Network.loadingFailed" && params.blockedReason === "inspector")
+    return `Blocked external ${params.type} request: diagrams must work offline`;
+  if (method === "Runtime.exceptionThrown")
+    return params.exceptionDetails.exception?.description || params.exceptionDetails.text;
+  if (method === "Log.entryAdded" && params.entry.level === "error")
+    return `${params.entry.text} ${params.entry.url || ""}`;
   if (method === "Runtime.consoleAPICalled" && params.type === "error") {
-    return `console.error: ${params.args.map(arg => arg.description ?? arg.value).join(" ")}`;
+    return `console.error: ${params.args.map((arg) => arg.description ?? arg.value).join(" ")}`;
   }
 }
 
 async function withPage({ chrome, timeout, input, scale }, render) {
   const profile = mkdtempSync(path.join(tmpdir(), "diagram-chrome-"));
-  const browser = spawn(chrome, [
-    `--user-data-dir=${profile}`, "--remote-debugging-port=0",
-    /headless[-_]shell/i.test(path.basename(chrome)) ? "--headless" : "--headless=new",
-    "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--disable-background-networking",
-    "--no-first-run", "--no-default-browser-check",
-    ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
-    ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : []), "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
-  const endpoint = Promise.withResolvers(), failed = Promise.withResolvers();
-  const abort = message => failed.reject(new Error(message));
-  let socket, stderr = "", id = 0;
-  const closed = new Promise(resolve => browser.once("close", resolve));
+  const browser = spawn(
+    chrome,
+    [
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
+      /headless[-_]shell/i.test(path.basename(chrome)) ? "--headless" : "--headless=new",
+      "--disable-gpu",
+      "--hide-scrollbars",
+      "--force-color-profile=srgb",
+      "--disable-background-networking",
+      "--no-first-run",
+      "--no-default-browser-check",
+      ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
+      ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const endpoint = Promise.withResolvers(),
+    failed = Promise.withResolvers();
+  const abort = (message) => failed.reject(new Error(message));
+  let socket,
+    stderr = "",
+    id = 0;
+  const closed = new Promise((resolve) => browser.once("close", resolve));
   browser.on("error", failed.reject);
-  browser.on("exit", code => abort(`Browser exited (${code}): ${stderr.trim()}`));
-  createInterface({ input: browser.stderr }).on("line", line => {
+  browser.on("exit", (code) => abort(`Browser exited (${code}): ${stderr.trim()}`));
+  createInterface({ input: browser.stderr }).on("line", (line) => {
     const match = line.match(/DevTools listening on (ws:\/\/\S+)/);
     if (match) endpoint.resolve(new URL(match[1]));
     else stderr = (stderr + line + "\n").slice(-2000);
   });
-  const timer = setTimeout(() => abort(`Timed out after ${timeout}ms; check page load and window.__DIAGRAM_READY`), timeout);
+  const timer = setTimeout(
+    () => abort(`Timed out after ${timeout}ms; check page load and window.__DIAGRAM_READY`),
+    timeout,
+  );
   const interrupt = () => abort("Interrupted");
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
@@ -204,7 +274,7 @@ async function withPage({ chrome, timeout, input, scale }, render) {
   async function run() {
     const { host } = await endpoint.promise;
     const targets = await (await fetch(`http://${host}/json/list`)).json();
-    const page = targets.find(target => target.type === "page");
+    const page = targets.find((target) => target.type === "page");
     if (!page) throw new Error("Browser did not open a page target");
     socket = new WebSocket(page.webSocketDebuggerUrl);
     socket.onerror = () => abort("Browser connection failed");
@@ -233,7 +303,12 @@ async function withPage({ chrome, timeout, input, scale }, render) {
     }
     for (const domain of ["Page", "Runtime", "Log", "Network"]) await send(`${domain}.enable`);
     await send("Network.setBlockedURLs", { urls: ["http://*/*", "https://*/*"] });
-    await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 860, deviceScaleFactor: scale, mobile: false });
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 1200,
+      height: 860,
+      deviceScaleFactor: scale,
+      mobile: false,
+    });
     loaded = Promise.withResolvers();
     const navigation = await send("Page.navigate", { url: pathToFileURL(input).href });
     if (navigation.errorText) throw new Error(navigation.errorText);
@@ -267,7 +342,9 @@ function positions(length) {
 async function render(opts, stage, send) {
   const { scale, selector, allowOverflow, previewWidth } = opts;
   const { result, exceptionDetails } = await send("Runtime.evaluate", {
-    expression: `(${measure})(${JSON.stringify(selector)})`, awaitPromise: true, returnByValue: true,
+    expression: `(${measure})(${JSON.stringify(selector)})`,
+    awaitPromise: true,
+    returnByValue: true,
   });
   if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
   const { x, y, width, height, overflow, overlaps } = result.value;
@@ -290,14 +367,27 @@ async function render(opts, stage, send) {
   if (opts.review) {
     const review = path.join(stage, "review");
     mkdirSync(review);
-    const [actual] = await capture(path.join(review, "preview.png"), { x, y, width, height, scale: previewWidth / (scale * width) });
+    const [actual] = await capture(path.join(review, "preview.png"), {
+      x,
+      y,
+      width,
+      height,
+      scale: previewWidth / (scale * width),
+    });
     if (actual !== previewWidth) throw new Error(`Expected ${previewWidth}px preview, got ${actual}px`);
-    const tileW = Math.min(w, 1900), tileH = Math.min(h, 1900);
-    const index = i => String(i + 1).padStart(2, "0");
+    const tileW = Math.min(w, 1900),
+      tileH = Math.min(h, 1900);
+    const index = (i) => String(i + 1).padStart(2, "0");
     for (const [row, dy] of positions(h).entries()) {
       for (const [column, dx] of positions(w).entries()) {
         const name = `crop-r${index(row)}-c${index(column)}-x${dx}-y${dy}-${tileW}x${tileH}.png`;
-        await capture(path.join(review, name), { x: x + dx / scale, y: y + dy / scale, width: tileW / scale, height: tileH / scale, scale: 1 });
+        await capture(path.join(review, name), {
+          x: x + dx / scale,
+          y: y + dy / scale,
+          width: tileW / scale,
+          height: tileH / scale,
+          scale: 1,
+        });
       }
     }
   }
@@ -311,7 +401,8 @@ function publishReview(source, review) {
   const names = new Set(readdirSync(source));
   for (const name of names) renameSync(path.join(source, name), path.join(review, name));
   for (const entry of readdirSync(review, { withFileTypes: true })) {
-    if (entry.isFile() && /^crop-r\d+-c\d+-x\d+-y\d+-\d+x\d+\.png$/.test(entry.name) && !names.has(entry.name)) rmSync(path.join(review, entry.name));
+    if (entry.isFile() && /^crop-r\d+-c\d+-x\d+-y\d+-\d+x\d+\.png$/.test(entry.name) && !names.has(entry.name))
+      rmSync(path.join(review, entry.name));
   }
 }
 
@@ -322,12 +413,17 @@ async function main(opts) {
   const stage = mkdtempSync(path.join(path.dirname(output), ".diagram-html-"));
   try {
     if (opts.embed) embedFonts(input);
-    const { w, h, files, crops } = await withPage(opts, send => render(opts, stage, send));
+    const { w, h, files, crops } = await withPage(opts, (send) => render(opts, stage, send));
     execFileSync(process.execPath, [path.join(import.meta.dirname, "verify_png.mjs"), ...files], { stdio: "pipe" });
     if (review) publishReview(path.join(stage, "review"), review);
     renameSync(path.join(stage, "render.png"), output);
-    console.log(`Render: HTML; Chromium; scale=${scale}\nDimensions: PNG ${w}x${h}\nHTML source: ${input}\nPNG: ${output}`);
-    if (review) console.log(`Review directory: ${review}\nPreview (${previewWidth}px): ${path.join(review, "preview.png")}\nNative crops: ${crops} file(s), max 1900x1900 with 200px overlap`);
+    console.log(
+      `Render: HTML; Chromium; scale=${scale}\nDimensions: PNG ${w}x${h}\nHTML source: ${input}\nPNG: ${output}`,
+    );
+    if (review)
+      console.log(
+        `Review directory: ${review}\nPreview (${previewWidth}px): ${path.join(review, "preview.png")}\nNative crops: ${crops} file(s), max 1900x1900 with 200px overlap`,
+      );
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

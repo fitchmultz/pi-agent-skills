@@ -20,8 +20,13 @@ const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "tim
 export function configPath(env = process.env) {
   if (env.WATCH_PR_CONFIG) return env.WATCH_PR_CONFIG;
   const agent = env.PI_CODING_AGENT_DIR;
-  const directory = !agent ? join(homedir(), ".pi", "agent")
-    : agent === "~" ? homedir() : agent.startsWith("~/") ? join(homedir(), agent.slice(2)) : agent;
+  const directory = !agent
+    ? join(homedir(), ".pi", "agent")
+    : agent === "~"
+      ? homedir()
+      : agent.startsWith("~/")
+        ? join(homedir(), agent.slice(2))
+        : agent;
   return join(directory, "watch-pr.json");
 }
 
@@ -115,13 +120,17 @@ export function loadConfig(path) {
     for (const key of Object.keys(value)) {
       if (!ALLOWED_KEYS.has(key)) fail(path, `"${scope}" has the unknown key "${key}"`);
     }
-    if ("gh" in value && (typeof value.gh !== "string" || !value.gh)) fail(path, `"${scope}".gh must be a non-empty string`);
+    if ("gh" in value && (typeof value.gh !== "string" || !value.gh))
+      fail(path, `"${scope}".gh must be a non-empty string`);
     if ("reviewers" in value && !Array.isArray(value.reviewers)) fail(path, `"${scope}".reviewers must be a list`);
     if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
       fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
     }
     if ("optionalChecks" in value) {
-      if (!Array.isArray(value.optionalChecks) || value.optionalChecks.some((item) => typeof item !== "string" || !item)) {
+      if (
+        !Array.isArray(value.optionalChecks) ||
+        value.optionalChecks.some((item) => typeof item !== "string" || !item)
+      ) {
         fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
       }
     }
@@ -144,9 +153,21 @@ export function loadConfig(path) {
 export function settingsFor(scopes, owner, repo) {
   const matching = ["*", owner, `${owner}/${repo}`].map((scope) => scopes.get(scope.toLowerCase())).filter(Boolean);
   return {
-    gh: matching.map((scope) => scope.gh).filter(Boolean).at(-1) ?? null,
-    mergeWithoutApproval: matching.map((scope) => scope.mergeWithoutApproval).filter((value) => value !== undefined).at(-1) ?? false,
-    timeoutSeconds: matching.map((scope) => scope.timeoutSeconds).filter((value) => value !== undefined).at(-1) ?? null,
+    gh:
+      matching
+        .map((scope) => scope.gh)
+        .filter(Boolean)
+        .at(-1) ?? null,
+    mergeWithoutApproval:
+      matching
+        .map((scope) => scope.mergeWithoutApproval)
+        .filter((value) => value !== undefined)
+        .at(-1) ?? false,
+    timeoutSeconds:
+      matching
+        .map((scope) => scope.timeoutSeconds)
+        .filter((value) => value !== undefined)
+        .at(-1) ?? null,
     optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
     reviewers: matching.flatMap((scope) => scope.reviewers),
   };
@@ -178,7 +199,9 @@ export function resolveHeadCommit({ cwd = process.cwd(), env = process.env } = {
   return new Promise((resolve) => {
     execFile("git", ["rev-parse", "--verify", "HEAD^{commit}"], { cwd, env }, (error, stdout, stderr) => {
       if (error) {
-        const detail = String(stderr || error.message).trim().split(/\r?\n/, 1)[0];
+        const detail = String(stderr || error.message)
+          .trim()
+          .split(/\r?\n/, 1)[0];
         resolve({ error: `cannot resolve --sha HEAD in ${cwd}${detail ? `: ${detail}` : ""}` });
         return;
       }

@@ -44,9 +44,17 @@ test("Pi guidance links its shipped resolver and conditional references", () => 
 });
 
 test("Pi references link to files and headings that exist", () => {
-  const markdown = readdirSync(skillDir, { recursive: true }).filter(file => file.endsWith(".md"));
-  const slugs = file => new Set([...readFileSync(file, "utf8").matchAll(/^#{1,6} +(.+)$/gm)]
-    .map(([, heading]) => heading.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replaceAll(" ", "-")));
+  const markdown = readdirSync(skillDir, { recursive: true }).filter((file) => file.endsWith(".md"));
+  const slugs = (file) =>
+    new Set(
+      [...readFileSync(file, "utf8").matchAll(/^#{1,6} +(.+)$/gm)].map(([, heading]) =>
+        heading
+          .trim()
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N} _-]/gu, "")
+          .replaceAll(" ", "-"),
+      ),
+    );
   let links = 0;
   for (const file of markdown) {
     const source = path.join(skillDir, file);
@@ -119,23 +127,23 @@ test("Pi contract scenarios remain available to behavioral evaluation", () => {
     "background-command-cancel-and-retained-records",
     "managed-restart-committed-handoff-boundary",
     "google-interactions-empty-results-and-incomplete-parent",
-  ]) assert.ok(ids.has(id), `missing eval: ${id}`);
+  ])
+    assert.ok(ids.has(id), `missing eval: ${id}`);
 });
 
 // Execute the shipped inline recipes, rather than asserting their source text.
-const packRecipes = [
-  "references/publishing/workflow.md",
-  "references/linux-docker-validation.md",
-].flatMap(file => [...readFileSync(path.join(skillDir, file), "utf8")
-  .matchAll(/(?:node|"\$NODE_BIN") -e '([\s\S]*?)'\s+([^\n]*)/g)]
-  .filter(([, , args]) => args.includes('"$pack_json"'))
-  .map(([, code], index) => ({ file, index, code })));
+const packRecipes = ["references/publishing/workflow.md", "references/linux-docker-validation.md"].flatMap((file) =>
+  [...readFileSync(path.join(skillDir, file), "utf8").matchAll(/(?:node|"\$NODE_BIN") -e '([\s\S]*?)'\s+([^\n]*)/g)]
+    .filter(([, , args]) => args.includes('"$pack_json"'))
+    .map(([, code], index) => ({ file, index, code })),
+);
 const name = "@fixture/pi-pack-shapes";
 const version = "1.2.3";
 const filename = "fixture-pi-pack-shapes-1.2.3.tgz";
 // Captured from the same no-script package with npm 11.19.0 and 12.2.0.
-const packShapes = ["npm11", "npm12"].map(npm => JSON.parse(readFileSync(
-  new URL(`./fixtures/${npm}-pack.json`, import.meta.url), "utf8")));
+const packShapes = ["npm11", "npm12"].map((npm) =>
+  JSON.parse(readFileSync(new URL(`./fixtures/${npm}-pack.json`, import.meta.url), "utf8")),
+);
 
 test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous identity", () => {
   assert.equal(packRecipes.length, 5, "exercise every documented pack parser");
@@ -146,9 +154,18 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
     const markerPath = path.join(dir, ".pi-release-artifact");
     writeFileSync(path.join(dir, filename), "retained release artifact\n");
     const sha256 = createHash("sha256").update("retained release artifact\n").digest("hex");
-    const evidence = { artifactId: "owned-artifact", name, version, filename, sha256,
-      registry: "https://registry.npmjs.org", tag: "latest", access: "public",
-      gitCommit: "approved-commit", gitTag: "v1.2.3" };
+    const evidence = {
+      artifactId: "owned-artifact",
+      name,
+      version,
+      filename,
+      sha256,
+      registry: "https://registry.npmjs.org",
+      tag: "latest",
+      access: "public",
+      gitCommit: "approved-commit",
+      gitTag: "v1.2.3",
+    };
     writeFileSync(evidencePath, JSON.stringify(evidence));
     writeFileSync(markerPath, "owned-artifact\n");
     const nodeRequire = createRequire(import.meta.url);
@@ -161,11 +178,23 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
     for (const { file, index, code } of packRecipes) {
       const publication = file.endsWith("workflow.md") && index === 3;
       const args = publication
-        ? [evidencePath, markerPath, packPath, dir, name, version, evidence.registry,
-          evidence.tag, evidence.access, evidence.gitCommit, evidence.gitTag, sha256]
+        ? [
+            evidencePath,
+            markerPath,
+            packPath,
+            dir,
+            name,
+            version,
+            evidence.registry,
+            evidence.tag,
+            evidence.access,
+            evidence.gitCommit,
+            evidence.gitTag,
+            sha256,
+          ]
         : [packPath, name, version];
       const compiled = new vm.Script(code, { filename: `${file}#${index}` });
-      const runInProcess = value => {
+      const runInProcess = (value) => {
         writeFileSync(packPath, JSON.stringify(value));
         let stdout = "";
         let stderr = "";
@@ -173,13 +202,27 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
         const sandboxProcess = {
           argv: [process.execPath, ...args],
           env: {},
-          stdout: { write: chunk => { stdout += String(chunk); } },
-          stderr: { write: chunk => { stderr += String(chunk); } },
-          exit: exitCode => { throw new ProcessExit(exitCode ?? 0); },
+          stdout: {
+            write: (chunk) => {
+              stdout += String(chunk);
+            },
+          },
+          stderr: {
+            write: (chunk) => {
+              stderr += String(chunk);
+            },
+          },
+          exit: (exitCode) => {
+            throw new ProcessExit(exitCode ?? 0);
+          },
         };
         const sandboxConsole = {
-          log: (...parts) => { stdout += `${parts.join(" ")}\n`; },
-          error: (...parts) => { stderr += `${parts.join(" ")}\n`; },
+          log: (...parts) => {
+            stdout += `${parts.join(" ")}\n`;
+          },
+          error: (...parts) => {
+            stderr += `${parts.join(" ")}\n`;
+          },
         };
         try {
           compiled.runInNewContext({
@@ -198,10 +241,12 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
         }
         return { status, stdout, stderr };
       };
-      const runSubprocess = value => {
+      const runSubprocess = (value) => {
         writeFileSync(packPath, JSON.stringify(value));
         return spawnSync(process.execPath, ["-e", code, ...args], {
-          encoding: "utf8", env: {}, timeout: 5000,
+          encoding: "utf8",
+          env: {},
+          timeout: 5000,
         });
       };
       const label = `${file} parser ${index}`;
@@ -210,19 +255,33 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
         const result = shapeIndex === 0 ? runSubprocess(shape) : runInProcess(shape);
         assert.equal(result.status, 0, `${label}: ${result.stderr}`);
         if (file.endsWith("workflow.md") && index === 2) {
-          assert.deepEqual(JSON.parse(result.stdout), { name, version, filename,
-            files: [{ path: "index.js", size: 26, mode: 420 },
-              { path: "package.json", size: 90, mode: 420 }] });
+          assert.deepEqual(JSON.parse(result.stdout), {
+            name,
+            version,
+            filename,
+            files: [
+              { path: "index.js", size: 26, mode: 420 },
+              { path: "package.json", size: 90, mode: 420 },
+            ],
+          });
         } else {
           assert.equal(result.stdout, publication ? path.join(dir, filename) : filename, label);
         }
       }
       const run = runInProcess;
       const record = packShapes[0][0];
-      for (const invalid of [null, "invalid", [], [record, record], [null],
-        { unexpected: record }, { unexpected: record, [name]: record },
-        [{ ...record, name: "another-package" }], { [name]: { ...record, name: "another-package" } },
-        [{ ...record, filename: "" }]]) {
+      for (const invalid of [
+        null,
+        "invalid",
+        [],
+        [record, record],
+        [null],
+        { unexpected: record },
+        { unexpected: record, [name]: record },
+        [{ ...record, name: "another-package" }],
+        { [name]: { ...record, name: "another-package" } },
+        [{ ...record, filename: "" }],
+      ]) {
         assert.notEqual(run(invalid).status, 0, `${label} accepted ambiguous/malformed metadata`);
       }
       if (file.endsWith("workflow.md") && index > 0) {
@@ -232,9 +291,11 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
         assert.notEqual(run([{ ...record, files: null }]).status, 0, `${label} accepted missing manifest`);
       }
       if (publication) {
-        for (const [changed, error] of [[{ ...evidence, sha256: "changed" }, /release tarball hash changed/],
+        for (const [changed, error] of [
+          [{ ...evidence, sha256: "changed" }, /release tarball hash changed/],
           [{ ...evidence, filename: "../escaped.tgz" }, /escaped artifact directory/],
-          [{ ...evidence, artifactId: "not-owned" }, /artifact marker mismatch/]]) {
+          [{ ...evidence, artifactId: "not-owned" }, /artifact marker mismatch/],
+        ]) {
           writeFileSync(evidencePath, JSON.stringify(changed));
           const result = run([{ ...record, filename: changed.filename }]);
           assert.notEqual(result.status, 0, `${label} accepted changed hash/path/marker`);
@@ -251,10 +312,14 @@ test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous
 // The stamp is the one record of the official release and fork commit the skill was checked
 // against. docs/refreshing-pi-development.md describes it and the places that repeat it.
 const root = fileURLToPath(new URL("../", import.meta.url));
-const markdownUnder = dir => readdirSync(path.join(root, dir), { recursive: true })
-  .filter(file => file.endsWith(".md")).map(file => path.join(dir, file));
-const linesOf = file => readFileSync(path.join(root, file), "utf8").split("\n")
-  .map((text, index) => ({ at: `${file}:${index + 1}`, text }));
+const markdownUnder = (dir) =>
+  readdirSync(path.join(root, dir), { recursive: true })
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => path.join(dir, file));
+const linesOf = (file) =>
+  readFileSync(path.join(root, file), "utf8")
+    .split("\n")
+    .map((text, index) => ({ at: `${file}:${index + 1}`, text }));
 
 function readStamp() {
   const frontmatter = skill.slice(0, skill.indexOf("\n---\n", 3));
@@ -269,10 +334,13 @@ function readStamp() {
 test("the refresh procedure's own commands read the stamp", { skip: process.platform === "win32" }, () => {
   const stamp = readStamp();
   const commands = readFileSync(path.join(root, "docs/refreshing-pi-development.md"), "utf8")
-    .split("\n").filter(line => /^stamp_(official|fork)=/.test(line));
+    .split("\n")
+    .filter((line) => /^stamp_(official|fork)=/.test(line));
   assert.equal(commands.length, 2, "the procedure reads both stamp values");
-  const result = spawnSync("sh", ["-c",
-    `${commands.join("\n")}\nprintf '%s %s' "$stamp_official" "$stamp_fork"`], { cwd: root, encoding: "utf8" });
+  const result = spawnSync("sh", ["-c", `${commands.join("\n")}\nprintf '%s %s' "$stamp_official" "$stamp_fork"`], {
+    cwd: root,
+    encoding: "utf8",
+  });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `${stamp.official} ${stamp.fork}`);
 });
@@ -280,7 +348,8 @@ test("the refresh procedure's own commands read the stamp", { skip: process.plat
 test("official versions and fork commits written in the skill equal the stamp", () => {
   const stamp = readStamp();
   const version = /(?<![\w.])v?(\d+\.\d+\.\d+)(?!\w|\.\d)/g;
-  const commit = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])|(?<=`)[0-9a-f]{7,39}(?=`)|(?<=fitchmultz\/pi\/(?:tree|commit|blob)\/)[0-9a-f]{7,39}(?![0-9a-f])/g;
+  const commit =
+    /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])|(?<=`)[0-9a-f]{7,39}(?=`)|(?<=fitchmultz\/pi\/(?:tree|commit|blob)\/)[0-9a-f]{7,39}(?![0-9a-f])/g;
   // A package's own changelog heading in a format example; it names no Pi release.
   const exampleVersions = new Set(["1.2.0"]);
   const wrong = [];
@@ -290,20 +359,24 @@ test("official versions and fork commits written in the skill equal the stamp", 
       // Other components' versions live only in the hazards table that starts with this header.
       if (text.startsWith("| Component | Version |")) companionRows = true;
       else if (!text.startsWith("|")) companionRows = false;
-      const versionExempt = (companionRows && !text.includes("pi-coding-agent")) || /^  version: "/.test(text);
+      const versionExempt = (companionRows && !text.includes("pi-coding-agent")) || text.startsWith('  version: "');
       for (const [, found] of versionExempt ? [] : text.matchAll(version)) {
         if (found !== stamp.official && !exampleVersions.has(found)) wrong.push(`${at}: version ${found}`);
       }
       for (const { 0: found, index } of text.matchAll(commit)) {
         // An official-repository commit is cited as: Upstream `<id>`.
-        if (!/\d/.test(found) || !/[a-f]/.test(found) || /Upstream `$/.test(text.slice(0, index))) continue;
+        if (!/\d/.test(found) || !/[a-f]/.test(found) || text.endsWith("Upstream `", index)) continue;
         if (!stamp.fork.startsWith(found)) wrong.push(`${at}: commit ${found}`);
       }
     }
   }
-  assert.deepEqual(wrong, [], `The stamp is official ${stamp.official} and fork ${stamp.fork}. `
-    + "Make each of these equal it, remove it, or move a companion version into the Component table of "
-    + "references/current-version-hazards.md. docs/refreshing-pi-development.md describes the stamp.");
+  assert.deepEqual(
+    wrong,
+    [],
+    `The stamp is official ${stamp.official} and fork ${stamp.fork}. ` +
+      "Make each of these equal it, remove it, or move a companion version into the Component table of " +
+      "references/current-version-hazards.md. docs/refreshing-pi-development.md describes the stamp.",
+  );
 });
 
 test("the development SDK pin and the Pi floors outside the skill equal the stamp", () => {
@@ -314,11 +387,17 @@ test("the development SDK pin and the Pi floors outside the skill equal the stam
   assert.equal(manifest.devDependencies[sdk], stamp.official, "package.json development SDK pin");
   assert.equal(lock.packages[`node_modules/${sdk}`].version, stamp.official, "package-lock.json development SDK");
   // Release history, evaluation reports and evaluation prompts keep the versions they describe.
-  const files = ["README.md", "AGENTS.md", ...markdownUnder("docs"), ...markdownUnder("skills")]
-    .filter(file => file !== path.join("docs", "evaluation-results.md")
-      && !file.startsWith(path.join("skills", "pi-development") + path.sep));
-  const wrong = files.flatMap(linesOf).flatMap(({ at, text }) =>
-    [...text.matchAll(/\bPi\s+`?v?(\d+\.\d+\.\d+)/g)]
-      .filter(([, found]) => found !== stamp.official).map(([, found]) => `${at}: Pi ${found}`));
+  const files = ["README.md", "AGENTS.md", ...markdownUnder("docs"), ...markdownUnder("skills")].filter(
+    (file) =>
+      file !== path.join("docs", "evaluation-results.md") &&
+      !file.startsWith(path.join("skills", "pi-development") + path.sep),
+  );
+  const wrong = files
+    .flatMap(linesOf)
+    .flatMap(({ at, text }) =>
+      [...text.matchAll(/\bPi\s+`?v?(\d+\.\d+\.\d+)/g)]
+        .filter(([, found]) => found !== stamp.official)
+        .map(([, found]) => `${at}: Pi ${found}`),
+    );
   assert.deepEqual(wrong, [], `These name a Pi version other than the stamp's official ${stamp.official}.`);
 });

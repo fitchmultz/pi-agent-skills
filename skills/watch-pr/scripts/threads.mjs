@@ -32,10 +32,7 @@ const LINE_START_MARKUP = new RegExp(
   `^[^\\w\\n]{0,24}(?:\\*\\*|__|\`)\\s*(${TAG_ALT})(?![a-z0-9-])\\s*(?:[:—–\\-|·•]|(?:\\*\\*|__|\`)(?:\\s*[:—–\\-|·•]|\\s|$))`,
   "im",
 );
-const LINE_START_COLON = new RegExp(
-  `^[^\\w\\n]{0,24}(${TAG_ALT})\\s*(?::|[·•]\\s*(?:${TAG_ALT})(?![a-z0-9-]))`,
-  "im",
-);
+const LINE_START_COLON = new RegExp(`^[^\\w\\n]{0,24}(${TAG_ALT})\\s*(?::|[·•]\\s*(?:${TAG_ALT})(?![a-z0-9-]))`, "im");
 const COMPOUND_TAG = /(?:`|\*\*|__)(fix-if-cheap|next-action)(?:`|\*\*|__)/i;
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -60,9 +57,7 @@ export function cleanSnippet(body, maxLength = 200) {
 export function parseSeverity(body) {
   if (!body) return null;
   const withoutComments = body.replace(/<!--[\s\S]*?-->/g, "");
-  const plain = withoutComments
-    .replace(/<\/?(?:b|strong)\b[^>]*>/gi, "**")
-    .replace(/<[^>]*>/g, "");
+  const plain = withoutComments.replace(/<\/?(?:b|strong)\b[^>]*>/gi, "**").replace(/<[^>]*>/g, "");
   for (const pattern of [EXPLICIT_LABEL, BRACKET_TAG]) {
     const match = pattern.exec(plain);
     if (match?.[1]) return match[1].toLowerCase();
@@ -277,14 +272,15 @@ export const GREPTILE_STATUS_MARKER = /^\s*<!--\s*greptile-status\s*-->/i;
 
 function isConfiguredTextReviewerComment(comment, textReviewerRules) {
   const author = login(comment.author);
-  return textReviewerRules.some(
-    (rule) => login(rule.author) === author && rule.verdict.test(comment.body),
-  );
+  return textReviewerRules.some((rule) => login(rule.author) === author && rule.verdict.test(comment.body));
 }
 
 function isIgnoredBotStatusComment(comment) {
-  return comment.isBot && (IGNORED_BOT_COMMENT_MARKER.test(comment.body) ||
-    (login(comment.author) === "greptile-apps" && GREPTILE_STATUS_MARKER.test(comment.body)));
+  return (
+    comment.isBot &&
+    (IGNORED_BOT_COMMENT_MARKER.test(comment.body) ||
+      (login(comment.author) === "greptile-apps" && GREPTILE_STATUS_MARKER.test(comment.body)))
+  );
 }
 
 function isActionableIssueComment(comment, prAuthor, textReviewerRules) {
@@ -398,17 +394,15 @@ export function unaddressedIssueComments(comments, { prAuthor = null, textReview
       unaddressed.push(comment);
       continue;
     }
-    const addressed = ordered
-      .slice(i + 1)
-      .some((later, offset) => {
-        if (!isReplyComment(later, prAuthor, textReviewerRules)) return false;
-        const laterIndex = i + 1 + offset;
-        const earlierActionable = [];
-        for (let j = 0; j < laterIndex; j++) {
-          if (actionableIndices.has(j) && !ordered[j].isReviewFlag) earlierActionable.push(ordered[j]);
-        }
-        return replyReferencesComment(later, comment, earlierActionable);
-      });
+    const addressed = ordered.slice(i + 1).some((later, offset) => {
+      if (!isReplyComment(later, prAuthor, textReviewerRules)) return false;
+      const laterIndex = i + 1 + offset;
+      const earlierActionable = [];
+      for (let j = 0; j < laterIndex; j++) {
+        if (actionableIndices.has(j) && !ordered[j].isReviewFlag) earlierActionable.push(ordered[j]);
+      }
+      return replyReferencesComment(later, comment, earlierActionable);
+    });
     if (!addressed) unaddressed.push(comment);
   }
   return unaddressed;
@@ -443,11 +437,7 @@ export function formatThreadList({
     : resolvedWithReplies > 0
       ? `unresolved threads: ${openCount} (+${resolvedWithReplies} resolved with new ${resolvedWithReplies === 1 ? "reply" : "replies"})`
       : `unresolved threads: ${threads.length}`;
-  const lines = [
-    `pr: ${url}`,
-    `head: ${head}`,
-    threadHeader,
-  ];
+  const lines = [`pr: ${url}`, `head: ${head}`, threadHeader];
   if (comments.length) {
     lines.push(`${includeResolved ? "PR comments" : "unaddressed PR comments"}: ${comments.length}`);
   }
@@ -458,13 +448,10 @@ export function formatThreadList({
     const isOutdated = isResurfaced ? Boolean(display.isOutdated) : Boolean(thread.isOutdated);
     const commitLabel = display.shortCommit
       ? `${display.shortCommit} (${display.onHead ? "head" : "older"}${isOutdated ? ", outdated" : ""})`
-      : isOutdated ? "(outdated)" : "(no commit)";
-    const parts = [
-      thread.id ?? "(no id)",
-      location,
-      `@${display.author ?? "unknown"}`,
-      commitLabel,
-    ];
+      : isOutdated
+        ? "(outdated)"
+        : "(no commit)";
+    const parts = [thread.id ?? "(no id)", location, `@${display.author ?? "unknown"}`, commitLabel];
     if (isResurfaced && display.createdAt) parts.push(display.createdAt);
     if (display.severity) parts.push(`[${display.severity}]`);
     if (isResurfaced) parts.push("[resolved, new reply]");
@@ -480,7 +467,9 @@ export function formatThreadList({
     const parts = [
       comment.id ?? "(no id)",
       "PR comment",
-      comment.attribution ? `@${comment.author ?? "unknown"} (${comment.attribution})` : `@${comment.author ?? "unknown"}`,
+      comment.attribution
+        ? `@${comment.author ?? "unknown"} (${comment.attribution})`
+        : `@${comment.author ?? "unknown"}`,
     ];
     if (comment.shortCommit) parts.push(`${comment.shortCommit} (${comment.onHead ? "head" : "older"})`);
     if (comment.severity) parts.push(`[${comment.severity}]`);

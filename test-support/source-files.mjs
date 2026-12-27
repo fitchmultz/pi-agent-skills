@@ -7,7 +7,9 @@ function sourceEntries(dir) {
 }
 
 export function skillNames(skillsDir) {
-  return sourceEntries(skillsDir).map((entry) => entry.name).sort();
+  return sourceEntries(skillsDir)
+    .map((entry) => entry.name)
+    .sort();
 }
 
 export function filesUnder(dir) {

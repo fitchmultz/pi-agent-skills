@@ -53,15 +53,18 @@ function makeRun(overrides = {}) {
   };
 }
 
-async function watchRun(polls, {
-  args = [RUN_URL, "--once"],
-  config = CONFIG,
-  env = {},
-  fail,
-  cwd,
-  fastClock: useFastClock = true,
-  subprocess = Boolean(cwd),
-} = {}) {
+async function watchRun(
+  polls,
+  {
+    args = [RUN_URL, "--once"],
+    config = CONFIG,
+    env = {},
+    fail,
+    cwd,
+    fastClock: useFastClock = true,
+    subprocess = Boolean(cwd),
+  } = {},
+) {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-test-"));
   try {
     const configFile = join(temp, "watch-pr.json");
@@ -220,12 +223,17 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   assert.equal(viaUrl.calls[1].argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
 
   // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
-  const viaRepo = await watchRun([{
-    run: makeRun({ repo: "fitchmultz/pi" }),
-    jobs: [makeJob("Test", "completed", "success", "fitchmultz/pi")],
-  }], {
-    args: [RUN_ID, "--repo", "fitchmultz/pi", "--once"],
-  });
+  const viaRepo = await watchRun(
+    [
+      {
+        run: makeRun({ repo: "fitchmultz/pi" }),
+        jobs: [makeJob("Test", "completed", "success", "fitchmultz/pi")],
+      },
+    ],
+    {
+      args: [RUN_ID, "--repo", "fitchmultz/pi", "--once"],
+    },
+  );
   assert.equal(viaRepo.code, 0, viaRepo.err + viaRepo.out);
   assert.deepEqual(viaRepo.gh, ["gh-personal"]);
   assert.equal(viaRepo.calls[0].argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
@@ -270,26 +278,26 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
 
 test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
   // Multi-poll run transitioning queued -> in_progress -> completed/success with paginated jobs.
-  const watched = await watchRun([
-    {
-      run: makeRun({ status: "queued", conclusion: null }),
-      jobs: [],
-    },
-    {
-      run: makeRun({ status: "in_progress", conclusion: null }),
-      jobs: [
-        makeJob("Lint", "completed", "success"),
-        makeJob("Test", "in_progress", null),
-      ],
-    },
-    {
-      run: makeRun({ status: "completed", conclusion: "success" }),
-      jobPages: [
-        { total_count: 3, jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "completed", "success")] },
-        { total_count: 3, jobs: [makeJob("Optional", "completed", "skipped")] },
-      ],
-    },
-  ], { args: [RUN_URL, "--interval", "0.02"] });
+  const watched = await watchRun(
+    [
+      {
+        run: makeRun({ status: "queued", conclusion: null }),
+        jobs: [],
+      },
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "in_progress", null)],
+      },
+      {
+        run: makeRun({ status: "completed", conclusion: "success" }),
+        jobPages: [
+          { total_count: 3, jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "completed", "success")] },
+          { total_count: 3, jobs: [makeJob("Optional", "completed", "skipped")] },
+        ],
+      },
+    ],
+    { args: [RUN_URL, "--interval", "0.02"] },
+  );
 
   assert.equal(watched.code, 0, watched.out + watched.err);
   assert.deepEqual(watched.verdict, [
@@ -304,10 +312,12 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
 
   // Completed failure exits 4 and includes failed job name and URL.
   const failedJob = makeJob("Test Suite", "completed", "failure");
-  const failed = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "failure" }),
-    jobs: [makeJob("Lint", "completed", "success"), failedJob],
-  }]);
+  const failed = await watchRun([
+    {
+      run: makeRun({ status: "completed", conclusion: "failure" }),
+      jobs: [makeJob("Lint", "completed", "success"), failedJob],
+    },
+  ]);
   assert.equal(failed.code, 4, failed.out);
   assert.equal(failed.verdict[0], "FAILED: workflow run completed as failure");
   assert.ok(failed.verdict.includes("jobs: 1 passed, 1 failed, 0 waiting, 0 active, 0 pending, 0 skipped"));
@@ -315,35 +325,42 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
 
   // Completed cancelled run exits 4 with CANCELLED headline.
   const cancelledJob = makeJob("Deploy", "completed", "cancelled");
-  const cancelled = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "cancelled" }),
-    jobs: [cancelledJob],
-  }]);
+  const cancelled = await watchRun([
+    {
+      run: makeRun({ status: "completed", conclusion: "cancelled" }),
+      jobs: [cancelledJob],
+    },
+  ]);
   assert.equal(cancelled.code, 4, cancelled.out);
   assert.equal(cancelled.verdict[0], "CANCELLED: workflow run was cancelled");
   assert.ok(cancelled.verdict.includes(`  failed: Deploy (cancelled) ${cancelledJob.html_url}`));
 
   // In-progress run with a failed job fails fast on the first poll without waiting for slower jobs.
   const earlyFail = makeJob("Unit Tests", "completed", "failure");
-  const failFast = await watchRun([
-    {
-      run: makeRun({ status: "in_progress", conclusion: null }),
-      jobs: [earlyFail, makeJob("Slow E2E", "in_progress", null)],
-    },
-    {
-      run: makeRun({ status: "completed", conclusion: "failure" }),
-      jobs: [earlyFail, makeJob("Slow E2E", "completed", "success")],
-    },
-  ], { args: [RUN_URL, "--interval", "0.02"] });
+  const failFast = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [earlyFail, makeJob("Slow E2E", "in_progress", null)],
+      },
+      {
+        run: makeRun({ status: "completed", conclusion: "failure" }),
+        jobs: [earlyFail, makeJob("Slow E2E", "completed", "success")],
+      },
+    ],
+    { args: [RUN_URL, "--interval", "0.02"] },
+  );
   assert.equal(failFast.code, 4, failFast.out);
   assert.equal(failFast.verdict[0], "FAILED: 1 job failed");
   assert.equal(failFast.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // Completed skipped run fails closed with UNKNOWN (exit 7).
-  const skippedRun = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "skipped" }),
-    jobs: [makeJob("Build", "completed", "skipped")],
-  }]);
+  const skippedRun = await watchRun([
+    {
+      run: makeRun({ status: "completed", conclusion: "skipped" }),
+      jobs: [makeJob("Build", "completed", "skipped")],
+    },
+  ]);
   assert.equal(skippedRun.code, 7, skippedRun.out);
   assert.equal(skippedRun.verdict[0], "UNKNOWN: workflow run completed as skipped");
 });
@@ -352,25 +369,25 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Settles cleanly once both repeatable target jobs (bare name + "Workflow / Job") succeed.
-  const settled = await watchRun([
+  const settled = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null)],
+      },
+      {
+        run: makeRun({ status: "waiting", conclusion: null }),
+        jobs: [
+          makeJob("Build", "completed", "success"),
+          makeJob("Deploy Staging", "completed", "success"),
+          prodWaiting,
+        ],
+      },
+    ],
     {
-      run: makeRun({ status: "in_progress", conclusion: null }),
-      jobs: [
-        makeJob("Build", "completed", "success"),
-        makeJob("Deploy Staging", "in_progress", null),
-      ],
+      args: [RUN_URL, "--interval", "0.02", "--until-job", "Build", "--until-job", "Build & Deploy / Deploy Staging"],
     },
-    {
-      run: makeRun({ status: "waiting", conclusion: null }),
-      jobs: [
-        makeJob("Build", "completed", "success"),
-        makeJob("Deploy Staging", "completed", "success"),
-        prodWaiting,
-      ],
-    },
-  ], {
-    args: [RUN_URL, "--interval", "0.02", "--until-job", "Build", "--until-job", "Build & Deploy / Deploy Staging"],
-  });
+  );
   assert.equal(settled.code, 0, settled.out + settled.err);
   assert.equal(settled.verdict[0], "SETTLED: 2 target jobs passed (Build, Build & Deploy / Deploy Staging)");
   assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
@@ -379,42 +396,58 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
 
   // Target job failure exits 4 immediately even while other jobs are still running.
   const failedStaging = makeJob("Deploy Staging", "completed", "timed_out");
-  const targetFailed = await watchRun([{
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [
-      makeJob("Build", "completed", "success"),
-      failedStaging,
-      makeJob("Other Job", "in_progress", null),
+  const targetFailed = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Build", "completed", "success"), failedStaging, makeJob("Other Job", "in_progress", null)],
+      },
     ],
-  }], { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] });
+    { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
+  );
   assert.equal(targetFailed.code, 4, targetFailed.out);
   assert.equal(targetFailed.verdict[0], "FAILED: 1 target job failed (Deploy Staging)");
   assert.ok(targetFailed.verdict.includes(`  failed: Deploy Staging (timed_out) ${failedStaging.html_url}`));
 
   // Target job cancelled exits 4 with CANCELLED.
   const cancelledStaging = makeJob("Deploy Staging", "completed", "cancelled");
-  const targetCancelled = await watchRun([{
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [cancelledStaging],
-  }], { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] });
+  const targetCancelled = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [cancelledStaging],
+      },
+    ],
+    { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
+  );
   assert.equal(targetCancelled.code, 4, targetCancelled.out);
   assert.equal(targetCancelled.verdict[0], "CANCELLED: 1 target job cancelled (Deploy Staging)");
 
   // Target job skipped (e.g. upstream build failed) fails closed immediately with exit 4.
   const buildFailed = makeJob("Build", "completed", "failure");
-  const targetSkipped = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "failure" }),
-    jobs: [buildFailed, makeJob("Deploy Staging", "completed", "skipped")],
-  }], { args: [RUN_URL, "--until-job", "Deploy Staging"] });
+  const targetSkipped = await watchRun(
+    [
+      {
+        run: makeRun({ status: "completed", conclusion: "failure" }),
+        jobs: [buildFailed, makeJob("Deploy Staging", "completed", "skipped")],
+      },
+    ],
+    { args: [RUN_URL, "--until-job", "Deploy Staging"] },
+  );
   assert.equal(targetSkipped.code, 4, targetSkipped.out);
   assert.equal(targetSkipped.verdict[0], "FAILED: 1 target job skipped (Deploy Staging)");
   assert.ok(targetSkipped.verdict.includes(`  failed: Build (failure) ${buildFailed.html_url}`));
 
   // Missing target job on a completed success run returns UNKNOWN (exit 7).
-  const missingTarget = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "success" }),
-    jobs: [makeJob("Build", "completed", "success")],
-  }], { args: [RUN_URL, "--until-job", "Nonexistent Job"] });
+  const missingTarget = await watchRun(
+    [
+      {
+        run: makeRun({ status: "completed", conclusion: "success" }),
+        jobs: [makeJob("Build", "completed", "success")],
+      },
+    ],
+    { args: [RUN_URL, "--until-job", "Nonexistent Job"] },
+  );
   assert.equal(missingTarget.code, 7, missingTarget.out);
   assert.equal(missingTarget.verdict[0], "UNKNOWN: 1 target job not found in completed run (Nonexistent Job)");
 });
@@ -449,8 +482,10 @@ test("reports the run's manual deployment approval before sleeping, including fo
   alongsideActive.jobs.push(makeJob("Other Job", "in_progress"));
   for (const [waiting, flags] of [
     [waitingPoll({ ...PRODUCTION_GATE, reviewers: [] }), []],
-    [waitingPoll({ ...PRODUCTION_GATE, wait_timer: 30, wait_timer_started_at: new Date().toISOString() }),
-      ["--until-job", "Deploy to Production"]],
+    [
+      waitingPoll({ ...PRODUCTION_GATE, wait_timer: 30, wait_timer_started_at: new Date().toISOString() }),
+      ["--until-job", "Deploy to Production"],
+    ],
     [alongsideActive, ["--until-job", "Deploy to Production", "--stop-at-waiting"]],
   ]) {
     const blocked = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
@@ -464,9 +499,16 @@ test("reports the run's manual deployment approval before sleeping, including fo
 
 test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
   const timer = waitingPoll({
-    ...PRODUCTION_GATE, reviewers: [], wait_timer: 30, wait_timer_started_at: new Date().toISOString(),
+    ...PRODUCTION_GATE,
+    reviewers: [],
+    wait_timer: 30,
+    wait_timer_started_at: new Date().toISOString(),
   });
-  for (const [waiting, flags] of [[timer, []], [timer, ["--stop-at-waiting"]], [waitingPoll(), ["--wait-for-approval"]]]) {
+  for (const [waiting, flags] of [
+    [timer, []],
+    [timer, ["--stop-at-waiting"]],
+    [waitingPoll(), ["--wait-for-approval"]],
+  ]) {
     const result = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
@@ -475,7 +517,12 @@ test("keeps polling across a timer-only gate or an explicitly opted-in manual ga
 });
 
 function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
-  const holder = makeRun({ id: Number(RUN_ID) - 1, status: holderJobStatus, conclusion: null, head_sha: "c".repeat(40) });
+  const holder = makeRun({
+    id: Number(RUN_ID) - 1,
+    status: holderJobStatus,
+    conclusion: null,
+    head_sha: "c".repeat(40),
+  });
   const holderJob = { ...makeJob("Deploy to Production", holderJobStatus), run_id: holder.id };
   const pending = makeJob("Deploy to Production", "pending");
   const member = { status: "pending", run_id: Number(RUN_ID), job_id: workflowLevel ? null : pending.id };
@@ -490,7 +537,10 @@ function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
         concurrency_groups: [{ group_name: group, group_members: [{ ...member, position: 1 }] }],
       },
       [`concurrency_groups/release%2Fproduction?${filter}`]: {
-        group_members: [{ status: "in_progress", run_id: holder.id, job_id: workflowLevel ? null : holderJob.id }, member],
+        group_members: [
+          { status: "in_progress", run_id: holder.id, job_id: workflowLevel ? null : holderJob.id },
+          member,
+        ],
       },
       [`jobs/${holderJob.id}`]: holderJob,
       [`runs/${holder.id}`]: holder,
@@ -511,7 +561,11 @@ test("reports the exact concurrency holder awaiting approval in default, settle,
     assert.equal(blocked.code, 6, blocked.out + blocked.err);
     assert.deepEqual(blocked.sleeps, []);
     assert.equal(blocked.verdict[0], "BLOCKED: concurrency is held by a run awaiting deployment approval");
-    assert.ok(blocked.verdict.includes(`  blocking run: ${pending.holder.html_url} (commit ${pending.holder.head_sha}); environment: production (current_user_can_approve: true)`));
+    assert.ok(
+      blocked.verdict.includes(
+        `  blocking run: ${pending.holder.html_url} (commit ${pending.holder.head_sha}); environment: production (current_user_can_approve: true)`,
+      ),
+    );
     assert.ok(blocked.verdict.length <= 20);
     assert.ok(Buffer.byteLength(blocked.out) <= 2048);
   }
@@ -598,26 +652,25 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Does not settle while another non-waiting job is still pending; settles once only waiting remains.
-  const settled = await watchRun([
+  const settled = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null), prodWaiting],
+      },
+      {
+        run: makeRun({ status: "waiting", conclusion: null }),
+        jobs: [
+          makeJob("Build", "completed", "success"),
+          makeJob("Deploy Staging", "completed", "success"),
+          prodWaiting,
+        ],
+      },
+    ].map((poll) => ({ ...poll, diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] } })),
     {
-      run: makeRun({ status: "in_progress", conclusion: null }),
-      jobs: [
-        makeJob("Build", "completed", "success"),
-        makeJob("Deploy Staging", "in_progress", null),
-        prodWaiting,
-      ],
+      args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"],
     },
-    {
-      run: makeRun({ status: "waiting", conclusion: null }),
-      jobs: [
-        makeJob("Build", "completed", "success"),
-        makeJob("Deploy Staging", "completed", "success"),
-        prodWaiting,
-      ],
-    },
-  ].map((poll) => ({ ...poll, diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] } })), {
-    args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"],
-  });
+  );
   assert.equal(settled.code, 0, settled.out + settled.err);
   assert.equal(settled.verdict[0], "SETTLED: waiting at deployment gate (1 waiting job)");
   assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
@@ -627,47 +680,51 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
 
   // Fails closed immediately if any job failed before/alongside the waiting gate.
   const brokenSmoke = makeJob("Smoke Test", "completed", "failure");
-  const failedBeforeGate = await watchRun([{
-    run: makeRun({ status: "waiting", conclusion: null }),
-    jobs: [
-      makeJob("Build", "completed", "success"),
-      brokenSmoke,
-      prodWaiting,
+  const failedBeforeGate = await watchRun(
+    [
+      {
+        run: makeRun({ status: "waiting", conclusion: null }),
+        jobs: [makeJob("Build", "completed", "success"), brokenSmoke, prodWaiting],
+      },
     ],
-  }], { args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"] });
+    { args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"] },
+  );
   assert.equal(failedBeforeGate.code, 4, failedBeforeGate.out);
   assert.equal(failedBeforeGate.verdict[0], "FAILED: 1 job failed");
   assert.ok(failedBeforeGate.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
   assert.ok(failedBeforeGate.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
 
   // Combining --until-job with --stop-at-waiting still fails closed when another job failed even if the target passed.
-  const combinedFailed = await watchRun([{
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [
-      makeJob("Deploy Staging", "completed", "success"),
-      brokenSmoke,
-      prodWaiting,
+  const combinedFailed = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Deploy Staging", "completed", "success"), brokenSmoke, prodWaiting],
+      },
     ],
-  }], { args: [RUN_URL, "--once", "--until-job", "Deploy Staging", "--stop-at-waiting"] });
+    { args: [RUN_URL, "--once", "--until-job", "Deploy Staging", "--stop-at-waiting"] },
+  );
   assert.equal(combinedFailed.code, 4, combinedFailed.out);
   assert.equal(combinedFailed.verdict[0], "FAILED: 1 job failed");
   assert.ok(combinedFailed.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
 
   // --stop-at-waiting never reports SETTLED when pending_deployments is unreadable (403/404):
   // a waiting job could be on an automatic timer rather than awaiting manual approval.
-  const deniedStopAtWaiting = await watchRun([{
-    run: makeRun({ status: "waiting", conclusion: null }),
-    jobs: [
-      makeJob("Build", "completed", "success"),
-      prodWaiting,
+  const deniedStopAtWaiting = await watchRun(
+    [
+      {
+        run: makeRun({ status: "waiting", conclusion: null }),
+        jobs: [makeJob("Build", "completed", "success"), prodWaiting],
+        fail: {
+          endpoint: DEPLOYMENTS,
+          status: 403,
+          body: { message: "Resource not accessible by integration" },
+          stderr: "gh: Resource not accessible by integration (HTTP 403)",
+        },
+      },
     ],
-    fail: {
-      endpoint: DEPLOYMENTS,
-      status: 403,
-      body: { message: "Resource not accessible by integration" },
-      stderr: "gh: Resource not accessible by integration (HTTP 403)",
-    },
-  }], { args: [RUN_URL, "--once", "--stop-at-waiting"] });
+    { args: [RUN_URL, "--once", "--stop-at-waiting"] },
+  );
   assert.equal(deniedStopAtWaiting.code, 6, deniedStopAtWaiting.out);
   assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
 });
@@ -706,20 +763,22 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", async 
       body: { message: "You have exceeded a secondary rate limit." },
     },
   };
-  const recovered = await watchRun([
-    secondaryLimited,
-    { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
-  ], { args: [RUN_URL, "--timeout", "5", "--interval", "30"] });
+  const recovered = await watchRun(
+    [secondaryLimited, { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] }],
+    { args: [RUN_URL, "--timeout", "5", "--interval", "30"] },
+  );
   assert.equal(recovered.code, 0, recovered.out + recovered.err);
   assert.equal(recovered.verdict[0], "PASSED");
   const runCalls = recovered.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1]));
   assert.equal(runCalls.length, 2);
-  assert.ok(runCalls[1].at - runCalls[0].at >= 950, `expected Retry-After wait, got ${runCalls[1].at - runCalls[0].at}ms`);
+  assert.ok(
+    runCalls[1].at - runCalls[0].at >= 950,
+    `expected Retry-After wait, got ${runCalls[1].at - runCalls[0].at}ms`,
+  );
 });
 
 test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
-  const active = { run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [makeJob("build", "in_progress")] };
+  const active = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("build", "in_progress")] };
   const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
   const timer = await watchRun([active], { config, args: [RUN_URL] });
   assert.equal(timer.code, 8, timer.out);
@@ -731,7 +790,8 @@ test("watch-run uses the repository timeout and repeats an unchanged wait after 
   assert.ok(seconds >= 300 && seconds < 360, progress[1]);
   const complete = { run: makeRun(), jobs: [makeJob("build", "completed", "success")] };
   const unlimited = await watchRun([...Array(7).fill(active), complete], {
-    config, args: [RUN_URL, "--timeout", "0"],
+    config,
+    args: [RUN_URL, "--timeout", "0"],
   });
   assert.equal(unlimited.code, 0, unlimited.out);
   assert.equal(unlimited.sleeps.length, 7);
@@ -762,10 +822,10 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
       body: { message: "Bad credentials" },
     },
   };
-  const recoveredAuth = await watchRun([
-    fail401,
-    { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
-  ], { args: [RUN_URL, "--interval", "0.02"] });
+  const recoveredAuth = await watchRun(
+    [fail401, { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] }],
+    { args: [RUN_URL, "--interval", "0.02"] },
+  );
   assert.equal(recoveredAuth.code, 0, recoveredAuth.out);
   assert.equal(recoveredAuth.verdict[0], "PASSED");
   assert.equal(recoveredAuth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
@@ -781,48 +841,68 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.equal(unauthOnce.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // Transient error followed by success recovers cleanly.
-  const transient = await watchRun([
-    fail502,
-    { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
-  ], { args: [RUN_URL, "--interval", "0.02"] });
+  const transient = await watchRun([fail502, { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] }], {
+    args: [RUN_URL, "--interval", "0.02"],
+  });
   assert.equal(transient.code, 0, transient.out);
   assert.equal(transient.verdict[0], "PASSED");
 
   // --timeout while run stays in progress exits 8.
-  const timed = await watchRun([{
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [makeJob("Long Job", "in_progress", null)],
-  }], { args: [RUN_URL, "--timeout", "0.15", "--interval", "0.03"] });
+  const timed = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Long Job", "in_progress", null)],
+      },
+    ],
+    { args: [RUN_URL, "--timeout", "0.15", "--interval", "0.03"] },
+  );
   assert.equal(timed.code, 8, timed.out);
   assert.match(timed.verdict[0], /^TIMEOUT: timed out after 0\.15 s; waiting for: 1 job active \(Long Job\)/);
   assert.ok(timed.verdict.includes("  active: Long Job"));
 
   // --once while run is in progress exits 8 without polling again.
-  const glance = await watchRun([{
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [makeJob("Long Job", "in_progress", null)],
-  }], { args: [RUN_URL, "--once"] });
+  const glance = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Long Job", "in_progress", null)],
+      },
+    ],
+    { args: [RUN_URL, "--once"] },
+  );
   assert.equal(glance.code, 8, glance.out);
   assert.match(glance.verdict[0], /^PENDING: not finished; waiting for: 1 job active \(Long Job\)/);
 
   // Large failure + waiting set still fits <= 20 lines and <= 2048 bytes.
   const manyFailed = Array.from({ length: 30 }, (_, i) =>
-    makeJob(`matrix-job-with-a-very-long-name-${i}-${"x".repeat(40)}`, "completed", "failure"));
-  const manyWaiting = Array.from({ length: 12 }, (_, i) =>
-    makeJob(`deploy-env-${i}`, "waiting", null));
-  const bounded = await watchRun([{
-    run: makeRun({ status: "completed", conclusion: "failure" }),
-    jobs: [...manyFailed, ...manyWaiting],
-  }]);
+    makeJob(`matrix-job-with-a-very-long-name-${i}-${"x".repeat(40)}`, "completed", "failure"),
+  );
+  const manyWaiting = Array.from({ length: 12 }, (_, i) => makeJob(`deploy-env-${i}`, "waiting", null));
+  const bounded = await watchRun([
+    {
+      run: makeRun({ status: "completed", conclusion: "failure" }),
+      jobs: [...manyFailed, ...manyWaiting],
+    },
+  ]);
   assert.equal(bounded.code, 4, bounded.out);
   assert.ok(bounded.verdict.length <= 20, `expected <= 20 lines, got ${bounded.verdict.length}`);
   assert.ok(Buffer.byteLength(bounded.out) <= 2048, `expected <= 2048 bytes, got ${Buffer.byteLength(bounded.out)}`);
-  assert.ok(bounded.verdict.some((line) => /^\s+\.\.\. \d+ more failed jobs$/.test(line)), bounded.out);
-  assert.ok(bounded.verdict.some((line) => /^\s+\.\.\. \d+ more waiting jobs$/.test(line)), bounded.out);
+  assert.ok(
+    bounded.verdict.some((line) => /^\s+\.\.\. \d+ more failed jobs$/.test(line)),
+    bounded.out,
+  );
+  assert.ok(
+    bounded.verdict.some((line) => /^\s+\.\.\. \d+ more waiting jobs$/.test(line)),
+    bounded.out,
+  );
 });
 
 test("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
-  const inProgress = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("Build", "in_progress", null)] };
+  const inProgress = {
+    run: makeRun({ status: "in_progress", conclusion: null }),
+    jobs: [makeJob("Build", "in_progress", null)],
+  };
   const finished = { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] };
   const clamped = await watchRun([inProgress, finished], { args: [RUN_URL, "--interval", "5"] });
   assert.equal(clamped.code, 0, clamped.out + clamped.err);

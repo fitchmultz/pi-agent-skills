@@ -169,16 +169,13 @@ function scoreQueryVariant(want, candidateTrack, isCanonical, gotArtist) {
   const padded = ` ${want} `;
   const needle = ` ${candidateTrack} `;
   let best = null;
-  for (let from = 0; ; ) {
+  for (let from = 0; ;) {
     const idx = padded.indexOf(needle, from);
     if (idx === -1) break;
     from = idx + 1;
     const before = padded.slice(0, idx).trim();
     const after = padded.slice(idx + needle.length).trim();
-    const rem = [before, before ? after : after.replace(/^by\s+/, "")]
-      .filter(Boolean)
-      .join(" ")
-      .trim();
+    const rem = [before, before ? after : after.replace(/^by\s+/, "")].filter(Boolean).join(" ").trim();
 
     if (!rem) {
       const trackScore = isCanonical ? 100 : 90;
@@ -285,9 +282,7 @@ async function main() {
   const enc = encodeURIComponent;
   // Exact lookup when both artist and title are known; falls through to search forms on a miss.
   if (artist && title) {
-    const { body } = await firstSuccessful([
-      `${BASE}/get?artist_name=${enc(artist)}&track_name=${enc(title)}`,
-    ]);
+    const { body } = await firstSuccessful([`${BASE}/get?artist_name=${enc(artist)}&track_name=${enc(title)}`]);
     if (body) {
       const exact = scoreCandidate(body, title, artist);
       if (exact.trackScore >= 60 && exact.artistScore > 0) {
@@ -309,7 +304,9 @@ async function main() {
   if (results === null) {
     const query = q ?? `${artist ? `${artist} - ` : ""}${title}`;
     if (statuses.every((s) => s !== 200)) {
-      process.stderr.write(`lrclib unavailable for ${JSON.stringify(query)} (statuses: ${[...new Set(statuses)].join(", ")})\n`);
+      process.stderr.write(
+        `lrclib unavailable for ${JSON.stringify(query)} (statuses: ${[...new Set(statuses)].join(", ")})\n`,
+      );
       process.exit(2);
     }
     process.stderr.write(`no results for ${JSON.stringify(query)}\n`);
@@ -326,7 +323,10 @@ async function main() {
 
   const best = scored[0];
   if (!best || best.trackScore < 60 || (artist && best.artistScore === 0)) {
-    listCandidates(scored.map((s) => s.record), q ?? `${artist ? `${artist} - ` : ""}${title}`);
+    listCandidates(
+      scored.map((s) => s.record),
+      q ?? `${artist ? `${artist} - ` : ""}${title}`,
+    );
     process.exit(1);
   }
 
@@ -344,7 +344,10 @@ async function main() {
           norm(s.record.artistName) !== norm(best.record.artistName),
       );
     if (rival) {
-      listCandidates(scored.map((s) => s.record), q ?? title);
+      listCandidates(
+        scored.map((s) => s.record),
+        q ?? title,
+      );
       process.exit(1);
     }
   }

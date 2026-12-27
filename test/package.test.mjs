@@ -48,16 +48,31 @@ test("package exposes the source-managed skills and disjoint static/runtime test
   assert.equal(manifest.private, true);
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[""].version, manifest.version);
-  assert.match(manifest.devDependencies["@earendil-works/pi-coding-agent"], /^\d+\.\d+\.\d+$/, "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp");
+  assert.match(
+    manifest.devDependencies["@earendil-works/pi-coding-agent"],
+    /^\d+\.\d+\.\d+$/,
+    "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp",
+  );
   assert.deepEqual(skillNames(skillsDir), expectedSkills);
 
   const allTests = allTestFiles().map((name) => path.join("test", name));
   const staticLane = laneFiles("static");
   const runtimeLane = laneFiles("runtime");
   assert.equal(runtimeLane.length, RUNTIME_TESTS.length);
-  assert.ok(runtimeLane.every((file) => existsSync(path.join(root, file))), "every runtime lane test file must exist");
-  assert.deepEqual(staticLane.filter((file) => runtimeLane.includes(file)), [], "static and runtime lanes must not overlap");
-  assert.deepEqual([...staticLane, ...runtimeLane].sort(), allTests, "static and runtime lanes must cover all test/*.test.mjs files");
+  assert.ok(
+    runtimeLane.every((file) => existsSync(path.join(root, file))),
+    "every runtime lane test file must exist",
+  );
+  assert.deepEqual(
+    staticLane.filter((file) => runtimeLane.includes(file)),
+    [],
+    "static and runtime lanes must not overlap",
+  );
+  assert.deepEqual(
+    [...staticLane, ...runtimeLane].sort(),
+    allTests,
+    "static and runtime lanes must cover all test/*.test.mjs files",
+  );
 });
 
 test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
@@ -92,8 +107,14 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
             assert.equal(typeof entry.reason, "string", `${file}[${index}]: reason must be a string`);
             assert.ok(entry.reason.trim(), `${file}[${index}]: missing reason`);
           }
-          assert.ok(data.some((entry) => entry.should_trigger === true), `${file}: expected positive routing triggers`);
-          assert.ok(data.some((entry) => entry.should_trigger === false), `${file}: expected negative routing triggers`);
+          assert.ok(
+            data.some((entry) => entry.should_trigger === true),
+            `${file}: expected positive routing triggers`,
+          );
+          assert.ok(
+            data.some((entry) => entry.should_trigger === false),
+            `${file}: expected negative routing triggers`,
+          );
         }
       }
       if (/\.(?:py|sh)$/.test(file)) assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);

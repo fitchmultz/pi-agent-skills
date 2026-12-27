@@ -17,10 +17,11 @@ const stamp = {
 };
 
 function resolvePi(args, env, pathValue) {
-  const python = process.env.PYTHON ?? process.env.PATH
-    ?.split(path.delimiter)
-    .map((directory) => path.join(directory, process.platform === "win32" ? "python.exe" : "python3"))
-    .find(existsSync);
+  const python =
+    process.env.PYTHON ??
+    process.env.PATH?.split(path.delimiter)
+      .map((directory) => path.join(directory, process.platform === "win32" ? "python.exe" : "python3"))
+      .find(existsSync);
   assert.ok(python, "python3 is required for resolve_pi.py tests");
   const fullEnv = { ...process.env, ...env, PATH: pathValue };
   return spawnSync(python, [script, "--json", ...args], { encoding: "utf8", env: fullEnv });
@@ -48,7 +49,10 @@ function installedHost(t, { version, forkCommit, split = false }) {
   t.after(() => rmSync(release, { recursive: true, force: true }));
   const packageRoot = path.join(release, "node_modules", "@earendil-works", "pi-coding-agent");
   mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
-  writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
+  writeFileSync(
+    path.join(packageRoot, "package.json"),
+    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }),
+  );
   writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
   writeFileSync(path.join(packageRoot, "CHANGELOG.md"), `# Changelog\n\n## [Unreleased]\n\n## [${version}]\n`);
   if (split) writeFileSync(path.join(packageRoot, "FORK_CHANGELOG.md"), "# Fork changes\n\n## [Unreleased]\n");

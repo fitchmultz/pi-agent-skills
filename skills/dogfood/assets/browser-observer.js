@@ -6,14 +6,16 @@
     captureElementText: false,
     captureResourceTimings: false,
     captureUserAgent: false,
-    ...(window.__VFR_OBSERVER_OPTIONS__ || {}),
+    ...window.__VFR_OBSERVER_OPTIONS__,
   };
 
   const events = [];
   const MAX_EVENTS = 5000;
   const safeText = (value, max = 160) => {
     try {
-      return String(value ?? "").replace(/\s+/g, " ").slice(0, max);
+      return String(value ?? "")
+        .replace(/\s+/g, " ")
+        .slice(0, max);
     } catch {
       return "";
     }
@@ -27,11 +29,13 @@
     }
   };
   const safeEntry = (entry) => {
-    const json = entry.toJSON ? entry.toJSON() : {
-      name: entry.name,
-      startTime: entry.startTime,
-      duration: entry.duration,
-    };
+    const json = entry.toJSON
+      ? entry.toJSON()
+      : {
+          name: entry.name,
+          startTime: entry.startTime,
+          duration: entry.duration,
+        };
     if (json.name && /^https?:/i.test(String(json.name))) {
       json.name = safeUrl(json.name);
     }
@@ -66,7 +70,10 @@
   log("observer_ready", {
     viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
     userAgent: options.captureUserAgent ? navigator.userAgent : undefined,
-    privacyMode: options.captureElementText || options.captureResourceTimings || options.captureUserAgent ? "custom" : "default-safe",
+    privacyMode:
+      options.captureElementText || options.captureResourceTimings || options.captureUserAgent
+        ? "custom"
+        : "default-safe",
   });
 
   window.addEventListener("error", (e) => {
@@ -160,19 +167,27 @@
     lastScroll = { x: scrollX, y: scrollY };
   }, 100);
 
-  document.addEventListener("focusin", (e) => {
-    log("focusin", elementPayload(e.target));
-  }, true);
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      log("focusin", elementPayload(e.target));
+    },
+    true,
+  );
 
-  document.addEventListener("click", (e) => {
-    const rect = e.target?.getBoundingClientRect?.();
-    log("click", {
-      ...elementPayload(e.target),
-      x: e.clientX,
-      y: e.clientY,
-      box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
-    });
-  }, true);
+  document.addEventListener(
+    "click",
+    (e) => {
+      const rect = e.target?.getBoundingClientRect?.();
+      log("click", {
+        ...elementPayload(e.target),
+        x: e.clientX,
+        y: e.clientY,
+        box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
+      });
+    },
+    true,
+  );
 
   let mutationCount = 0;
   new MutationObserver((records) => {
