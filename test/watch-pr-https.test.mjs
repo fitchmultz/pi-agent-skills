@@ -130,8 +130,9 @@ if (argv[0] === "auth" && argv[1] === "token") {
   process.stdout.write(next.stdout ?? (next.token + "\\n"));
   process.exit(0);
 }
-const apiNext = state.cliResponses?.length > 1 ? state.cliResponses.shift() : state.cliResponses?.[0];
-writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
+const pathResponse = state.cliResponses?.find((item) => item.path === argv[1]);
+const apiNext = pathResponse ?? (state.cliResponses?.length > 1 ? state.cliResponses.shift() : state.cliResponses?.[0]);
+if (!pathResponse) writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
 if (!apiNext) {
   process.stderr.write("unexpected CLI api call: " + JSON.stringify(argv) + "\\n");
   process.exit(1);
@@ -957,67 +958,46 @@ test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token n
   assert.equal(calls3[0].env.ghHost, "github.enterprise.internal");
 });
 
-test("a literal gh executable uses HTTPS keep-alive reads and ETag revalidation", async (t) => {
+test("a literal gh executable keeps repository-scoped CLI reads", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-literal-gh-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const cert = createTestCert(temp);
   const stateFile = join(temp, "state.json");
   const logFile = join(temp, "calls.ndjson");
-  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_literal_gh" }] }));
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      tokens: [{ token: "should_not_be_used" }],
+      cliResponses: [{ pages: [{ status: 200, body: { from: "literal-gh-cli" } }] }],
+    }),
+  );
   writeFileSync(logFile, "");
   const executable = writeFakeGh(temp, "gh", { stateFile, logFile });
-
-  let polls = 0;
   const path = "repos/acme/app/commits/abc/check-runs?per_page=100";
-  const server = await startHttpsServer(cert, (req, res) => {
-    if (req.url === `/${path}`) {
-      polls++;
-      if (polls === 1) {
-        sendJson(res, 200, { check_runs: [{ id: 1 }] }, { ETag: '"gh-etag-1"' });
-      } else {
-        assert.equal(req.headers["if-none-match"], '"gh-etag-1"');
-        res.writeHead(304, { ETag: '"gh-etag-1"' });
-        res.end();
-      }
-      return;
-    }
-    sendJson(res, 404, { message: "Not Found" });
+  const client = createGhClient(executable, {
+    env: { ...process.env, GH_TOKEN: "ambient_ignored", GITHUB_TOKEN: "ambient_ignored_2" },
+    apiBaseUrl: "https://127.0.0.1:1",
   });
-  t.after(() => server.close());
-
-  const agent = new https.Agent({ keepAlive: true, ca: cert.cert });
-  const client = createGhClient(executable, { apiBaseUrl: server.baseUrl, agent });
-  t.after(() => {
-    client.close();
-    agent.destroy();
-  });
-
-  assert.deepEqual(await client.rest(path), [{ check_runs: [{ id: 1 }] }]);
-  assert.deepEqual(await client.rest(path), [{ check_runs: [{ id: 1 }] }]);
-  assert.equal(server.requests.length, 2);
-  assert.ok(
-    server.getConnections() < server.requests.length,
-    `expected keep-alive reuse (${server.getConnections()} connections for ${server.requests.length} requests)`,
-  );
+  t.after(() => client.close());
+  assert.deepEqual(await client.rest(path, { paginate: false }), { from: "literal-gh-cli" });
   const cliCalls = readLog(logFile);
   assert.equal(basename(executable), "gh");
-  assert.deepEqual(
-    cliCalls.map((call) => call.argv),
-    [["auth", "token", "--hostname", "github.com"]],
-  );
+  assert.equal(cliCalls.length, 1);
+  assert.deepEqual(cliCalls[0].argv, ["api", path, "--include", "--jq", "."]);
   assert.equal(cliCalls[0].env.hasGhToken, false);
   assert.equal(cliCalls[0].env.hasGithubToken, false);
 });
 
-test("watch-pr --once reuses one HTTPS client across multiple PRs", async (t) => {
+test("watch-pr --once reuses one HTTPS client across multiple PRs for a named wrapper", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-once-reuse-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const cert = createTestCert(temp);
   const stateFile = join(temp, "state.json");
   const logFile = join(temp, "calls.ndjson");
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, JSON.stringify({ "*": { gh: "gh-work" } }));
   writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_reuse" }] }));
   writeFileSync(logFile, "");
-  writeFakeGh(temp, "gh", { stateFile, logFile });
+  writeFakeGh(temp, "gh-work", { stateFile, logFile });
 
   const server = await startHttpsServer(cert, (req, res) => {
     if (req.url !== "/graphql") {
@@ -1071,7 +1051,7 @@ test("watch-pr --once reuses one HTTPS client across multiple PRs", async (t) =>
         env: {
           ...process.env,
           PATH: `${temp}:${process.env.PATH}`,
-          WATCH_PR_CONFIG: join(temp, "absent.json"),
+          WATCH_PR_CONFIG: configFile,
           WATCH_PR_GH: "",
           WATCH_PR_TEST_API_BASE: server.baseUrl,
           NODE_EXTRA_CA_CERTS: cert.certPath,
@@ -1105,7 +1085,7 @@ test("watch-pr --once reuses one HTTPS client across multiple PRs", async (t) =>
   );
   const cliCalls = readLog(logFile);
   assert.equal(cliCalls.length, 1);
-  assert.equal(basename(cliCalls[0].program), "gh");
+  assert.equal(basename(cliCalls[0].program), "gh-work");
   assert.deepEqual(cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
   assert.equal(cliCalls[0].env.hasGhToken, false);
   assert.equal(cliCalls[0].env.hasGithubToken, false);
@@ -1597,28 +1577,34 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   assert.equal(cliOnceExit4.code, 7, cliOnceExit4.out + cliOnceExit4.err);
   assert.equal(cliOnceExit4.cliCalls.filter((c) => c.argv[0] === "api").length, 1);
 
-  await t.test("default gh uses HTTPS keep-alive reads instead of spawning gh api", async () => {
-    runPoll = 1;
-    expectedToken = "tok_default_gh";
+  await t.test("default gh keeps repository-aware workflow run routing", async () => {
     const watchedRun = await runScript(
       watchRunScript,
       [`https://github.com/workos/tars/actions/runs/${RUN_ID}`, "--once"],
       {
         env: { WATCH_PR_CONFIG: join(temp, "absent.json"), WATCH_PR_GH: "" },
-        tokens: [{ token: "tok_default_gh" }],
+        tokens: [{ token: "tok_personal" }],
+        cliResponses: [
+          {
+            path: `repos/workos/tars/actions/runs/${RUN_ID}`,
+            pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }],
+          },
+          {
+            path: `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`,
+            pages: [{ status: 200, body: { total_count: 0, jobs: [] } }],
+          },
+        ],
       },
     );
     assert.equal(watchedRun.code, 0, watchedRun.out + watchedRun.err);
     assert.match(watchedRun.out, /^PASSED\n/);
-    assert.ok(watchedRun.httpsRequests.some((request) => request.url === `/repos/workos/tars/actions/runs/${RUN_ID}`));
-    assert.ok(
-      watchedRun.httpsRequests.some(
-        (request) => request.url === `/repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`,
-      ),
-    );
+    assert.equal(watchedRun.httpsRequests.length, 0);
     assert.deepEqual(
-      watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv]),
-      [["gh", "auth", "token", "--hostname", "github.com"]],
+      watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]).sort(),
+      [
+        ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}`],
+        ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`],
+      ].sort(),
     );
   });
 

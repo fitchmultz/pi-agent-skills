@@ -173,6 +173,28 @@ function annotationsFor(context, client, repo, checkId) {
   return context.annotations.get(key);
 }
 
+function isUnavailableJobLog(error) {
+  const message = error?.message ?? "";
+  if (!(error instanceof QueryError) || error.authError || error.rateLimit || error.sso) return false;
+  if (error.status === 401 || error.status === 403) return false;
+  if (/(401|403|auth|sso|rate limit)/i.test(message)) return false;
+  if (/\bexpired\b/i.test(message)) return false;
+  return /(still in progress|not available|\b404\b)/i.test(message) || error.status === 404;
+}
+
+function jobLogDiagnostic(error) {
+  const message = String(error?.message ?? error);
+  const detail =
+    /^\S+ api \S+: (.*)$/s.exec(message)?.[1] ??
+    /^GitHub API \S+ returned HTTP \d+(?:: (.*))?$/s.exec(message)?.[1] ??
+    message;
+  return detail.split(/\r?\n/, 1)[0] || "exit 1";
+}
+
+function jobLogFailure(client, job, error) {
+  return new QueryError(`${client.executable} run view --job ${job.id}: ${jobLogDiagnostic(error)}`);
+}
+
 async function actionRun(client, target, context) {
   const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;
   if (!context.actionRuns.has(cacheKey)) {
@@ -234,42 +256,27 @@ async function inspectActions(client, target, report, maxLines, context) {
           annotations = await collect(annotationErrors, () => annotationsFor(context, client, target, job.id), []);
         })(),
         (async () => {
+          const jobPath = `${base}/jobs/${job.id}`;
           try {
-            const { code, stdout, stderr } = await client.run([
-              "run",
-              "view",
-              "--repo",
-              githubRepo,
-              "--job",
-              String(job.id),
-              "--log-failed",
-            ]);
-            if (code === 0) {
-              logTail = tail(stdout, maxLines);
-              return;
-            }
-            const failure = new QueryError(
-              `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
-            );
-            if (
-              !/(401|403|auth|sso|rate limit)/i.test(stderr) &&
-              /(still in progress|not available|\b404\b)/i.test(stderr)
-            ) {
-              const jobPath = `${base}/jobs/${job.id}`;
-              const numberedSteps = failedSteps.filter((step) => step.number != null);
-              if (!numberedSteps.length) throw failure;
-              const paths = numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`);
-              const logs = [];
-              for (const path of paths) {
-                logs.push(await collect(logErrors, () => client.text(path), ""));
-              }
-              logTail = tail(logs.join("\n"), maxLines);
-              return;
-            }
-            throw failure;
+            logTail = tail(await client.text(`${jobPath}/logs`), maxLines);
           } catch (error) {
             if (!isReadFailure(error)) throw error;
-            logErrors.push(formatReadFailure(error));
+            const failure = jobLogFailure(client, job, error);
+            if (!isUnavailableJobLog(error)) {
+              logErrors.push(formatReadFailure(failure));
+              return;
+            }
+            const numberedSteps = failedSteps.filter((step) => step.number != null);
+            if (!numberedSteps.length) {
+              logErrors.push(formatReadFailure(failure));
+              return;
+            }
+            const logs = [];
+            for (const step of numberedSteps) {
+              const path = `${jobPath}/steps/${step.number}/logs`;
+              logs.push(await collect(logErrors, () => client.text(path), ""));
+            }
+            logTail = tail(logs.join("\n"), maxLines);
           }
         })(),
       ]);
