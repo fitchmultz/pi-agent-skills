@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { crc32, inflateSync } from "node:zlib";
 
 const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -135,7 +136,7 @@ export function verifyPng(file) {
   return { width, height };
 }
 
-if (import.meta.main) {
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   if (process.argv.length < 3) {
     process.stderr.write("Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]\n");
     process.exit(2);

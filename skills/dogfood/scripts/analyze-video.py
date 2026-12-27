@@ -346,14 +346,11 @@ class FrameReader:
             return False
 
     def _read_sequential(self, frame_no: int) -> np.ndarray:
-        if self.cap is not None and self._seek_exact(self.cap, 0):
-            cap = self.cap
-        else:
-            if self.cap is not None:
-                self.cap.release()
-            self.cap = self._open()
-            cap = self.cap
-            self.position = 0
+        if self.cap is not None:
+            self.cap.release()
+        self.cap = self._open()
+        cap = self.cap
+        self.position = 0
         for _ in range(frame_no):
             if not cap.grab():
                 raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
