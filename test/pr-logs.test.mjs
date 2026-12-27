@@ -578,13 +578,14 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   );
 
   github[jobPath] = { data: { ...actionsJob, steps: [{ ...steps[1], number: null }] } };
-  github[`${jobPath}/logs`] = { text: "setup\nfailure\nfinal line\n" };
   const unnumbered = await run(t, "pr-logs.mjs", args, responses);
-  assert.equal(unnumbered.status, 0, unnumbered.stdout);
-  assert.deepEqual(JSON.parse(unnumbered.stdout).results[0].jobs[0].logTail, ["failure", "final line"]);
+  assert.equal(unnumbered.status, 7, unnumbered.stdout);
+  assert.deepEqual(JSON.parse(unnumbered.stdout).results[0].errors, [
+    "gh-work run view --job 15390650321: log not yet available: workflow run is still in progress",
+  ]);
   assert.deepEqual(
     unnumbered.calls.filter(({ argv }) => argv[1] === "--allow-escape-sequences").map(({ key }) => key),
-    [`${jobPath}/logs`],
+    [],
   );
 
   github[ghLogs] = { code: 1, stderr: "failed to get job log: not available" };

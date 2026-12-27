@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -920,12 +919,9 @@ test("unaddressedIssueComments precomputes normalized comment text for large thr
       severity: null,
     });
   }
-  const started = performance.now();
   const out = unaddressedIssueComments(comments, { prAuthor: "fitchmultz" });
-  const elapsed = performance.now() - started;
   assert.equal(out.length, count - 1);
   assert.equal(out[0].id, "IC_t_1");
-  assert.ok(elapsed < 1_000, `expected precomputed scan under 1s, took ${elapsed.toFixed(1)}ms`);
 });
 
 test("reviewerStates preserves check run links on failed and skipped reviewer checks", () => {

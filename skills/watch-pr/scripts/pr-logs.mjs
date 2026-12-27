@@ -248,12 +248,14 @@ async function inspectActions(client, target, report, maxLines, context) {
               logTail = tail(stdout, maxLines);
               return;
             }
+            const failure = new QueryError(
+              `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
+            );
             if (/(still in progress|not available)/i.test(stderr)) {
               const jobPath = `${base}/jobs/${job.id}`;
               const numberedSteps = failedSteps.filter((step) => step.number != null);
-              const paths = numberedSteps.length
-                ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
-                : [`${jobPath}/logs`];
+              if (!numberedSteps.length) throw failure;
+              const paths = numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`);
               const logs = [];
               for (const path of paths) {
                 logs.push(await collect(logErrors, () => client.text(path), ""));
@@ -261,9 +263,7 @@ async function inspectActions(client, target, report, maxLines, context) {
               logTail = tail(logs.join("\n"), maxLines);
               return;
             }
-            throw new QueryError(
-              `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
-            );
+            throw failure;
           } catch (error) {
             if (!isReadFailure(error)) throw error;
             logErrors.push(formatReadFailure(error));
