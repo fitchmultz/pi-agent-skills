@@ -57,6 +57,269 @@ for mean, kind in [(255, "white_blank"), (0, "black_blank")]:
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("video analysis frame reader decodes sequentially without random seeks, with indexed actions and cached fonts", () => {
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import runpy
+import sys
+from pathlib import Path
+
+analyzer = runpy.run_path(sys.argv[1])
+globals_dict = analyzer["FrameReader"].read.__globals__
+opens = []
+
+class Cv2:
+    CAP_PROP_POS_FRAMES = 0
+
+    class VideoCapture:
+        def __init__(self, path):
+            self.path = path
+            self.pos = 0
+            self.grabs = 0
+            self.sets = []
+            opens.append(self)
+
+        def isOpened(self):
+            return True
+
+        def set(self, prop, value):
+            self.sets.append(value)
+            raise AssertionError("FrameReader must not use CAP_PROP_POS_FRAMES seeking")
+
+        def get(self, prop):
+            return float(self.pos)
+
+        def grab(self):
+            self.grabs += 1
+            self.pos += 1
+            return True
+
+        def read(self):
+            frame = ("frame", self.pos)
+            self.pos += 1
+            return True, frame
+
+        def release(self):
+            pass
+
+globals_dict["cv2"] = Cv2()
+reader = analyzer["FrameReader"](Path("video.mp4"))
+assert reader.read(5)[1] == 5
+assert reader.read(108)[1] == 108
+assert len(opens) == 1 and opens[0].sets == []
+assert opens[0].grabs == 5 + 102
+assert reader.read(80)[1] == 80
+assert len(opens) == 2 and opens[1].sets == [] and opens[1].grabs == 80
+reader.close()
+
+Action = analyzer["Action"]
+actions = [
+    Action(3.0, 0, "scroll", "a"),
+    Action(1.0, 0, "click", "b"),
+    Action(2.0, 0, "type", "c"),
+    Action(2.0, 0, "dbl", "d"),
+]
+index = analyzer["index_actions"](actions)
+assert analyzer["nearest_action"](index, 0) is None
+assert analyzer["nearest_action"](index, 1)["kind"] == "click"
+assert analyzer["nearest_action"](index, 2)["kind"] == "type"
+assert analyzer["nearest_action"](index, 2.5)["kind"] == "type"
+assert analyzer["nearest_action"](index, 3)["kind"] == "scroll"
+assert analyzer["nearest_action"](actions, 2)["kind"] == "type"
+
+calls = {"truetype": 0}
+class FakeImageFont:
+    @staticmethod
+    def truetype(*args):
+        calls["truetype"] += 1
+        return "font"
+
+    @staticmethod
+    def load_default():
+        return "default"
+
+globals_dict["ImageFont"] = FakeImageFont
+analyzer["label_font"].cache_clear()
+assert analyzer["label_font"]() == "font"
+assert analyzer["label_font"]() == "font"
+assert calls["truetype"] == 1
+`,
+      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+const hasCv2AndFfmpeg =
+  spawnSync(python, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
+  spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).status === 0;
+
+test(
+  "video analysis extracts exact keyframes on variable-frame-rate MP4",
+  { skip: hasCv2AndFfmpeg ? false : "ffmpeg and opencv-python-headless/numpy/pillow required" },
+  () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dogfood-vfr-mp4-"));
+    try {
+      const video = path.join(dir, "vfr.mp4");
+      const outDir = path.join(dir, "out");
+      const encoded = spawnSync(
+        "ffmpeg",
+        [
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x112233:s=160x120:r=30:d=2.4",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x224466:s=160x120:r=10:d=3.6",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=white:s=160x120:r=30:d=0.4",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0xc0c0c0:s=4x4:r=30:d=0.4",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x224466:s=160x120:r=30:d=1.0",
+          "-filter_complex",
+          "[2:v][3:v]overlay=x='mod(n*12,152)':y=0[marked];[0:v][1:v][marked][4:v]concat=n=4:v=1:a=0",
+          "-fps_mode",
+          "vfr",
+          "-c:v",
+          "libx264",
+          "-g",
+          "60",
+          "-pix_fmt",
+          "yuv420p",
+          video,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(encoded.status, 0, encoded.stderr);
+      const checked = spawnSync(
+        python,
+        [
+          "-B",
+          "-c",
+          `
+import runpy, sys
+from pathlib import Path
+import cv2
+import numpy as np
+
+analyzer = runpy.run_path(sys.argv[1])
+assert analyzer["load_dependencies"]() == 0
+video = Path(sys.argv[2])
+out = Path(sys.argv[3])
+sys.argv = ["analyze-video.py", "--video", str(video), "--out-dir", str(out), "--sample-fps", "6"]
+args = analyzer["parse_args"]()
+samples, _ = analyzer["read_samples"](video, args.sample_fps, args.analysis_width, args.contact_width)
+detected = analyzer["detect_anomalies"](samples, args)
+white = [item for item in detected if item[1] == "white_blank"]
+assert white, f"expected white_blank anomaly, got {[(s.frame_no, k, s.mean, s.stddev) for s, k, _ in detected]}"
+target = white[0][0].frame_no
+anomalies = analyzer["write_anomaly_cards"](out, samples, white, [], video=video)
+during = cv2.imread(anomalies[0].evidence["during"])
+assert during is not None
+
+cap = cv2.VideoCapture(str(video))
+decoded = {}
+idx = 0
+while idx <= target + 1:
+    ok, frame = cap.read()
+    assert ok, f"failed decoding frame {idx}"
+    if idx in (target - 1, target, target + 1):
+        decoded[idx] = frame
+    idx += 1
+cap.release()
+
+def jpeg_roundtrip(frame):
+    ok, buf = cv2.imencode(".jpg", frame)
+    assert ok
+    return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+def marker_x(frame):
+    return int(frame[0:4, :, :].mean(axis=(0, 2)).argmin())
+
+expected_jpeg = jpeg_roundtrip(decoded[target])
+assert np.array_equal(during, expected_jpeg), f"evidence frame did not match decoded frame {target}"
+assert marker_x(during) == marker_x(expected_jpeg), (marker_x(during), marker_x(expected_jpeg))
+assert abs(marker_x(decoded[target]) - marker_x(decoded[target - 1])) >= 8, target
+assert abs(marker_x(decoded[target]) - marker_x(decoded[target + 1])) >= 8, target
+assert not np.array_equal(during, jpeg_roundtrip(decoded[target - 1])), target
+assert not np.array_equal(during, jpeg_roundtrip(decoded[target + 1])), target
+`,
+          path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+          video,
+          outDir,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(checked.status, 0, checked.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("vfr port polling uses a 25ms interval", () => {
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import runpy
+import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+vfr = runpy.run_path(sys.argv[1])
+globals_dict = vfr["wait_for_port"].__globals__
+state = {"now": 0.0}
+sleeps = []
+attempts = {"count": 0}
+
+class FakeTime:
+    @staticmethod
+    def time():
+        return state["now"]
+
+    @staticmethod
+    def sleep(seconds):
+        sleeps.append(seconds)
+        state["now"] += seconds
+
+class FakeSocket:
+    @staticmethod
+    def create_connection(address, timeout=None):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise OSError("not listening yet")
+        return nullcontext()
+
+globals_dict["time"] = FakeTime
+globals_dict["socket"] = FakeSocket
+assert vfr["wait_for_port"](12345, 1.0) is True
+assert sleeps == [0.025, 0.025], sleeps
+`,
+      path.join(root, "skills/dogfood/scripts/vfr.py"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 function fixture() {
   const runDir = realpathSync(mkdtempSync(path.join(tmpdir(), "dogfood-vfr-")));
   mkdirSync(path.join(runDir, "frames"));

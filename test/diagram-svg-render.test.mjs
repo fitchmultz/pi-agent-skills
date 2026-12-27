@@ -15,6 +15,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { verifyPng } from "../skills/diagram-creation/scripts/verify_png.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const renderer = path.join(root, "skills/diagram-creation/scripts/render_svg.sh");
@@ -38,6 +39,13 @@ test("SVG renderer creates verified review images and rejects truncated PNGs", {
     assert.equal(rendered.status, 0, `${rendered.stdout}\n${rendered.stderr}`);
     assert.ok(readFileSync(output).length > 8);
     assert.deepEqual(readdirSync(review).sort(), ["crop-r01-c01-x0-y0-240x160.png", "preview-60.png"]);
+    assert.deepEqual(verifyPng(output), { width: 240, height: 160 });
+
+    const badCrc = path.join(tmp, "bad-crc.png");
+    const bytes = Buffer.from(readFileSync(output));
+    bytes[8 + 4 + 4 + 13] ^= 0xff; // IHDR CRC byte
+    writeFileSync(badCrc, bytes);
+    assert.throws(() => verifyPng(badCrc), /CRC mismatch/);
 
     const truncated = path.join(tmp, "truncated.png");
     writeFileSync(truncated, readFileSync(output));

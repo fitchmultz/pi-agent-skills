@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
-import { inflateSync } from "node:zlib";
+import { readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { crc32, inflateSync } from "node:zlib";
 
 const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const channelsByColorType = new Map([
@@ -19,22 +20,8 @@ const bitDepthsByColorType = new Map([
   [6, new Set([8, 16])],
 ]);
 
-const crcTable = Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit += 1) {
-    value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  }
-  return value >>> 0;
-});
-
 function fail(file, message) {
   throw new Error(`${file}: ${message}`);
-}
-
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function passLength(length, start, step) {
@@ -52,7 +39,7 @@ function inspectRows(file, decoded, offset, rows, rowBytes) {
   return offset;
 }
 
-function verify(file) {
+export function verifyPng(file) {
   const bytes = readFileSync(file);
   if (bytes.length < signature.length || !bytes.subarray(0, 8).equals(signature)) {
     fail(file, "invalid PNG signature");
@@ -75,7 +62,7 @@ function verify(file) {
 
     const type = bytes.toString("ascii", typeStart, dataStart);
     const expectedCrc = bytes.readUInt32BE(dataEnd);
-    const actualCrc = crc32(bytes.subarray(typeStart, dataEnd));
+    const actualCrc = crc32(bytes.subarray(typeStart, dataEnd)) >>> 0;
     if (actualCrc !== expectedCrc) fail(file, `${type} chunk CRC mismatch`);
 
     if (type === "IHDR") {
@@ -149,17 +136,27 @@ function verify(file) {
   return { width, height };
 }
 
-if (process.argv.length < 3) {
-  process.stderr.write("Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]\n");
-  process.exit(2);
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
 }
 
-try {
-  for (const file of process.argv.slice(2)) {
-    const { width, height } = verify(file);
-    process.stdout.write(`${width} ${height}\t${file}\n`);
+if (isEntrypoint()) {
+  if (process.argv.length < 3) {
+    process.stderr.write("Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]\n");
+    process.exit(2);
   }
-} catch (error) {
-  process.stderr.write(`verify_png.mjs: ${error.message}\n`);
-  process.exit(1);
+  try {
+    for (const file of process.argv.slice(2)) {
+      const { width, height } = verifyPng(file);
+      process.stdout.write(`${width} ${height}\t${file}\n`);
+    }
+  } catch (error) {
+    process.stderr.write(`verify_png.mjs: ${error.message}\n`);
+    process.exit(1);
+  }
 }

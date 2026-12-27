@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
+import { realDelay, runWithHarness } from "../test-support/watch-pr-harness.mjs";
 const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs");
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-run.mjs", import.meta.url));
@@ -257,7 +257,7 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
     });
     assert.equal(viaOrigin.code, 0, viaOrigin.err + viaOrigin.out);
     assert.deepEqual(viaOrigin.gh, ["gh-work"]);
-    assert.equal(viaOrigin.calls[0].argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
+    assert.ok(viaOrigin.calls.some(({ argv }) => argv[1] === `repos/workos/tars/actions/runs/${RUN_ID}`));
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
   }
@@ -274,6 +274,46 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   const badConfig = await watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
   assert.equal(badConfig.code, 64);
   assert.match(badConfig.err, /unknown key "unknownKey"/);
+});
+
+test("watch-run fetches run metadata and jobs concurrently", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-run-parallel-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, JSON.stringify(CONFIG));
+  let active = 0;
+  let peak = 0;
+  const page = (value) => `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(value)}\n`;
+  const cliHandler = {
+    accept(command) {
+      return basename(command) === "gh-work";
+    },
+    async invoke(_command, argv) {
+      if (argv[0] === "auth") return { code: 1, stdout: "", stderr: "" };
+      if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+      active++;
+      peak = Math.max(peak, active);
+      await realDelay(40);
+      active--;
+      if (argv[1] === `repos/workos/tars/actions/runs/${RUN_ID}`) {
+        return { code: 0, stdout: page(makeRun()), stderr: "" };
+      }
+      if (argv[1] === `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`) {
+        return {
+          code: 0,
+          stdout: page({ total_count: 1, jobs: [makeJob("Test", "completed", "success")] }),
+          stderr: "",
+        };
+      }
+      throw new Error(`Unexpected REST path: ${argv[1]}`);
+    },
+  };
+  const { code, stdout, stderr } = await runWithHarness(
+    () => runWatchRun([RUN_URL, "--once"], { ...process.env, WATCH_PR_CONFIG: configFile }),
+    { cliHandler },
+  );
+  assert.equal(code, 0, stdout + stderr);
+  assert.equal(peak, 2);
 });
 
 test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {

@@ -130,8 +130,9 @@ if (argv[0] === "auth" && argv[1] === "token") {
   process.stdout.write(next.stdout ?? (next.token + "\\n"));
   process.exit(0);
 }
-const apiNext = state.cliResponses?.length > 1 ? state.cliResponses.shift() : state.cliResponses?.[0];
-writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
+const pathResponse = state.cliResponses?.find((item) => item.path === argv[1]);
+const apiNext = pathResponse ?? (state.cliResponses?.length > 1 ? state.cliResponses.shift() : state.cliResponses?.[0]);
+if (!pathResponse) writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
 if (!apiNext) {
   process.stderr.write("unexpected CLI api call: " + JSON.stringify(argv) + "\\n");
   process.exit(1);
@@ -957,6 +958,139 @@ test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token n
   assert.equal(calls3[0].env.ghHost, "github.enterprise.internal");
 });
 
+test("a literal gh executable keeps repository-scoped CLI reads", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-literal-gh-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      tokens: [{ token: "should_not_be_used" }],
+      cliResponses: [{ pages: [{ status: 200, body: { from: "literal-gh-cli" } }] }],
+    }),
+  );
+  writeFileSync(logFile, "");
+  const executable = writeFakeGh(temp, "gh", { stateFile, logFile });
+  const path = "repos/acme/app/commits/abc/check-runs?per_page=100";
+  const client = createGhClient(executable, {
+    env: { ...process.env, GH_TOKEN: "ambient_ignored", GITHUB_TOKEN: "ambient_ignored_2" },
+    apiBaseUrl: "https://127.0.0.1:1",
+  });
+  t.after(() => client.close());
+  assert.deepEqual(await client.rest(path, { paginate: false }), { from: "literal-gh-cli" });
+  const cliCalls = readLog(logFile);
+  assert.equal(basename(executable), "gh");
+  assert.equal(cliCalls.length, 1);
+  assert.deepEqual(cliCalls[0].argv, ["api", path, "--include", "--jq", "."]);
+  assert.equal(cliCalls[0].env.hasGhToken, false);
+  assert.equal(cliCalls[0].env.hasGithubToken, false);
+});
+
+test("watch-pr --once reuses one HTTPS client across multiple PRs for a named wrapper", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-once-reuse-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cert = createTestCert(temp);
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, JSON.stringify({ "*": { gh: "gh-work" } }));
+  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_reuse" }] }));
+  writeFileSync(logFile, "");
+  writeFakeGh(temp, "gh-work", { stateFile, logFile });
+
+  const server = await startHttpsServer(cert, (req, res) => {
+    if (req.url !== "/graphql") {
+      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+      return;
+    }
+    const { query, variables } = req.jsonBody;
+    if (!query.includes("reviewThreads")) {
+      sendJson(res, 400, { message: "unexpected GraphQL query" });
+      return;
+    }
+    const number = variables.number;
+    sendJson(res, 200, {
+      data: {
+        repository: {
+          defaultBranchRef: { target: { oid: "base" } },
+          pullRequest: {
+            url: `https://github.com/acme/app/pull/${number}`,
+            state: "MERGED",
+            isDraft: false,
+            mergedAt: "2026-01-01T00:00:00Z",
+            mergeCommit: { oid: "c".repeat(40) },
+            mergeable: "UNKNOWN",
+            mergeStateStatus: "UNKNOWN",
+            reviewDecision: null,
+            headRefOid: HEAD,
+            headRefName: "feature",
+            headRepository: { nameWithOwner: "acme/app" },
+            baseRefName: "main",
+            baseRefOid: "base",
+            baseRef: { target: { oid: "base" } },
+            potentialMergeCommit: null,
+            changedFiles: 2,
+            author: { __typename: "User", login: "alice" },
+            mergeQueueEntry: null,
+            comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+            reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    });
+  });
+  t.after(() => server.close());
+
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--import", httpsRedirect, watchPrScript, "--once", "--json", "101", "102", "--repo", "acme/app"],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          PATH: `${temp}:${process.env.PATH}`,
+          WATCH_PR_CONFIG: configFile,
+          WATCH_PR_GH: "",
+          WATCH_PR_TEST_API_BASE: server.baseUrl,
+          NODE_EXTRA_CA_CERTS: cert.certPath,
+          GH_TOKEN: "ambient_ignored",
+          GITHUB_TOKEN: "ambient_ignored_2",
+        },
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const verdicts = JSON.parse(result.stdout);
+  assert.equal(verdicts.length, 2);
+  assert.deepEqual(
+    verdicts.map((verdict) => verdict.verdict),
+    ["MERGED", "MERGED"],
+  );
+  assert.equal(server.requests.length, 2);
+  assert.ok(
+    server.getConnections() < server.requests.length,
+    `expected keep-alive reuse across PRs (${server.getConnections()} connections for ${server.requests.length} requests)`,
+  );
+  const cliCalls = readLog(logFile);
+  assert.equal(cliCalls.length, 1);
+  assert.equal(basename(cliCalls[0].program), "gh-work");
+  assert.deepEqual(cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
+  assert.equal(cliCalls[0].env.hasGhToken, false);
+  assert.equal(cliCalls[0].env.hasGithubToken, false);
+});
+
 test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:https (zero per-poll gh spawns, PPS-207 recovery, CLI mutations)", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-e2e-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -1451,8 +1585,14 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
         env: { WATCH_PR_CONFIG: join(temp, "absent.json"), WATCH_PR_GH: "" },
         tokens: [{ token: "tok_personal" }],
         cliResponses: [
-          { pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }] },
-          { pages: [{ status: 200, body: { total_count: 0, jobs: [] } }] },
+          {
+            path: `repos/workos/tars/actions/runs/${RUN_ID}`,
+            pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }],
+          },
+          {
+            path: `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`,
+            pages: [{ status: 200, body: { total_count: 0, jobs: [] } }],
+          },
         ],
       },
     );
@@ -1460,11 +1600,11 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
     assert.match(watchedRun.out, /^PASSED\n/);
     assert.equal(watchedRun.httpsRequests.length, 0);
     assert.deepEqual(
-      watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]),
+      watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]).sort(),
       [
         ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}`],
         ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`],
-      ],
+      ].sort(),
     );
   });
 

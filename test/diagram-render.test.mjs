@@ -490,8 +490,8 @@ test("atomic publication preserves raced FIFOs and directories", { skip: !toolsA
     writeFileSync(
       fakeNode,
       `#!/bin/sh
-case "$2:$4" in
-  *linkSync*:*flow.svg)
+case "$1:$2:$4" in
+  *file_ops.mjs:link:*flow.svg)
     if [ ! -e "$FOREIGN_MARKER" ]; then
       : >"$FOREIGN_MARKER"
       if [ "$FOREIGN_TYPE" = fifo ]; then
@@ -553,8 +553,8 @@ test("publication interruptions retain every old and new artifact", { skip: !too
     writeFileSync(
       fakeNode,
       `#!/bin/sh
-case "$2" in
-  *renameSync*|*linkSync*)
+case "$1:$2" in
+  *file_ops.mjs:rename|*file_ops.mjs:link)
     count=0
     [ ! -f "$OP_COUNT_FILE" ] || count=$(cat "$OP_COUNT_FILE")
     count=$((count + 1))
@@ -631,9 +631,14 @@ const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const role = process.env.RACE_ROLE;
 const mark = (name) => process.env.RACE_MARKS + "/" + role + "-" + name;
-if (role && process.env.RACE_MARKS && args[0] === "-e" && /renameSync|linkSync/.test(args[1])) {
+if (
+  role &&
+  process.env.RACE_MARKS &&
+  args[0]?.endsWith("file_ops.mjs") &&
+  (args[1] === "rename" || args[1] === "link")
+) {
   fs.appendFileSync(mark("operations"), JSON.stringify(args.slice(1)) + "\\n");
-  if (args[1].includes("linkSync") && args[2].includes(".diagram-publish.")) {
+  if (args[1] === "link" && args[2].includes(".diagram-publish.")) {
     if ((role === "A" && args[3].endsWith(".svg")) || (role === "B" && args[3].endsWith(".png"))) {
       fs.writeFileSync(mark("paused"), String(process.pid));
       const deadline = Date.now() + 30000;
@@ -828,8 +833,8 @@ test("a failed second publication restores both prior outputs", { skip: !toolsAv
     writeFileSync(
       fakeNode,
       `#!/bin/sh
-case "$2:$3:$4" in
-  *linkSync*:*.diagram-publish.*/render.png:*) exit 73 ;;
+case "$1:$2:$3" in
+  *file_ops.mjs:link:*.diagram-publish.*/render.png) exit 73 ;;
 esac
 exec "$REAL_NODE" "$@"
 `,

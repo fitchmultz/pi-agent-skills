@@ -253,7 +253,9 @@ command -v python3 >/dev/null 2>&1 || fail "python3 is required for publication 
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 png_verifier="$script_dir/verify_png.mjs"
+file_ops="$script_dir/file_ops.mjs"
 [[ -f "$png_verifier" ]] || fail "PNG verifier is missing: $png_verifier"
+[[ -f "$file_ops" ]] || fail "file operation helper is missing: $file_ops"
 
 svg_output="$output_base.svg"
 png_output="$output_base.png"
@@ -288,11 +290,11 @@ path_exists() {
 }
 
 atomic_rename() {
-  node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2"
+  node "$file_ops" rename "$1" "$2"
 }
 
 atomic_link() {
-  node -e 'require("node:fs").linkSync(process.argv[1], process.argv[2])' "$1" "$2"
+  node "$file_ops" link "$1" "$2"
 }
 
 restore_output() {
@@ -384,7 +386,6 @@ fi
 
 reserve_temp_directory tmp_dir "${TMPDIR:-/tmp}/diagram-render.XXXXXX" || fail "cannot reserve a render directory"
 
-d2 validate "$input"
 d2 --bundle=false --layout="$layout" --theme="$theme" --pad="$pad" "$input" "$tmp_dir/render.svg"
 external_refs=$(grep -Eo '(xlink:href|href)="[^"]+"' "$tmp_dir/render.svg" | grep -Ev '="(#|data:)' || true)
 if [[ -n "$external_refs" ]]; then

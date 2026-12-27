@@ -341,23 +341,28 @@ function candidateMatchesComment(candidate, targetText) {
 }
 
 /**
- * Returns true when a later PR-author reply explicitly links to `target`
- * (`#issuecomment-<id>` or its URL) or includes a quoted line/block that
- * uniquely matches `target` among earlier actionable non-flag comments.
+ * Returns the earlier actionable comments that a reply's quote uniquely
+ * matches. A quote matching more than one distinct earlier comment clears none.
  */
-function replyReferencesComment(reply, target, earlierActionable) {
-  if (replyLinksComment(reply, target)) return true;
+function uniquelyQuotedTargets(reply, earlierEntries) {
+  const targets = new Set();
   const candidates = quoteCandidates(reply.body);
-  if (candidates.length === 0) return false;
-  const targetText = normalizeMatchText(stripBlockquotes(target.body));
-  const otherTexts = earlierActionable
-    .filter((other) => other !== target)
-    .map((other) => normalizeMatchText(stripBlockquotes(other.body)));
-  return candidates.some(
-    (candidate) =>
-      candidateMatchesComment(candidate, targetText) &&
-      otherTexts.every((otherText) => !candidateMatchesComment(candidate, otherText)),
-  );
+  if (candidates.length === 0 || earlierEntries.length === 0) return targets;
+  for (const candidate of candidates) {
+    let matched = null;
+    for (const entry of earlierEntries) {
+      const target = entry.comment;
+      if (target === matched) continue;
+      if (!candidateMatchesComment(candidate, entry.matchText)) continue;
+      if (matched !== null) {
+        matched = null;
+        break;
+      }
+      matched = target;
+    }
+    if (matched !== null) targets.add(matched);
+  }
+  return targets;
 }
 
 /**
@@ -381,28 +386,41 @@ export function unaddressedIssueComments(comments, { prAuthor = null, textReview
     })
     .map(({ comment }) => comment);
 
-  const actionableIndices = new Set();
-  for (let i = 0; i < ordered.length; i++) {
-    if (isActionableIssueComment(ordered[i], prAuthor, textReviewerRules)) actionableIndices.add(i);
-  }
+  const entries = ordered.map((comment) => ({
+    comment,
+    actionable: isActionableIssueComment(comment, prAuthor, textReviewerRules),
+    reply: false,
+    matchText: normalizeMatchText(stripBlockquotes(comment.body)),
+    quotedTargets: undefined,
+  }));
+  for (const entry of entries) entry.reply = isReplyComment(entry.comment, prAuthor, textReviewerRules);
+
+  const quotedTargetsAt = (index) => {
+    const entry = entries[index];
+    if (entry.quotedTargets === undefined) {
+      const earlier = entries.slice(0, index).filter((item) => item.actionable && !item.comment.isReviewFlag);
+      entry.quotedTargets = uniquelyQuotedTargets(entry.comment, earlier);
+    }
+    return entry.quotedTargets;
+  };
 
   const unaddressed = [];
-  for (let i = 0; i < ordered.length; i++) {
-    if (!actionableIndices.has(i)) continue;
-    const comment = ordered[i];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry.actionable) continue;
+    const comment = entry.comment;
     if (comment.isReviewFlag) {
       unaddressed.push(comment);
       continue;
     }
-    const addressed = ordered.slice(i + 1).some((later, offset) => {
-      if (!isReplyComment(later, prAuthor, textReviewerRules)) return false;
-      const laterIndex = i + 1 + offset;
-      const earlierActionable = [];
-      for (let j = 0; j < laterIndex; j++) {
-        if (actionableIndices.has(j) && !ordered[j].isReviewFlag) earlierActionable.push(ordered[j]);
+    let addressed = false;
+    for (let j = i + 1; j < entries.length; j++) {
+      if (!entries[j].reply) continue;
+      if (replyLinksComment(entries[j].comment, comment) || quotedTargetsAt(j).has(comment)) {
+        addressed = true;
+        break;
       }
-      return replyReferencesComment(later, comment, earlierActionable);
-    });
+    }
     if (!addressed) unaddressed.push(comment);
   }
   return unaddressed;
