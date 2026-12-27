@@ -594,6 +594,20 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   assert.equal(notAvailable.status, 0, notAvailable.stdout);
   assert.deepEqual(JSON.parse(notAvailable.stdout).results[0].jobs[0].logTail, ["not available fallback"]);
 
+  github[ghLogs] = { code: 1, stderr: "failed to get run log: log not found" };
+  github[`${jobPath}/steps/2/logs`] = { text: "log not found fallback\n" };
+  const logNotFound = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(logNotFound.status, 0, logNotFound.stdout);
+  assert.deepEqual(JSON.parse(logNotFound.stdout).results[0].jobs[0].logTail, ["log not found fallback"]);
+
+  github[ghLogs] = { code: 1, stderr: "HTTP 403: log not found" };
+  const forbiddenLogNotFound = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(forbiddenLogNotFound.status, 7, forbiddenLogNotFound.stdout);
+  assert.equal(
+    forbiddenLogNotFound.calls.some(({ argv }) => argv[1] === "--allow-escape-sequences"),
+    false,
+  );
+
   github[ghLogs] = { code: 1, stderr: "gh: Not Found (HTTP 404)" };
   github[`${jobPath}/steps/2/logs`] = { text: "404 fallback\n" };
   const notFound = await run(t, "pr-logs.mjs", args, responses);

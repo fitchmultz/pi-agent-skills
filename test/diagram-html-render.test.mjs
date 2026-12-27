@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { embedFonts, findChrome } from "../skills/diagram-creation/scripts/render_html.mjs";
 
@@ -77,6 +78,15 @@ test("HTML renderer documents the CLI and rejects invalid arguments before launc
     assert.notEqual(result.status, 0);
     assert.ok(result.stderr.includes(args[0]), result.stderr);
   }
+});
+
+test("verify_png can be imported from node --input-type=module -", () => {
+  const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
+    input: `import { verifyPng } from ${JSON.stringify(pathToFileURL(verifier).href)}; console.log(typeof verifyPng);\n`,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "function");
 });
 
 test("an explicit missing browser gives browserless fallback guidance", (t) => {

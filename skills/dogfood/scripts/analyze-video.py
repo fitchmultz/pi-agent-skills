@@ -321,13 +321,13 @@ class FrameReader:
     def __init__(self, video: Path) -> None:
         self.video = video
         self.cap: Any = None
-        self.position: int | None = None
+        self.position: int = 0
 
     def close(self) -> None:
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-        self.position = None
+        self.position = 0
 
     def _open(self) -> Any:
         cap = cv2.VideoCapture(str(self.video))
@@ -335,50 +335,24 @@ class FrameReader:
             raise RuntimeError(f"could not open video: {self.video}")
         return cap
 
-    @staticmethod
-    def _seek_exact(cap: Any, frame_no: int) -> bool:
-        try:
-            if not cap.set(cv2.CAP_PROP_POS_FRAMES, frame_no):
-                return False
-            position = cap.get(cv2.CAP_PROP_POS_FRAMES)
-            return position is not None and int(round(float(position))) == frame_no
-        except Exception:
-            return False
-
-    def _read_sequential(self, frame_no: int) -> np.ndarray:
-        if self.cap is not None:
-            self.cap.release()
-        self.cap = self._open()
+    def read(self, frame_no: int) -> np.ndarray:
+        # Never rely on CAP_PROP_POS_FRAMES: OpenCV can report the requested
+        # index while landing on the wrong frame in VFR or B-frame video.
+        if self.cap is None or frame_no < self.position:
+            if self.cap is not None:
+                self.cap.release()
+            self.cap = self._open()
+            self.position = 0
         cap = self.cap
-        self.position = 0
-        for _ in range(frame_no):
+        while self.position < frame_no:
             if not cap.grab():
                 raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
+            self.position += 1
         ok, frame = cap.read()
         if not ok:
             raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
-        self.position = frame_no + 1
+        self.position += 1
         return frame
-
-    def read(self, frame_no: int) -> np.ndarray:
-        if self.cap is None:
-            self.cap = self._open()
-        if self.position is not None and 0 <= frame_no - self.position <= 60:
-            cap = self.cap
-            for _ in range(frame_no - self.position):
-                if not cap.grab():
-                    break
-            else:
-                ok, frame = cap.read()
-                if ok:
-                    self.position = frame_no + 1
-                    return frame
-        if self._seek_exact(self.cap, frame_no):
-            ok, frame = self.cap.read()
-            if ok:
-                self.position = frame_no + 1
-                return frame
-        return self._read_sequential(frame_no)
 
 
 def write_anomaly_cards(
@@ -392,6 +366,7 @@ def write_anomaly_cards(
     by_idx = {s.idx: s for s in samples}
     action_index = index_actions(actions)
     reader = FrameReader(video) if video is not None else None
+    prev_frames: dict[int, np.ndarray] = {}
     try:
         for n, (sample, kind, details) in enumerate(detected, start=1):
             aid = f"VIS-{n:03d}"
@@ -399,10 +374,13 @@ def write_anomaly_cards(
             before = by_idx.get(sample.idx - 1, sample)
             after = by_idx.get(sample.idx + 1, sample)
             if reader is not None:
+                keep = {before.idx, sample.idx, after.idx}
+                prev_frames = {idx: frame for idx, frame in prev_frames.items() if idx in keep}
                 frames: dict[int, np.ndarray] = {}
                 for keyframe in (before, sample, after):
                     if keyframe.idx not in frames:
-                        frames[keyframe.idx] = reader.read(keyframe.frame_no)
+                        cached = prev_frames.pop(keyframe.idx, None)
+                        frames[keyframe.idx] = cached if cached is not None else reader.read(keyframe.frame_no)
                 before_frame = frames[before.idx]
                 during_frame = frames[sample.idx]
                 after_frame = frames[after.idx]
@@ -429,9 +407,10 @@ def write_anomaly_cards(
                 evidence=evidence,
             ))
             if reader is not None:
-                frames.clear()
+                prev_frames = frames
                 before_frame = during_frame = after_frame = None
     finally:
+        prev_frames.clear()
         if reader is not None:
             reader.close()
     return anomalies

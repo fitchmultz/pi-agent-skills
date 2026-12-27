@@ -208,7 +208,7 @@ const isAuthOrRateLimit = (error, text) => {
 };
 const isUnavailableLog = (error, text) =>
   !isAuthOrRateLimit(error, text) &&
-  (error.status === 404 || /(?:not available)/i.test(text) || /\b404\s+Not Found\b/i.test(text));
+  (error.status === 404 || /(?:not available|log not found)/i.test(text) || /\b404\s+Not Found\b/i.test(text));
 
 async function actionRun(client, target, context) {
   const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;

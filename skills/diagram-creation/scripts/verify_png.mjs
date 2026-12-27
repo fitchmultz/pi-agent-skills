@@ -136,7 +136,16 @@ export function verifyPng(file) {
   return { width, height };
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isEntrypoint()) {
   if (process.argv.length < 3) {
     process.stderr.write("Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]\n");
     process.exit(2);

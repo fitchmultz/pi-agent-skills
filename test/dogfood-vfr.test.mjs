@@ -57,7 +57,7 @@ for mean, kind in [(255, "white_blank"), (0, "black_blank")]:
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("video analysis frame reader validates seeks and falls back sequentially, with indexed actions and cached fonts", () => {
+test("video analysis frame reader decodes sequentially without random seeks, with indexed actions and cached fonts", () => {
   const result = spawnSync(
     python,
     [
@@ -70,58 +70,51 @@ from pathlib import Path
 
 analyzer = runpy.run_path(sys.argv[1])
 globals_dict = analyzer["FrameReader"].read.__globals__
+opens = []
 
-def make_cv2(mode):
-    class Cv2:
-        CAP_PROP_POS_FRAMES = 0
+class Cv2:
+    CAP_PROP_POS_FRAMES = 0
 
-        class VideoCapture:
-            def __init__(self, path):
-                self.path = path
-                self.pos = 0
-                self.grabs = 0
-                self.sets = []
+    class VideoCapture:
+        def __init__(self, path):
+            self.path = path
+            self.pos = 0
+            self.grabs = 0
+            self.sets = []
+            opens.append(self)
 
-            def isOpened(self):
-                return True
+        def isOpened(self):
+            return True
 
-            def set(self, prop, value):
-                self.sets.append(value)
-                if mode == "unsupported":
-                    return False
-                if mode == "mismatch":
-                    self.pos = 0
-                    return True
-                self.pos = value
-                return True
+        def set(self, prop, value):
+            self.sets.append(value)
+            raise AssertionError("FrameReader must not use CAP_PROP_POS_FRAMES seeking")
 
-            def get(self, prop):
-                return float(self.pos)
+        def get(self, prop):
+            return float(self.pos)
 
-            def grab(self):
-                self.grabs += 1
-                self.pos += 1
-                return True
+        def grab(self):
+            self.grabs += 1
+            self.pos += 1
+            return True
 
-            def read(self):
-                frame = ("frame", self.pos)
-                self.pos += 1
-                return True, frame
+        def read(self):
+            frame = ("frame", self.pos)
+            self.pos += 1
+            return True, frame
 
-            def release(self):
-                pass
+        def release(self):
+            pass
 
-    return Cv2()
-
-for mode, expected_grabs in [("normal", 0), ("unsupported", 5), ("mismatch", 5)]:
-    globals_dict["cv2"] = make_cv2(mode)
-    reader = analyzer["FrameReader"](Path("video.webm"))
-    def frame_of(frame):
-        return frame[1]
-    assert frame_of(reader.read(5)) == 5, mode
-    cap = reader.cap
-    assert cap.grabs == expected_grabs, (mode, cap.grabs)
-    reader.close()
+globals_dict["cv2"] = Cv2()
+reader = analyzer["FrameReader"](Path("video.mp4"))
+assert reader.read(5)[1] == 5
+assert reader.read(108)[1] == 108
+assert len(opens) == 1 and opens[0].sets == []
+assert opens[0].grabs == 5 + 102
+assert reader.read(80)[1] == 80
+assert len(opens) == 2 and opens[1].sets == [] and opens[1].grabs == 80
+reader.close()
 
 Action = analyzer["Action"]
 actions = [
@@ -161,6 +154,91 @@ assert calls["truetype"] == 1
   );
   assert.equal(result.status, 0, result.stderr);
 });
+
+const hasCv2AndFfmpeg =
+  spawnSync(python, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
+  spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).status === 0;
+
+test(
+  "video analysis extracts exact keyframes on variable-frame-rate MP4",
+  { skip: hasCv2AndFfmpeg ? false : "ffmpeg and opencv-python-headless/numpy/pillow required" },
+  () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dogfood-vfr-mp4-"));
+    try {
+      const video = path.join(dir, "vfr.mp4");
+      const outDir = path.join(dir, "out");
+      const encoded = spawnSync(
+        "ffmpeg",
+        [
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x112233:s=160x120:r=30:d=2.4",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x224466:s=160x120:r=10:d=3.6",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=white:s=160x120:r=30:d=0.4",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0x224466:s=160x120:r=30:d=1.0",
+          "-filter_complex",
+          "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0",
+          "-fps_mode",
+          "vfr",
+          "-c:v",
+          "libx264",
+          "-g",
+          "60",
+          "-pix_fmt",
+          "yuv420p",
+          video,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(encoded.status, 0, encoded.stderr);
+      const checked = spawnSync(
+        python,
+        [
+          "-B",
+          "-c",
+          `
+import runpy, sys
+from pathlib import Path
+import cv2
+
+analyzer = runpy.run_path(sys.argv[1])
+assert analyzer["load_dependencies"]() == 0
+video = Path(sys.argv[2])
+out = Path(sys.argv[3])
+sys.argv = ["analyze-video.py", "--video", str(video), "--out-dir", str(out), "--sample-fps", "6"]
+args = analyzer["parse_args"]()
+samples, _ = analyzer["read_samples"](video, args.sample_fps, args.analysis_width, args.contact_width)
+detected = analyzer["detect_anomalies"](samples, args)
+white = [item for item in detected if item[1] == "white_blank"]
+assert white, f"expected white_blank anomaly, got {[(s.frame_no, k, s.mean) for s, k, _ in detected]}"
+anomalies = analyzer["write_anomaly_cards"](out, samples, white, [], video=video)
+during = cv2.imread(anomalies[0].evidence["during"])
+assert during is not None
+assert float(during.mean()) > 240.0, f"expected white frame at frame_no={white[0][0].frame_no}, got mean={during.mean()}"
+`,
+          path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+          video,
+          outDir,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(checked.status, 0, checked.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("vfr port polling uses a 25ms interval", () => {
   const result = spawnSync(
