@@ -57,6 +57,159 @@ for mean, kind in [(255, "white_blank"), (0, "black_blank")]:
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("video analysis frame reader validates seeks and falls back sequentially, with indexed actions and cached fonts", () => {
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import runpy
+import sys
+from pathlib import Path
+
+analyzer = runpy.run_path(sys.argv[1])
+globals_dict = analyzer["FrameReader"].read.__globals__
+
+def make_cv2(mode):
+    class Cv2:
+        CAP_PROP_POS_FRAMES = 0
+
+        class VideoCapture:
+            def __init__(self, path):
+                self.path = path
+                self.pos = 0
+                self.grabs = 0
+                self.sets = []
+
+            def isOpened(self):
+                return True
+
+            def set(self, prop, value):
+                self.sets.append(value)
+                if mode == "unsupported":
+                    return False
+                if mode == "mismatch":
+                    self.pos = 0
+                    return True
+                self.pos = value
+                return True
+
+            def get(self, prop):
+                return float(self.pos)
+
+            def grab(self):
+                self.grabs += 1
+                self.pos += 1
+                return True
+
+            def read(self):
+                frame = ("frame", self.pos)
+                self.pos += 1
+                return True, frame
+
+            def release(self):
+                pass
+
+    return Cv2()
+
+for mode, expected_grabs in [("normal", 0), ("unsupported", 5), ("mismatch", 5)]:
+    globals_dict["cv2"] = make_cv2(mode)
+    reader = analyzer["FrameReader"](Path("video.webm"))
+    def frame_of(frame):
+        return frame[1]
+    assert frame_of(reader.read(5)) == 5, mode
+    cap = reader.cap
+    assert cap.grabs == expected_grabs, (mode, cap.grabs)
+    reader.close()
+
+Action = analyzer["Action"]
+actions = [
+    Action(3.0, 0, "scroll", "a"),
+    Action(1.0, 0, "click", "b"),
+    Action(2.0, 0, "type", "c"),
+    Action(2.0, 0, "dbl", "d"),
+]
+index = analyzer["index_actions"](actions)
+assert analyzer["nearest_action"](index, 0) is None
+assert analyzer["nearest_action"](index, 1)["kind"] == "click"
+assert analyzer["nearest_action"](index, 2)["kind"] == "type"
+assert analyzer["nearest_action"](index, 2.5)["kind"] == "type"
+assert analyzer["nearest_action"](index, 3)["kind"] == "scroll"
+assert analyzer["nearest_action"](actions, 2)["kind"] == "type"
+
+calls = {"truetype": 0}
+class FakeImageFont:
+    @staticmethod
+    def truetype(*args):
+        calls["truetype"] += 1
+        return "font"
+
+    @staticmethod
+    def load_default():
+        return "default"
+
+globals_dict["ImageFont"] = FakeImageFont
+analyzer["label_font"].cache_clear()
+assert analyzer["label_font"]() == "font"
+assert analyzer["label_font"]() == "font"
+assert calls["truetype"] == 1
+`,
+      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("vfr port polling uses a 25ms interval", () => {
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import runpy
+import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+vfr = runpy.run_path(sys.argv[1])
+globals_dict = vfr["wait_for_port"].__globals__
+state = {"now": 0.0}
+sleeps = []
+attempts = {"count": 0}
+
+class FakeTime:
+    @staticmethod
+    def time():
+        return state["now"]
+
+    @staticmethod
+    def sleep(seconds):
+        sleeps.append(seconds)
+        state["now"] += seconds
+
+class FakeSocket:
+    @staticmethod
+    def create_connection(address, timeout=None):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise OSError("not listening yet")
+        return nullcontext()
+
+globals_dict["time"] = FakeTime
+globals_dict["socket"] = FakeSocket
+assert vfr["wait_for_port"](12345, 1.0) is True
+assert sleeps == [0.025, 0.025], sleeps
+`,
+      path.join(root, "skills/dogfood/scripts/vfr.py"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 function fixture() {
   const runDir = realpathSync(mkdtempSync(path.join(tmpdir(), "dogfood-vfr-")));
   mkdirSync(path.join(runDir, "frames"));

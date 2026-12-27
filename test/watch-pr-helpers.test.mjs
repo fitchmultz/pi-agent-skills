@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -14,6 +15,7 @@ import {
   readTogether,
   sanitizedEnv,
 } from "../skills/watch-pr/scripts/gh-client.mjs";
+import { createGitHub } from "../skills/watch-pr/scripts/github.mjs";
 import {
   ConfigError,
   DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
@@ -765,6 +767,165 @@ test("unaddressedIssueComments skips automated Linear linkback and TARS summary 
     ).map((comment) => comment.id),
     ["IC_real_bot_1", "IC_human_marker_1"],
   );
+});
+
+test("reviewTexts reuses GraphQL issue comments without the issues comments REST call", async () => {
+  const requests = [];
+  const review = {
+    user: { login: "reviewer[bot]" },
+    body: "review body",
+    submitted_at: "2026-01-02T00:00:00Z",
+    commit_id: "abc123",
+    html_url: "https://example.test/review/1",
+  };
+  const client = {
+    async rest(path) {
+      requests.push(path);
+      if (path === "repos/acme/app/pulls/7/reviews?per_page=100") return [[review]];
+      throw new Error(`unexpected REST read: ${path}`);
+    },
+  };
+  const github = createGitHub(client);
+  const pr = { owner: "acme", repo: "app", number: 7 };
+  const facts = {
+    issueComments: [
+      normalizeIssueComment(
+        {
+          id: "IC_1",
+          fullDatabaseId: "101",
+          author: { __typename: "User", login: "alice" },
+          body: "first",
+          url: "https://github.com/acme/app/pull/7#issuecomment-101",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T01:00:00Z",
+          isMinimized: false,
+        },
+        "abc123",
+      ),
+      normalizeIssueComment(
+        {
+          id: "IC_2",
+          fullDatabaseId: "102",
+          author: { __typename: "Bot", login: "bot[bot]" },
+          body: "second",
+          url: "https://github.com/acme/app/pull/7#issuecomment-102",
+          createdAt: "2026-01-03T00:00:00Z",
+          updatedAt: "2026-01-03T00:00:00Z",
+          isMinimized: false,
+        },
+        "abc123",
+      ),
+    ],
+  };
+  const texts = await github.reviewTexts(pr, facts);
+  assert.deepEqual(requests, ["repos/acme/app/pulls/7/reviews?per_page=100"]);
+  assert.deepEqual(texts, [
+    {
+      author: "bot",
+      body: "second",
+      at: "2026-01-03T00:00:00Z",
+      commit: null,
+      link: "https://github.com/acme/app/pull/7#issuecomment-102",
+    },
+    {
+      author: "reviewer",
+      body: "review body",
+      at: "2026-01-02T00:00:00Z",
+      commit: "abc123",
+      link: "https://example.test/review/1",
+    },
+    {
+      author: "alice",
+      body: "first",
+      at: "2026-01-01T01:00:00Z",
+      commit: null,
+      link: "https://github.com/acme/app/pull/7#issuecomment-101",
+    },
+  ]);
+
+  const fallbackRequests = [];
+  const fallbackClient = {
+    async rest(path) {
+      fallbackRequests.push(path);
+      if (path === "repos/acme/app/issues/7/comments?per_page=100") {
+        return [
+          [
+            {
+              user: { login: "alice" },
+              body: "first",
+              updated_at: "2026-01-01T01:00:00Z",
+              html_url: "https://github.com/acme/app/pull/7#issuecomment-101",
+            },
+            {
+              user: { login: "bot[bot]" },
+              body: "second",
+              updated_at: "2026-01-03T00:00:00Z",
+              html_url: "https://github.com/acme/app/pull/7#issuecomment-102",
+            },
+          ],
+        ];
+      }
+      if (path === "repos/acme/app/pulls/7/reviews?per_page=100") return [[review]];
+      throw new Error(`unexpected REST read: ${path}`);
+    },
+  };
+  assert.deepEqual(await createGitHub(fallbackClient).reviewTexts(pr), texts);
+  assert.deepEqual(fallbackRequests.sort(), [
+    "repos/acme/app/issues/7/comments?per_page=100",
+    "repos/acme/app/pulls/7/reviews?per_page=100",
+  ]);
+});
+
+test("unaddressedIssueComments precomputes normalized comment text for large threads", () => {
+  const count = 160;
+  const comments = [];
+  const base = Date.UTC(2026, 0, 1);
+  for (let i = 0; i < count; i++) {
+    comments.push({
+      id: `IC_t_${i}`,
+      databaseId: 1000 + i,
+      author: "reviewer",
+      authorType: "User",
+      isBot: false,
+      body: `Finding ${i}: fix the subtle race in component ${i} when queue drains.\nSecond line detail ${i}.`,
+      url: `https://github.com/o/r/pull/1#issuecomment-${1000 + i}`,
+      createdAt: new Date(base + i * 60_000).toISOString(),
+      updatedAt: new Date(base + i * 60_000).toISOString(),
+      isMinimized: false,
+      attribution: null,
+      isReviewFlag: false,
+      commitOid: null,
+      shortCommit: null,
+      onHead: false,
+      severity: null,
+    });
+  }
+  for (let i = 0; i < count; i++) {
+    comments.push({
+      id: `IC_r_${i}`,
+      databaseId: 5000 + i,
+      author: "fitchmultz",
+      authorType: "User",
+      isBot: false,
+      body: `> Finding 0: fix the subtle race in component 0 when queue drains.\nMarked checked ${i}.`,
+      url: `https://github.com/o/r/pull/1#issuecomment-${5000 + i}`,
+      createdAt: new Date(base + (count + i) * 60_000).toISOString(),
+      updatedAt: new Date(base + (count + i) * 60_000).toISOString(),
+      isMinimized: false,
+      attribution: null,
+      isReviewFlag: false,
+      commitOid: null,
+      shortCommit: null,
+      onHead: false,
+      severity: null,
+    });
+  }
+  const started = performance.now();
+  const out = unaddressedIssueComments(comments, { prAuthor: "fitchmultz" });
+  const elapsed = performance.now() - started;
+  assert.equal(out.length, count - 1);
+  assert.equal(out[0].id, "IC_t_1");
+  assert.ok(elapsed < 1_000, `expected precomputed scan under 1s, took ${elapsed.toFixed(1)}ms`);
 });
 
 test("reviewerStates preserves check run links on failed and skipped reviewer checks", () => {

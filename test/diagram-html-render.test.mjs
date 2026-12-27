@@ -207,6 +207,26 @@ test("a node clipping its own content fails even when it fits inside the canvas"
   assert.deepEqual(verify(output), ["400 180"]);
 });
 
+test("single-crop HTML review reuses the rendered PNG bytes without another capture", live, (t) => {
+  const dir = workspace(t);
+  const input = path.join(dir, "small.html");
+  const output = path.join(dir, "small.png");
+  const review = path.join(dir, "small-review");
+  writeFileSync(
+    input,
+    '<!doctype html><main class="canvas" style="width:120px;height:80px;background:#123456"></main>',
+  );
+  render("--preview-width", "120", input, output);
+  const crop = "crop-r01-c01-x0-y0-240x160.png";
+  assert.deepEqual(readdirSync(review).sort(), [crop, "preview.png"]);
+  assert.ok(readFileSync(output).equals(readFileSync(path.join(review, crop))));
+  assert.deepEqual(verify(output, path.join(review, crop), path.join(review, "preview.png")), [
+    "240 160",
+    "240 160",
+    "120 80",
+  ]);
+});
+
 test("page exceptions, console errors, broken fonts and network resources fail before export", live, (t) => {
   const dir = workspace(t);
   const input = path.join(dir, "bad.html");

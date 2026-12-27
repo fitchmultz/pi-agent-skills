@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -43,7 +44,7 @@ const annotation = {
 const depotCommand = (...args) => ["ci", ...args, "--org", org, "--output", "json"].join(" ");
 const anno = (id) => `${base}/check-runs/${id}/annotations?per_page=100`;
 const checkPath = `${base}/commits/${sha}/check-runs?per_page=100`;
-const ghLogs = `run view --repo acme/app --job ${actionsJobId} --log-failed`;
+const ghLogs = `run view --repo github.com/acme/app --job ${actionsJobId} --log-failed`;
 const metadata = {
   run_id: runId,
   repo: "acme/app",
@@ -116,6 +117,73 @@ const secondCheck = check(
 );
 const failedActions = check(actionsJobId, "test", "github-actions", 420, actionsJobUrl, actionsJobUrl);
 const passedActions = check(actionsJobId + 1, "lint", "github-actions", 420, actionsUrl, actionsUrl, "success");
+
+function createTestCert(dir) {
+  const keyPath = join(dir, "key.pem");
+  const certPath = join(dir, "cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  return { key: readFileSync(keyPath, "utf8"), cert: readFileSync(certPath, "utf8"), certPath };
+}
+
+async function startHttpsServer(certBundle, handler) {
+  const requests = [];
+  const server = https.createServer({ key: certBundle.key, cert: certBundle.cert }, (req, res) => {
+    requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
+    handler(req, res, requests);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    baseUrl: `https://127.0.0.1:${port}`,
+    requests,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(resolve);
+      }),
+  };
+}
+
+function sendJson(res, status, body, headers = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+function runNodeAsync(args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 function fixture() {
   const gh = {
@@ -518,6 +586,13 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
     unnumbered.calls.filter(({ argv }) => argv[1] === "--allow-escape-sequences").map(({ key }) => key),
     [`${jobPath}/logs`],
   );
+
+  github[ghLogs] = { code: 1, stderr: "failed to get job log: not available" };
+  github[jobPath] = { data: actionsJob };
+  github[`${jobPath}/steps/2/logs`] = { text: "not available fallback\n" };
+  const notAvailable = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(notAvailable.status, 0, notAvailable.stdout);
+  assert.deepEqual(JSON.parse(notAvailable.stdout).results[0].jobs[0].logTail, ["not available fallback"]);
 });
 
 test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
@@ -559,6 +634,239 @@ test("pr-logs shares the job concurrency bound across two run URLs and preserves
   }
   assert.equal(active, 0);
   assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
+});
+
+test("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", async (t) => {
+  const responses = fixture();
+  const github = responses["gh-work"];
+  const otherRunId = actionsRun.id + 77;
+  const otherJob = { ...actionsJob, run_id: otherRunId, id: actionsJobId + 100, name: "other job" };
+  const otherUrl = `${browser}/actions/runs/${otherRunId}`;
+  github[`${base}/actions/runs/${otherRunId}`] = { data: { ...actionsRun, id: otherRunId } };
+  github[`${base}/actions/runs/${otherRunId}/jobs?per_page=100`] = { data: { jobs: [otherJob] } };
+  github[anno(otherJob.id)] = { data: [] };
+  github[ghLogs.replace(String(actionsJobId), String(otherJob.id))] = { text: otherJob.name, delayMs: 80 };
+  github[ghLogs] = { text: "test", delayMs: 80 };
+
+  const result = await run(t, "pr-logs.mjs", [actionsJobUrl, otherUrl, "--json"], responses);
+  assert.equal(result.status, 0, result.stdout);
+  let active = 0;
+  let peak = 0;
+  for (const call of result.calls.filter(({ key }) => key.startsWith("run view "))) {
+    active += call.finished ? -1 : 1;
+    peak = Math.max(active, peak);
+  }
+  assert.equal(active, 0);
+  assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
+});
+
+test("pr-logs deduplicates annotations by check ID and Action run metadata by repo and run ID", async (t) => {
+  const responses = fixture();
+  const github = responses["gh-work"];
+  github[`${base}/check-runs/${actionsJobId}`] = {
+    data: {
+      id: actionsJobId,
+      name: "test",
+      conclusion: "failure",
+      status: "completed",
+      html_url: actionsJobUrl,
+      details_url: actionsJobUrl,
+    },
+  };
+  const result = await run(
+    t,
+    "pr-logs.mjs",
+    [actionsUrl, actionsUrl, `${browser}/runs/${actionsJobId}`, actionsJobUrl, "--json"],
+    responses,
+  );
+  assert.equal(result.status, 0, result.stdout);
+  const keys = result.calls.map(({ key }) => key);
+  assert.equal(keys.filter((key) => key === anno(actionsJobId)).length, 1);
+  assert.equal(keys.filter((key) => key === `${base}/actions/runs/${actionsRun.id}`).length, 1);
+  assert.equal(keys.filter((key) => key === `${base}/actions/runs/${actionsRun.id}/jobs?per_page=100`).length, 1);
+});
+
+test("pr-logs fallback step logs use authenticated HTTPS and drop auth on cross-origin redirects", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cert = createTestCert(dir);
+  const logFile = join(dir, "calls.ndjson");
+  writeFileSync(
+    join(dir, "gh"),
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  hasGhToken: "GH_TOKEN" in process.env,
+  hasGithubToken: "GITHUB_TOKEN" in process.env,
+}) + "\\n");
+if (process.argv[2] === "auth" && process.argv[3] === "token") {
+  process.stdout.write("tok_prlogs\\n");
+  process.exit(0);
+}
+if (process.argv[2] === "run" && process.argv[3] === "view") {
+  process.stderr.write("log not yet available: workflow run is still in progress\\n");
+  process.exit(1);
+}
+process.stderr.write("unexpected CLI invocation\\n");
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  const logText = "step line 1\nfailure detail\n";
+  const storage = await startHttpsServer(cert, (_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(logText);
+  });
+  t.after(() => storage.close());
+  const api = await startHttpsServer(cert, (req, res) => {
+    if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
+      sendJson(res, 200, actionsJob);
+    } else if (req.url === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
+      sendJson(res, 200, []);
+    } else if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}/steps/2/logs`) {
+      res.writeHead(302, { Location: `${storage.baseUrl}/signed/log.txt?sig=ok` });
+      res.end();
+    } else {
+      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+    }
+  });
+  t.after(() => api.close());
+
+  const result = await runNodeAsync(
+    [
+      "--import",
+      fileURLToPath(new URL("./fixtures/https-api-redirect.mjs", import.meta.url)),
+      fileURLToPath(new URL("../skills/watch-pr/scripts/pr-logs.mjs", import.meta.url)),
+      actionsJobUrl,
+      "--json",
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        WATCH_PR_CONFIG: join(dir, "absent.json"),
+        WATCH_PR_TEST_API_BASE: api.baseUrl,
+        NODE_EXTRA_CA_CERTS: cert.certPath,
+        GH_TOKEN: "ambient_ignored",
+        GITHUB_TOKEN: "ambient_ignored_2",
+      },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(JSON.parse(result.stdout).results[0].jobs[0].logTail, ["step line 1", "failure detail"]);
+  assert.equal(
+    api.requests.find((request) => request.url.endsWith("/steps/2/logs")).headers.authorization,
+    "Bearer tok_prlogs",
+  );
+  assert.equal(storage.requests.length, 1);
+  assert.equal(storage.requests[0].url, "/signed/log.txt?sig=ok");
+  assert.equal(storage.requests[0].headers.authorization, undefined);
+  const cliCalls = readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  assert.deepEqual(
+    cliCalls.map(({ argv }) => argv).sort(),
+    [
+      ["auth", "token", "--hostname", "github.com"],
+      ["run", "view", "--repo", "github.com/acme/app", "--job", String(actionsJobId), "--log-failed"],
+    ].sort(),
+  );
+  assert.ok(cliCalls.every(({ hasGhToken, hasGithubToken }) => !hasGhToken && !hasGithubToken));
+});
+
+test("pr-logs preserves the original job log error string and never falls back to raw job logs", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-expired-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cert = createTestCert(dir);
+  const logFile = join(dir, "calls.ndjson");
+  writeFileSync(logFile, "");
+  writeFileSync(
+    join(dir, "gh"),
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (process.argv[2] === "auth" && process.argv[3] === "token") {
+  process.stdout.write("tok_expired\\n");
+  process.exit(0);
+}
+if (process.argv[2] === "run" && process.argv[3] === "view") {
+  process.stderr.write("failed to get job log: expired\\n");
+  process.exit(1);
+}
+process.stderr.write("unexpected CLI invocation\\n");
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  const api = await startHttpsServer(cert, (req, res) => {
+    if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
+      sendJson(res, 200, actionsJob);
+    } else if (req.url === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
+      sendJson(res, 200, []);
+    } else {
+      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+    }
+  });
+  t.after(() => api.close());
+
+  const result = await runNodeAsync(
+    [
+      "--import",
+      fileURLToPath(new URL("./fixtures/https-api-redirect.mjs", import.meta.url)),
+      fileURLToPath(new URL("../skills/watch-pr/scripts/pr-logs.mjs", import.meta.url)),
+      actionsJobUrl,
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        WATCH_PR_CONFIG: join(dir, "absent.json"),
+        WATCH_PR_TEST_API_BASE: api.baseUrl,
+        NODE_EXTRA_CA_CERTS: cert.certPath,
+      },
+    },
+  );
+  assert.equal(result.status, 7);
+  assert.match(result.stdout, /Read failed: gh run view --job 15390650321: failed to get job log: expired/);
+  assert.equal(
+    api.requests.some((request) => request.url.includes("/logs")),
+    false,
+  );
+  assert.deepEqual(
+    readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse).sort(),
+    [
+      ["auth", "token", "--hostname", "github.com"],
+      ["run", "view", "--repo", "github.com/acme/app", "--job", String(actionsJobId), "--log-failed"],
+    ].sort(),
+  );
+});
+
+test("pr-logs reports failed annotation and log reads without double-formatting", async (t) => {
+  const responses = fixture();
+  const github = responses["gh-work"];
+  github[anno(actionsJobId)] = { code: 1, stderr: "annotation backend failed" };
+  github[ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
+  const result = await run(t, "pr-logs.mjs", [actionsJobUrl, "--json"], responses);
+  assert.equal(result.status, 7);
+  const [report] = JSON.parse(result.stdout).results;
+  assert.equal(report.errors.length, 2);
+  assert.ok(
+    report.errors.every((error) => typeof error === "string" && error.length > 0),
+    JSON.stringify(report.errors),
+  );
+  assert.ok(
+    report.errors.some((error) => error.includes("annotation backend failed")),
+    JSON.stringify(report.errors),
+  );
+  assert.ok(
+    report.errors.some((error) => error.includes("failed to get job log: expired")),
+    JSON.stringify(report.errors),
+  );
+  assert.equal(
+    report.errors.some((error) => error.includes("undefined")),
+    false,
+  );
 });
 
 test("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {

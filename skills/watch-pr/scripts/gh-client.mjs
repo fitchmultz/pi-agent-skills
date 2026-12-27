@@ -7,12 +7,10 @@
 // stripped) and talks to api.github.com over keep-alive `node:https`.
 // Falls back cleanly to `<cli> api` for non-github.com hosts (`GH_HOST`),
 // custom wrappers where token lookup fails, and all GraphQL mutations.
-// Plain `gh` handles REST itself so a wrapper can route by repository.
 
 import { spawn } from "node:child_process";
 import http from "node:http";
 import https from "node:https";
-import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
@@ -429,7 +427,6 @@ export function createGhClient(
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
   const ghHost = (host ?? env.GH_HOST)?.trim().toLowerCase();
   const httpsEligible = Boolean(apiBaseUrl) || !ghHost || ghHost === "github.com";
-  const plainGh = basename(executable) === "gh";
 
   const etagCache = new Map();
   let transport = httpsEligible ? null : "cli";
@@ -920,7 +917,7 @@ export function createGhClient(
 
   /** REST API read. With `paginate: true` (default), returns an array of page bodies. */
   async function rest(path, { paginate = true, cliOnly = false } = {}) {
-    if (!cliOnly && !plainGh && (await ensureTransport()) === "https") {
+    if (!cliOnly && (await ensureTransport()) === "https") {
       return restHttps(path, { paginate });
     }
     const args = ["api", path];
@@ -930,7 +927,7 @@ export function createGhClient(
 
   /** REST read of a plain-text response, such as a workflow job or step log. */
   async function text(path) {
-    if (!plainGh && (await ensureTransport()) === "https") {
+    if ((await ensureTransport()) === "https") {
       const url = new URL(path.replace(/^\/+/, ""), baseHref);
       return withHttpsAuth(async (token) => {
         const response = await requestOnce(url, { token });

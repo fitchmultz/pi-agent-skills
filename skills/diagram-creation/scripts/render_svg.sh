@@ -136,7 +136,9 @@ command -v node >/dev/null 2>&1 || fail "node is required"
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 png_verifier="$script_dir/verify_png.mjs"
+file_ops="$script_dir/file_ops.mjs"
 [[ -f "$png_verifier" ]] || fail "PNG verifier is missing: $png_verifier"
+[[ -f "$file_ops" ]] || fail "file operation helper is missing: $file_ops"
 
 input_abs=$(lexical_absolute_path "$input")
 output_abs=$(lexical_absolute_path "$output")
@@ -261,7 +263,7 @@ fi
 if [[ -L "$output" ]] || [[ -e "$output" && ! -f "$output" ]]; then
   fail "output target changed during rendering and is no longer a regular file or absent: $output"
 fi
-node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$publish_tmp" "$output"
+node "$file_ops" rename "$publish_tmp" "$output"
 publish_tmp=""
 keep_review=$review_images
 

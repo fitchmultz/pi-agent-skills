@@ -359,7 +359,7 @@ def wait_for_port(port: int, timeout: float) -> bool:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                 return True
         except OSError:
-            time.sleep(0.1)
+            time.sleep(0.025)
     return False
 
 
@@ -476,7 +476,7 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
             except ProcessLookupError:
                 stopped = True
                 break
-            time.sleep(0.1)
+            time.sleep(0.025)
         if stopped:
             break
     result = {"run": str(run), "pid": pid, "stopped": stopped, "stopped_utc": utc_now()}

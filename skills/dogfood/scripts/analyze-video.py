@@ -15,10 +15,12 @@ reports/manifest.json, and reports/review.md.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
 import json
 import math
 import sys
 from dataclasses import dataclass, asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -90,6 +92,12 @@ class Action:
     target: str
 
 
+@dataclass
+class ActionIndex:
+    times: list[float]
+    actions: list[Action]
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Create visual QA evidence from a browser/session video.",
@@ -152,7 +160,7 @@ def changed_ratio(a: np.ndarray, b: np.ndarray, threshold: int = 30) -> float:
     return float((diff > threshold).sum()) / float(diff.size)
 
 
-def read_samples(video: Path, sample_fps: float, analysis_width: int) -> tuple[list[Sample], dict]:
+def read_samples(video: Path, sample_fps: float, analysis_width: int, contact_width: int = 360) -> tuple[list[Sample], dict]:
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         raise RuntimeError(f"could not open video: {video}")
@@ -179,7 +187,8 @@ def read_samples(video: Path, sample_fps: float, analysis_width: int) -> tuple[l
             stddev = float(gray.std())
             cr = changed_ratio(gray, prev) if prev is not None else 0.0
             tbr = changed_ratio(gray, prev2) if prev2 is not None else 1.0
-            samples.append(Sample(sample_idx, frame_no, frame_no / fps, mean, stddev, cr, tbr, frame.copy(), gray))
+            thumbnail = small if contact_width == analysis_width else resize_width(frame, contact_width)
+            samples.append(Sample(sample_idx, frame_no, frame_no / fps, mean, stddev, cr, tbr, thumbnail, gray))
             prev2 = prev
             prev = gray
             sample_idx += 1
@@ -293,41 +302,150 @@ def load_actions(path: Path | None) -> list[Action]:
     return actions
 
 
-def nearest_action(actions: list[Action], t: float) -> dict | None:
-    prior = [action for action in actions if action.t <= t]
-    if not prior:
+def index_actions(actions: list[Action]) -> ActionIndex:
+    ordered = sorted(actions, key=lambda action: action.t)
+    return ActionIndex([action.t for action in ordered], ordered)
+
+
+def nearest_action(actions: list[Action] | ActionIndex, t: float) -> dict | None:
+    index = actions if isinstance(actions, ActionIndex) else index_actions(actions)
+    position = bisect_right(index.times, t) - 1
+    if position < 0:
         return None
-    action = max(prior, key=lambda item: item.t)
+    nearest_t = index.times[position]
+    action = index.actions[bisect_left(index.times, nearest_t)]
     return {"t": action.t, "kind": action.kind, "target": action.target, "seconds_before": t - action.t}
 
 
-def write_anomaly_cards(out: Path, samples: list[Sample], detected: list[tuple[Sample, str, dict]], actions: list[Action]) -> list[Anomaly]:
+class FrameReader:
+    def __init__(self, video: Path) -> None:
+        self.video = video
+        self.cap: Any = None
+        self.position: int | None = None
+
+    def close(self) -> None:
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        self.position = None
+
+    def _open(self) -> Any:
+        cap = cv2.VideoCapture(str(self.video))
+        if not cap.isOpened():
+            raise RuntimeError(f"could not open video: {self.video}")
+        return cap
+
+    @staticmethod
+    def _seek_exact(cap: Any, frame_no: int) -> bool:
+        try:
+            if not cap.set(cv2.CAP_PROP_POS_FRAMES, frame_no):
+                return False
+            position = cap.get(cv2.CAP_PROP_POS_FRAMES)
+            return position is not None and int(round(float(position))) == frame_no
+        except Exception:
+            return False
+
+    def _read_sequential(self, frame_no: int) -> np.ndarray:
+        if self.cap is not None and self._seek_exact(self.cap, 0):
+            cap = self.cap
+        else:
+            if self.cap is not None:
+                self.cap.release()
+            self.cap = self._open()
+            cap = self.cap
+            self.position = 0
+        for _ in range(frame_no):
+            if not cap.grab():
+                raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
+        ok, frame = cap.read()
+        if not ok:
+            raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
+        self.position = frame_no + 1
+        return frame
+
+    def read(self, frame_no: int) -> np.ndarray:
+        if self.cap is None:
+            self.cap = self._open()
+        if self.position is not None and 0 <= frame_no - self.position <= 60:
+            cap = self.cap
+            for _ in range(frame_no - self.position):
+                if not cap.grab():
+                    break
+            else:
+                ok, frame = cap.read()
+                if ok:
+                    self.position = frame_no + 1
+                    return frame
+        if self._seek_exact(self.cap, frame_no):
+            ok, frame = self.cap.read()
+            if ok:
+                self.position = frame_no + 1
+                return frame
+        return self._read_sequential(frame_no)
+
+
+def write_anomaly_cards(
+    out: Path,
+    samples: list[Sample],
+    detected: list[tuple[Sample, str, dict]],
+    actions: list[Action],
+    video: Path | None = None,
+) -> list[Anomaly]:
     anomalies: list[Anomaly] = []
     by_idx = {s.idx: s for s in samples}
-    for n, (sample, kind, details) in enumerate(detected, start=1):
-        aid = f"VIS-{n:03d}"
-        base = f"{aid}.{slug_time(sample.t)}"
-        before = by_idx.get(sample.idx - 1, sample)
-        after = by_idx.get(sample.idx + 1, sample)
-        evidence = {
-            "before": write_image(out / "keyframes" / f"{base}.before.jpg", before.frame),
-            "during": write_image(out / "keyframes" / f"{base}.during.jpg", sample.frame),
-            "after": write_image(out / "keyframes" / f"{base}.after.jpg", after.frame),
-            "diff": make_diff(before.frame, sample.frame, out / "diffs" / f"{base}.diff.jpg"),
-        }
-        correlated_action = nearest_action(actions, sample.t)
-        if correlated_action is not None:
-            details = {**details, "nearest_action": correlated_action}
-        anomalies.append(Anomaly(
-            id=aid,
-            kind=kind,
-            score=score_sample(sample, kind),
-            time=sample.t,
-            frame_no=sample.frame_no,
-            details=details,
-            evidence=evidence,
-        ))
+    action_index = index_actions(actions)
+    reader = FrameReader(video) if video is not None else None
+    try:
+        for n, (sample, kind, details) in enumerate(detected, start=1):
+            aid = f"VIS-{n:03d}"
+            base = f"{aid}.{slug_time(sample.t)}"
+            before = by_idx.get(sample.idx - 1, sample)
+            after = by_idx.get(sample.idx + 1, sample)
+            if reader is not None:
+                frames: dict[int, np.ndarray] = {}
+                for keyframe in (before, sample, after):
+                    if keyframe.idx not in frames:
+                        frames[keyframe.idx] = reader.read(keyframe.frame_no)
+                before_frame = frames[before.idx]
+                during_frame = frames[sample.idx]
+                after_frame = frames[after.idx]
+            else:
+                before_frame = before.frame
+                during_frame = sample.frame
+                after_frame = after.frame
+            evidence = {
+                "before": write_image(out / "keyframes" / f"{base}.before.jpg", before_frame),
+                "during": write_image(out / "keyframes" / f"{base}.during.jpg", during_frame),
+                "after": write_image(out / "keyframes" / f"{base}.after.jpg", after_frame),
+                "diff": make_diff(before_frame, during_frame, out / "diffs" / f"{base}.diff.jpg"),
+            }
+            correlated_action = nearest_action(action_index, sample.t)
+            if correlated_action is not None:
+                details = {**details, "nearest_action": correlated_action}
+            anomalies.append(Anomaly(
+                id=aid,
+                kind=kind,
+                score=score_sample(sample, kind),
+                time=sample.t,
+                frame_no=sample.frame_no,
+                details=details,
+                evidence=evidence,
+            ))
+            if reader is not None:
+                frames.clear()
+                before_frame = during_frame = after_frame = None
+    finally:
+        if reader is not None:
+            reader.close()
     return anomalies
+
+
+@lru_cache(maxsize=8)
+def label_font() -> Any:
+    try:
+        return ImageFont.truetype("Menlo.ttc", 16)
+    except Exception:
+        return ImageFont.load_default()
 
 
 def frame_to_pil(frame: np.ndarray, width: int, label: str) -> Image.Image:
@@ -335,10 +453,7 @@ def frame_to_pil(frame: np.ndarray, width: int, label: str) -> Image.Image:
     rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
     img = Image.fromarray(rgb)
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("Menlo.ttc", 16)
-    except Exception:
-        font = ImageFont.load_default()
+    font = label_font()
     pad = 4
     bbox = draw.textbbox((0, 0), label, font=font)
     draw.rectangle((0, 0, bbox[2] + pad * 2, bbox[3] + pad * 2), fill=(0, 0, 0))
@@ -578,7 +693,7 @@ def main() -> int:
         return dependency_status
     ensure_dirs(out)
     try:
-        samples, meta = read_samples(video, args.sample_fps, args.analysis_width)
+        samples, meta = read_samples(video, args.sample_fps, args.analysis_width, args.contact_width)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
@@ -591,7 +706,7 @@ def main() -> int:
     actions_path = Path(args.actions).expanduser().resolve() if args.actions else out / "actions.ndjson"
     actions = load_actions(actions_path)
     detected = detect_anomalies(samples, args)
-    anomalies = write_anomaly_cards(out, samples, detected, actions)
+    anomalies = write_anomaly_cards(out, samples, detected, actions, video=video)
     signals = summarize_run_signals(out)
     write_reports(out, video, meta, contacts, anomalies, signals)
     print(json.dumps({

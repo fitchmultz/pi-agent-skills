@@ -195,6 +195,22 @@ function createVerdictCliHandler(polls = [], fail) {
         const pullRequest = (node, defaultHead = state.defaultHead ?? base) => ({
           data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
         });
+        const issueComments =
+          state.issueComments ??
+          (state.comments ?? []).map((comment, index) => ({
+            id: comment.id ?? `IC_fixture_${index}`,
+            fullDatabaseId: comment.databaseId,
+            author:
+              comment.author ??
+              (comment.user?.login
+                ? { __typename: /\[bot\]$/i.test(comment.user.login) ? "Bot" : "User", login: comment.user.login }
+                : null),
+            body: comment.body,
+            url: comment.html_url ?? comment.url ?? null,
+            createdAt: comment.createdAt ?? comment.updated_at ?? null,
+            updatedAt: comment.updatedAt ?? comment.updated_at ?? comment.createdAt ?? null,
+            isMinimized: Boolean(comment.isMinimized),
+          }));
         if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
         if (argv[1] === "graphql") {
           if (query.includes("reviewThreads")) {
@@ -202,7 +218,7 @@ function createVerdictCliHandler(polls = [], fail) {
               ...state.pullRequest,
               comments: {
                 pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
-                nodes: state.issueComments ?? [],
+                nodes: issueComments,
               },
               reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
             });
@@ -222,7 +238,7 @@ function createVerdictCliHandler(polls = [], fail) {
               pullRequest({
                 comments: {
                   pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes: state.allIssueComments ?? state.issueComments ?? [],
+                  nodes: state.allIssueComments ?? issueComments,
                 },
               }),
             );
@@ -4010,8 +4026,13 @@ test("Greptile's excluded-author notice satisfies review and does not block pr-t
     checkRuns: [check("Review bot", "success")],
     comments: [{ user: { login: author.login }, updated_at: "2026-11-24T12:00:00Z", body: exclude }],
     issueComments: [
-      { id: "IC_notice", author, body: exclude },
-      { id: "IC_status", author, body: "<!-- greptile-status -->\n**medium**: Review status summary" },
+      { id: "IC_notice", author, body: exclude, updatedAt: "2026-11-24T12:00:00Z" },
+      {
+        id: "IC_status",
+        author,
+        body: "<!-- greptile-status -->\n**medium**: Review status summary",
+        updatedAt: "2026-11-24T11:59:00Z",
+      },
     ],
   };
   const skipped = await watch([state], { repo: "acme/app", args: ["--once", "--json"] });
@@ -4024,7 +4045,15 @@ test("Greptile's excluded-author notice satisfies review and does not block pr-t
   assert.equal(JSON.parse(listed.out).unaddressedCommentCount, 0);
 
   const wrongAuthor = await watch(
-    [{ ...state, comments: [{ ...state.comments[0], user: { login: "another[bot]" } }] }],
+    [
+      {
+        ...state,
+        comments: [{ ...state.comments[0], user: { login: "another[bot]" } }],
+        issueComments: [
+          { ...state.issueComments[0], author: { ...state.issueComments[0].author, login: "another[bot]" } },
+        ],
+      },
+    ],
     { repo: "acme/app" },
   );
   assert.equal(wrongAuthor.code, 5, wrongAuthor.out);

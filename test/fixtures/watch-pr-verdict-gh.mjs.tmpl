@@ -54,6 +54,18 @@ const base = state.pullRequest?.baseRef?.target?.oid;
 const pullRequest = (node, defaultHead = state.defaultHead ?? base) => ({
   data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
 });
+const issueComments = state.issueComments ?? (state.comments ?? []).map((comment, index) => ({
+  id: comment.id ?? `IC_fixture_${index}`,
+  fullDatabaseId: comment.databaseId,
+  author: comment.author ?? (comment.user?.login
+    ? { __typename: /\[bot\]$/i.test(comment.user.login) ? "Bot" : "User", login: comment.user.login }
+    : null),
+  body: comment.body,
+  url: comment.html_url ?? comment.url ?? null,
+  createdAt: comment.createdAt ?? comment.updated_at ?? null,
+  updatedAt: comment.updatedAt ?? comment.updated_at ?? comment.createdAt ?? null,
+  isMinimized: Boolean(comment.isMinimized),
+}));
 
 if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
 if (argv[1] === "graphql") {
@@ -62,7 +74,7 @@ if (argv[1] === "graphql") {
       ...state.pullRequest,
       comments: {
         pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
-        nodes: state.issueComments ?? [],
+        nodes: issueComments,
       },
       reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
     });
@@ -77,7 +89,7 @@ if (argv[1] === "graphql") {
     print(pullRequest({
       comments: {
         pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: state.allIssueComments ?? state.issueComments ?? [],
+        nodes: state.allIssueComments ?? issueComments,
       },
     }));
   } else if (query.includes("history(first:")) {

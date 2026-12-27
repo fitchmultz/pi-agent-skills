@@ -14,6 +14,7 @@ import {
   createProgressLogger,
   createRateLimitBackoff,
   nextPollAt,
+  readTogether,
   waitUntilElapsed,
 } from "./gh-client.mjs";
 import {
@@ -507,11 +508,13 @@ function renderQueryError(target, executable, source, prefix, reason) {
 
 async function fetchRunState(client, base, target) {
   const path = `${base}/runs/${target.runId}`;
-  const run = await client.rest(path, { paginate: false });
+  const [run, jobPages] = await readTogether([
+    client.rest(path, { paginate: false }),
+    client.rest(`${path}/jobs?per_page=100`, { paginate: true }),
+  ]);
   if (!run || typeof run !== "object" || typeof run.status !== "string") {
     throw new QueryError(`GitHub returned no workflow run for ${target.owner}/${target.repo} run ${target.runId}`);
   }
-  const jobPages = await client.rest(`${path}/jobs?per_page=100`, { paginate: true });
   const jobs = [];
   for (const page of jobPages) {
     if (!Array.isArray(page?.jobs)) {

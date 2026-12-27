@@ -629,8 +629,28 @@ export function createGitHub(executableOrClient, options) {
      * Text that reviewers left on the pull request, newest first: issue comments
      * and review bodies. A review names its commit; a comment does not.
      */
-    async reviewTexts(pr) {
+    async reviewTexts(pr, facts) {
       const base = `repos/${pr.owner}/${pr.repo}`;
+      const reviewText = (review) => ({
+        author: login(review.user?.login),
+        body: review.body ?? "",
+        at: review.submitted_at,
+        commit: review.commit_id,
+        link: review.html_url || null,
+      });
+      if (Array.isArray(facts?.issueComments)) {
+        const reviewPages = await client.rest(`${base}/pulls/${pr.number}/reviews?per_page=100`);
+        return [
+          ...facts.issueComments.map((comment) => ({
+            author: login(comment.author),
+            body: comment.body ?? "",
+            at: comment.updatedAt,
+            commit: null,
+            link: comment.url || null,
+          })),
+          ...reviewPages.flat().map(reviewText),
+        ].sort((a, b) => (a.at < b.at ? 1 : -1));
+      }
       const [commentPages, reviewPages] = await readTogether([
         client.rest(`${base}/issues/${pr.number}/comments?per_page=100`),
         client.rest(`${base}/pulls/${pr.number}/reviews?per_page=100`),
@@ -643,13 +663,7 @@ export function createGitHub(executableOrClient, options) {
           commit: null,
           link: comment.html_url || null,
         })),
-        ...reviewPages.flat().map((review) => ({
-          author: login(review.user?.login),
-          body: review.body ?? "",
-          at: review.submitted_at,
-          commit: review.commit_id,
-          link: review.html_url || null,
-        })),
+        ...reviewPages.flat().map(reviewText),
       ].sort((a, b) => (a.at < b.at ? 1 : -1));
     },
   };

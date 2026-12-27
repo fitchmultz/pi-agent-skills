@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   accessSync,
@@ -21,6 +21,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { verifyPng } from "./verify_png.mjs";
 
 const usage = `Usage: node render_html.mjs [options] <input.html> <output.png>
 
@@ -169,10 +170,11 @@ export function embedFonts(input) {
 async function measure(selector) {
   if (document.readyState !== "complete")
     await new Promise((resolve) => window.addEventListener("load", resolve, { once: true }));
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
   await document.fonts.ready;
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true)
-    await new Promise((resolve) => setTimeout(resolve, 16));
+  while ("__DIAGRAM_READY" in window && window.__DIAGRAM_READY !== true) await nextFrame();
+  await nextFrame();
+  await nextFrame();
   await document.fonts.ready;
   for (const face of document.fonts) {
     if (face.status === "error") throw new Error(`Font failed to load: ${face.family} ${face.weight} ${face.style}`);
@@ -301,14 +303,16 @@ async function withPage({ chrome, timeout, input, scale }, render) {
       socket.send(JSON.stringify({ id, method, params }));
       return request.promise;
     }
-    for (const domain of ["Page", "Runtime", "Log", "Network"]) await send(`${domain}.enable`);
-    await send("Network.setBlockedURLs", { urls: ["http://*/*", "https://*/*"] });
-    await send("Emulation.setDeviceMetricsOverride", {
-      width: 1200,
-      height: 860,
-      deviceScaleFactor: scale,
-      mobile: false,
-    });
+    await Promise.all([
+      ...["Page", "Runtime", "Log", "Network"].map((domain) => send(`${domain}.enable`)),
+      send("Network.setBlockedURLs", { urls: ["http://*/*", "https://*/*"] }),
+      send("Emulation.setDeviceMetricsOverride", {
+        width: 1200,
+        height: 860,
+        deviceScaleFactor: scale,
+        mobile: false,
+      }),
+    ]);
     loaded = Promise.withResolvers();
     const navigation = await send("Page.navigate", { url: pathToFileURL(input).href });
     if (navigation.errorText) throw new Error(navigation.errorText);
@@ -361,33 +365,43 @@ async function render(opts, stage, send) {
     const png = Buffer.from(data, "base64");
     writeFileSync(file, png);
     files.push(file);
-    return [png.readUInt32BE(16), png.readUInt32BE(20)];
+    return { width: png.readUInt32BE(16), height: png.readUInt32BE(20), png };
   }
-  const [w, h] = await capture(path.join(stage, "render.png"), { x, y, width, height, scale: 1 });
+  const full = await capture(path.join(stage, "render.png"), { x, y, width, height, scale: 1 });
+  const { width: w, height: h } = full;
   if (opts.review) {
     const review = path.join(stage, "review");
     mkdirSync(review);
-    const [actual] = await capture(path.join(review, "preview.png"), {
+    const preview = await capture(path.join(review, "preview.png"), {
       x,
       y,
       width,
       height,
       scale: previewWidth / (scale * width),
     });
-    if (actual !== previewWidth) throw new Error(`Expected ${previewWidth}px preview, got ${actual}px`);
+    if (preview.width !== previewWidth) throw new Error(`Expected ${previewWidth}px preview, got ${preview.width}px`);
     const tileW = Math.min(w, 1900),
       tileH = Math.min(h, 1900);
     const index = (i) => String(i + 1).padStart(2, "0");
-    for (const [row, dy] of positions(h).entries()) {
-      for (const [column, dx] of positions(w).entries()) {
-        const name = `crop-r${index(row)}-c${index(column)}-x${dx}-y${dy}-${tileW}x${tileH}.png`;
-        await capture(path.join(review, name), {
-          x: x + dx / scale,
-          y: y + dy / scale,
-          width: tileW / scale,
-          height: tileH / scale,
-          scale: 1,
-        });
+    const xs = positions(w);
+    const ys = positions(h);
+    if (xs.length === 1 && ys.length === 1) {
+      const name = `crop-r01-c01-x0-y0-${tileW}x${tileH}.png`;
+      const file = path.join(review, name);
+      writeFileSync(file, full.png);
+      files.push(file);
+    } else {
+      for (const [row, dy] of ys.entries()) {
+        for (const [column, dx] of xs.entries()) {
+          const name = `crop-r${index(row)}-c${index(column)}-x${dx}-y${dy}-${tileW}x${tileH}.png`;
+          await capture(path.join(review, name), {
+            x: x + dx / scale,
+            y: y + dy / scale,
+            width: tileW / scale,
+            height: tileH / scale,
+            scale: 1,
+          });
+        }
       }
     }
   }
@@ -414,7 +428,13 @@ async function main(opts) {
   try {
     if (opts.embed) embedFonts(input);
     const { w, h, files, crops } = await withPage(opts, (send) => render(opts, stage, send));
-    execFileSync(process.execPath, [path.join(import.meta.dirname, "verify_png.mjs"), ...files], { stdio: "pipe" });
+    for (const file of files) {
+      try {
+        verifyPng(file);
+      } catch (error) {
+        throw new Error(`verify_png.mjs: ${error.message}`);
+      }
+    }
     if (review) publishReview(path.join(stage, "review"), review);
     renameSync(path.join(stage, "render.png"), output);
     console.log(

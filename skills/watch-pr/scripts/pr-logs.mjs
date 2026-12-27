@@ -22,6 +22,39 @@ class UsageError extends Error {}
 const CONCURRENCY = 6;
 const mapConcurrent = (items, concurrency, fn) => Readable.from(items).map(fn, { concurrency }).toArray();
 
+function createConcurrencyLimit(concurrency) {
+  let active = 0;
+  const queue = [];
+  const run = (task, resolve, reject) => {
+    Promise.resolve()
+      .then(task)
+      .then(
+        (value) => {
+          resolve(value);
+          release();
+        },
+        (error) => {
+          reject(error);
+          release();
+        },
+      );
+  };
+  const release = () => {
+    const next = queue.shift();
+    if (next) run(next.task, next.resolve, next.reject);
+    else active--;
+  };
+  return (task) =>
+    new Promise((resolve, reject) => {
+      if (active < concurrency) {
+        active++;
+        run(task, resolve, reject);
+      } else {
+        queue.push({ task, resolve, reject });
+      }
+    });
+}
+
 function parseUrl(value) {
   const depot = parseDepotUrl(value);
   if (depot) return { provider: "depot", ...depot };
@@ -116,20 +149,53 @@ async function collect(errors, read, fallback) {
     return await read();
   } catch (error) {
     if (!isReadFailure(error)) throw error;
-    errors.push(error.rateLimit ? formatRateLimit(error.rateLimit) : error.message);
+    errors.push(formatReadFailure(error));
     return fallback;
   }
 }
+
+const formatReadFailure = (error) => (error.rateLimit ? formatRateLimit(error.rateLimit) : error.message);
 
 async function annotations(client, repo, checkId) {
   return (await client.rest(`${repoPath(repo)}/check-runs/${checkId}/annotations?per_page=100`)).flat();
 }
 
-async function inspectActions(client, target, report, maxLines) {
+function annotationsFor(context, client, repo, checkId) {
+  const key = `${repoPath(repo)}\0${checkId}`;
+  if (!context.annotations.has(key)) {
+    let pending;
+    pending = annotations(client, repo, checkId).catch((error) => {
+      if (context.annotations.get(key) === pending) context.annotations.delete(key);
+      throw error;
+    });
+    context.annotations.set(key, pending);
+  }
+  return context.annotations.get(key);
+}
+
+async function actionRun(client, target, context) {
+  const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;
+  if (!context.actionRuns.has(cacheKey)) {
+    const runPath = `${repoPath(target)}/actions/runs/${target.runId}`;
+    const snapshotPath = target.attempt ? `${runPath}/attempts/${target.attempt}` : runPath;
+    let pending;
+    pending = readTogether([
+      client.rest(snapshotPath, { paginate: false }),
+      client.rest(`${snapshotPath}/jobs?per_page=100`),
+    ])
+      .then(([run, pages]) => ({ run, jobs: pages.flatMap((page) => page.jobs) }))
+      .catch((error) => {
+        if (context.actionRuns.get(cacheKey) === pending) context.actionRuns.delete(cacheKey);
+        throw error;
+      });
+    context.actionRuns.set(cacheKey, pending);
+  }
+  return context.actionRuns.get(cacheKey);
+}
+
+async function inspectActions(client, target, report, maxLines, context) {
   const repo = `${target.owner}/${target.repo}`;
   const base = `${repoPath(target)}/actions`;
-  const runPath = `${base}/runs/${target.runId}`;
-  const snapshotPath = target.attempt ? `${runPath}/attempts/${target.attempt}` : runPath;
   let jobs, run;
   if (target.jobId) {
     const job = await client.rest(`${base}/jobs/${target.jobId}`, { paginate: false });
@@ -138,63 +204,78 @@ async function inspectActions(client, target, report, maxLines) {
     jobs = [job];
     report.status = job.conclusion || job.status;
   } else {
-    const [metadata, pages] = await readTogether([
-      client.rest(snapshotPath, { paginate: false }),
-      client.rest(`${snapshotPath}/jobs?per_page=100`),
-    ]);
-    run = metadata;
-    jobs = pages.flatMap((page) => page.jobs);
+    ({ run, jobs } = await actionRun(client, target, context));
     report.status = run.conclusion || run.status;
     report.name ??= run.name;
   }
   report.runId = target.runId;
+  const githubRepo = target.host ? `${target.host}/${repo}` : repo;
   const failed = jobs.filter(githubFailed);
   if (failed.length || (run && githubFailed(run))) {
-    const rerunRepo = target.host ? `${target.host}/${repo}` : repo;
-    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", rerunRepo]);
+    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", githubRepo]);
   }
-  report.jobs = await mapConcurrent(failed, CONCURRENCY, async (job) => {
-    const failedSteps = (job.steps ?? []).filter(githubFailed);
-    const detail = {
-      id: String(job.id),
-      name: job.name,
-      status: job.conclusion,
-      url: job.html_url,
-      failedSteps: failedSteps.map((step) => step.name),
-    };
-    detail.annotations =
-      target.check?.id === job.id ? [] : await collect(report.errors, () => annotations(client, target, job.id), []);
-    detail.logTail = await collect(
-      report.errors,
-      async () => {
-        const { code, stdout, stderr } = await client.run([
-          "run",
-          "view",
-          "--repo",
-          repo,
-          "--job",
-          String(job.id),
-          "--log-failed",
-        ]);
-        if (code === 0) return tail(stdout, maxLines);
-        if (/still in progress/i.test(stderr)) {
-          const jobPath = `${base}/jobs/${job.id}`;
-          const numberedSteps = failedSteps.filter((step) => step.number != null);
-          const paths = numberedSteps.length
-            ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
-            : [`${jobPath}/logs`];
-          const logs = [];
-          for (const path of paths) logs.push(await collect(report.errors, () => client.text(path), ""));
-          return tail(logs.join("\n"), maxLines);
-        }
-        throw new QueryError(
-          `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
-        );
-      },
-      [],
-    );
-    return detail;
-  });
+  report.jobs = await mapConcurrent(failed, CONCURRENCY, (job) =>
+    context.limit(async () => {
+      const failedSteps = (job.steps ?? []).filter(githubFailed);
+      const detail = {
+        id: String(job.id),
+        name: job.name,
+        status: job.conclusion,
+        url: job.html_url,
+        failedSteps: failedSteps.map((step) => step.name),
+      };
+      const annotationErrors = [];
+      const logErrors = [];
+      let annotations = [];
+      let logTail = [];
+      await Promise.all([
+        (async () => {
+          if (target.check?.id === job.id) return;
+          annotations = await collect(annotationErrors, () => annotationsFor(context, client, target, job.id), []);
+        })(),
+        (async () => {
+          try {
+            const { code, stdout, stderr } = await client.run([
+              "run",
+              "view",
+              "--repo",
+              githubRepo,
+              "--job",
+              String(job.id),
+              "--log-failed",
+            ]);
+            if (code === 0) {
+              logTail = tail(stdout, maxLines);
+              return;
+            }
+            if (/(still in progress|not available)/i.test(stderr)) {
+              const jobPath = `${base}/jobs/${job.id}`;
+              const numberedSteps = failedSteps.filter((step) => step.number != null);
+              const paths = numberedSteps.length
+                ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
+                : [`${jobPath}/logs`];
+              const logs = [];
+              for (const path of paths) {
+                logs.push(await collect(logErrors, () => client.text(path), ""));
+              }
+              logTail = tail(logs.join("\n"), maxLines);
+              return;
+            }
+            throw new QueryError(
+              `${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`,
+            );
+          } catch (error) {
+            if (!isReadFailure(error)) throw error;
+            logErrors.push(formatReadFailure(error));
+          }
+        })(),
+      ]);
+      for (const error of [...annotationErrors, ...logErrors]) report.errors.push(error);
+      detail.annotations = annotations;
+      detail.logTail = logTail;
+      return detail;
+    }),
+  );
 }
 
 const depotRunKey = (target, run) => `${target.org}/${run.run_id}`;
@@ -205,11 +286,8 @@ function getDepotRun(target, runs) {
   return runs.get(key);
 }
 
-async function inspectDepot(
-  target,
-  report,
-  { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun },
-) {
+async function inspectDepot(target, report, context) {
+  const { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun } = context;
   const { run, workflowId } = await getDepotRun(target, runs);
   report.runId = run.run_id;
   const statusKey = depotRunKey(target, run);
@@ -259,7 +337,7 @@ async function inspectDepot(
             const link = parseDepotUrl(check.details_url);
             return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
           });
-          return match ? annotations(client, repoTarget, match.id) : [];
+          return match ? annotationsFor(context, client, repoTarget, match.id) : [];
         },
         [],
       );
@@ -323,12 +401,13 @@ async function inspect(target, context) {
       if (target.check.id != null) {
         report.annotations = await collect(
           report.errors,
-          () => annotations(context.clientFor(target.checkRepo), target.checkRepo, target.check.id),
+          () => annotationsFor(context, context.clientFor(target.checkRepo), target.checkRepo, target.check.id),
           [],
         );
       }
     }
-    if (target.provider === "github") await inspectActions(context.clientFor(target), target, report, context.maxLines);
+    if (target.provider === "github")
+      await inspectActions(context.clientFor(target), target, report, context.maxLines, context);
     else if (target.provider === "depot") await inspectDepot(target, report, context);
   });
   return report;
@@ -386,6 +465,9 @@ async function main(argv, env) {
       checks: new Map(),
       diagnoses: new Map(),
       failedJobsByRun: new Map(),
+      annotations: new Map(),
+      actionRuns: new Map(),
+      limit: createConcurrencyLimit(CONCURRENCY),
     };
     let targets = options.targets;
     const payload = { results: [] };
@@ -413,11 +495,7 @@ async function main(argv, env) {
         context.failedJobsByRun.get(key).add(target.jobId);
       });
     }
-    payload.results = await mapConcurrent(
-      targets,
-      targets.every((target) => Boolean(target.jobId)) ? CONCURRENCY : 1,
-      (target) => inspect(target, context),
-    );
+    payload.results = await mapConcurrent(targets, CONCURRENCY, (target) => inspect(target, context));
     if (options.json) console.log(JSON.stringify(payload, null, 2));
     else render(payload);
     return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;

@@ -136,9 +136,19 @@ async function main(argv, env) {
   const settingsPath = configPath(env);
   const config = loadConfig(settingsPath);
   const results = [];
-  for (const pr of options.prs) {
-    const settings = settingsFor(config, pr.owner, pr.repo);
-    results.push(await watch(pr, options, { settingsPath, settings, env }));
+  const clients = new Map();
+  const clientFor = (executable, host) => {
+    const key = `${executable}\0${host ?? ""}`;
+    if (!clients.has(key)) clients.set(key, createGhClient(executable, { env, host }));
+    return clients.get(key);
+  };
+  try {
+    for (const pr of options.prs) {
+      const settings = settingsFor(config, pr.owner, pr.repo);
+      results.push(await watch(pr, options, { settingsPath, settings, env, clientFor }));
+    }
+  } finally {
+    for (const client of clients.values()) client.close();
   }
   if (options.json) {
     const verdicts = results.map((result) => result.fields);
@@ -159,12 +169,12 @@ function displayShas(...shas) {
   return new Set(short).size === shas.length ? short : shas;
 }
 
-async function watch(pr, options, { settingsPath, settings, env }) {
+async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
   const { interval, sha, requiredChecksOnly, once } = options;
   const workflowRefs = !requiredChecksOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-  const client = createGhClient(executable, { env, host: pr.host });
+  const client = clientFor(executable, pr.host);
   const github = createGitHub(client);
   const reviewerChecks = settings.reviewers.map((rule) => rule.check).filter(Boolean);
   const optionalChecks = settings.optionalChecks ?? [];
@@ -244,7 +254,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     const [{ checks, runs }, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head, facts),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
-      needsTexts ? github.reviewTexts(pr) : [],
+      needsTexts ? github.reviewTexts(pr, facts) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head
         ? github.commitChecks(pr, queueHeadToInspect).catch((error) => {
             if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
@@ -338,126 +348,122 @@ async function watch(pr, options, { settingsPath, settings, env }) {
   }
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   const seen = new Set();
-  try {
-    for (;;) {
-      let view;
-      let outcome;
-      try {
-        view = await observe();
-        if (supersededShaMove) {
-          const [from, to, requested] = displayShas(supersededShaMove.from, supersededShaMove.to, sha);
-          supersededShaMove = null;
-          logProgress(`head moved from ${from} to ${to} while waiting for ${requested}; following ${to}`);
-        }
-        if (view.waitingForHead) {
-          const [requested, current] = displayShas(sha, view.facts.head);
-          const reason = `the head to reach ${requested}: now ${current}`;
-          let outcome =
-            once || timedOut() ? stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`) : null;
-          if (
-            !outcome &&
-            view.repeatedWaitingHead &&
-            !checkedMissingCommit &&
-            sha.length === 40 &&
-            sha.startsWith(view.facts.head.slice(0, 7))
-          ) {
-            const exists = await github.commitExists(pr, sha);
-            checkedMissingCommit = true;
-            if (!exists) {
-              outcome = {
-                kind: "blocked",
-                exitCode: EXIT.timeout,
-                reason: `--sha ${sha} does not exist on GitHub; PR head is ${view.facts.head} (pass --sha HEAD or a git-provided commit ID)`,
-              };
-            }
-          }
-          if (outcome) {
-            const fields = { ...verdictFields(view, outcome), expectedHead: sha };
-            return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
-          }
-          logProgress(`waiting for ${reason}`);
-          backoff.reset();
-          await sleep();
-          continue;
-        }
-        outcome = immediateOutcome(view);
-        if (!outcome) {
-          if (workflowRefs) await discoverWorkflows(view);
-          outcome = assessReadiness(view, { firstLook: !once && !seen.has(view.facts.head) });
-        }
-        // A push or base retarget during the reads would make READY describe a stale PR diff.
-        if (outcome.kind === "ready") {
-          const current = await github.diffIdentity(pr, { workflowRefs });
-          if (current.head !== view.facts.head) {
-            if (once || timedOut()) {
-              view.confirmedHead = current.head;
-              outcome = { kind: "waiting", waiting: ["PR head changed during the read"] };
-            } else {
-              continue;
-            }
-          } else if (
-            current.baseRef !== view.facts.baseRef ||
-            current.baseHead !== view.facts.baseHead ||
-            current.baseSnapshot !== view.facts.baseSnapshot
-          ) {
-            outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
-          } else if (
-            workflowRefs &&
-            (current.mergeHead !== view.facts.mergeHead ||
-              current.defaultHead !== view.facts.defaultHead ||
-              (view.facts.workflowTree && current.staleMerge !== view.facts.staleMerge))
-          ) {
-            outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
+  for (;;) {
+    let view;
+    let outcome;
+    try {
+      view = await observe();
+      if (supersededShaMove) {
+        const [from, to, requested] = displayShas(supersededShaMove.from, supersededShaMove.to, sha);
+        supersededShaMove = null;
+        logProgress(`head moved from ${from} to ${to} while waiting for ${requested}; following ${to}`);
+      }
+      if (view.waitingForHead) {
+        const [requested, current] = displayShas(sha, view.facts.head);
+        const reason = `the head to reach ${requested}: now ${current}`;
+        let outcome =
+          once || timedOut() ? stillWaiting([reason], once ? "not ready" : `timed out after ${timeout} s`) : null;
+        if (
+          !outcome &&
+          view.repeatedWaitingHead &&
+          !checkedMissingCommit &&
+          sha.length === 40 &&
+          sha.startsWith(view.facts.head.slice(0, 7))
+        ) {
+          const exists = await github.commitExists(pr, sha);
+          checkedMissingCommit = true;
+          if (!exists) {
+            outcome = {
+              kind: "blocked",
+              exitCode: EXIT.timeout,
+              reason: `--sha ${sha} does not exist on GitHub; PR head is ${view.facts.head} (pass --sha HEAD or a git-provided commit ID)`,
+            };
           }
         }
-        seen.add(view.facts.head);
+        if (outcome) {
+          const fields = { ...verdictFields(view, outcome), expectedHead: sha };
+          return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
+        }
+        logProgress(`waiting for ${reason}`);
         backoff.reset();
-      } catch (error) {
-        if (!(error instanceof QueryError)) throw error;
-        if (error.rateLimit) {
-          const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
-          if (decision.action === "abort") {
-            return queryBlocked(EXIT[decision.kind], decision.message);
-          }
-          const wake = elapsed() + decision.waitSeconds;
-          log(
-            `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
-          );
-          await waitUntilElapsed(wake, { elapsed, remaining });
-          if (timedOut()) {
-            return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`);
-          }
-          continue;
-        }
-        const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
-        if (decision.action === "abort") {
-          return queryBlocked(EXIT[decision.kind], decision.message);
-        }
-        log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
         await sleep();
         continue;
       }
-      if (outcome.kind === "waiting" && (once || timedOut())) {
-        outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
+      outcome = immediateOutcome(view);
+      if (!outcome) {
+        if (workflowRefs) await discoverWorkflows(view);
+        outcome = assessReadiness(view, { firstLook: !once && !seen.has(view.facts.head) });
       }
-      if (outcome.kind !== "waiting") {
-        const fields = verdictFields(view, outcome);
-        return { fields, text: render(fields, view) };
+      // A push or base retarget during the reads would make READY describe a stale PR diff.
+      if (outcome.kind === "ready") {
+        const current = await github.diffIdentity(pr, { workflowRefs });
+        if (current.head !== view.facts.head) {
+          if (once || timedOut()) {
+            view.confirmedHead = current.head;
+            outcome = { kind: "waiting", waiting: ["PR head changed during the read"] };
+          } else {
+            continue;
+          }
+        } else if (
+          current.baseRef !== view.facts.baseRef ||
+          current.baseHead !== view.facts.baseHead ||
+          current.baseSnapshot !== view.facts.baseSnapshot
+        ) {
+          outcome = { kind: "waiting", waiting: ["PR base changed during the read"] };
+        } else if (
+          workflowRefs &&
+          (current.mergeHead !== view.facts.mergeHead ||
+            current.defaultHead !== view.facts.defaultHead ||
+            (view.facts.workflowTree && current.staleMerge !== view.facts.staleMerge))
+        ) {
+          outcome = { kind: "waiting", waiting: ["workflow revision changed during the read"] };
+        }
       }
-      const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
-      logProgress(line);
-      let wake = nextPollAt(elapsed(), interval);
-      if (outcome.onlyTimedWaits) {
-        const firstSeen = headFirstSeenAt.get(view.facts.head);
-        const deadlines = view.reviewers
-          .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
-          .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
-        if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
+      seen.add(view.facts.head);
+      backoff.reset();
+    } catch (error) {
+      if (!(error instanceof QueryError)) throw error;
+      if (error.rateLimit) {
+        const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+        if (decision.action === "abort") {
+          return queryBlocked(EXIT[decision.kind], decision.message);
+        }
+        const wake = elapsed() + decision.waitSeconds;
+        log(
+          `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
+        );
+        await waitUntilElapsed(wake, { elapsed, remaining });
+        if (timedOut()) {
+          return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`);
+        }
+        continue;
       }
-      await sleep(wake);
+      const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
+      if (decision.action === "abort") {
+        return queryBlocked(EXIT[decision.kind], decision.message);
+      }
+      log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+      await sleep();
+      continue;
     }
-  } finally {
-    client.close();
+    if (outcome.kind === "waiting" && (once || timedOut())) {
+      outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
+    }
+    if (outcome.kind !== "waiting") {
+      const fields = verdictFields(view, outcome);
+      return { fields, text: render(fields, view) };
+    }
+    const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
+    logProgress(line);
+    let wake = nextPollAt(elapsed(), interval);
+    if (outcome.onlyTimedWaits) {
+      const firstSeen = headFirstSeenAt.get(view.facts.head);
+      const deadlines = view.reviewers
+        .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
+        .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
+      if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
+    }
+    await sleep(wake);
   }
 }
 
