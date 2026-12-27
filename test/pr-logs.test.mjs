@@ -600,6 +600,15 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   const notFound = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notFound.status, 0, notFound.stdout);
   assert.deepEqual(JSON.parse(notFound.stdout).results[0].jobs[0].logTail, ["404 fallback"]);
+
+  github[ghLogs] = { code: 1, stderr: "HTTP 403 rate limit exceeded" };
+  const rateLimited = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(rateLimited.status, 7, rateLimited.stdout);
+  assert.ok(JSON.parse(rateLimited.stdout).results[0].errors.some((error) => error.includes("rate limit exceeded")));
+  assert.equal(
+    rateLimited.calls.some(({ argv }) => argv[1] === "--allow-escape-sequences"),
+    false,
+  );
 });
 
 test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
