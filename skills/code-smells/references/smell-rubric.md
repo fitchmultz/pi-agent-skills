@@ -21,6 +21,15 @@ These categories guide investigation, not a closed whitelist of defects. Report
 other concrete maintainability problems when source and callers establish them;
 name the actual problem rather than forcing it into a misleading category.
 
+## Repositories with zero human authorship
+
+Treat these as primary defects. Cite the affected contract or execution path:
+
+- **Prose-only invariants:** A comment or instruction carries a constraint that a type, parser, or automated check could enforce.
+- **Nondeterministic lifetimes:** A resource or task has no clear owner or reliable cleanup on success, failure, or cancellation.
+- **Unjustified escape hatches:** Unsafe operations lack proof that their preconditions hold, risking undefined behavior, or a suppression hides a diagnostic without a permitted exception.
+- **Unnecessary public surface:** An export, option, or extension point adds a compatibility obligation without a supported consumer or contract.
+
 ## Cohesion and duplication
 
 - **Mixed responsibilities:** Trace the module's state, imports, and consumers.

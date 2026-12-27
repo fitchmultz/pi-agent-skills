@@ -5,7 +5,7 @@ description: "Remove AI noise from code diffs or named files (TypeScript, Rust, 
 
 # Deslop
 
-Prefer deletion and small edits. Match the surrounding code or the writer's voice. Preserve intended capabilities and meaning.
+Prefer deletion and small edits. Judge code by the repository's automated checks and invariants; for prose, match the writer's voice. Preserve intended capabilities and meaning.
 
 ## Set the scope
 
@@ -22,13 +22,13 @@ For TypeScript, Rust, or C, read [references/code-patterns.md](references/code-p
 - Preserve external APIs, documented limits, platform rules, and security and trust boundaries. Keep caps, throttles, fail-closed gates, and fallbacks only when justified by a real requirement, platform constraint, or realistic failure. Check callers and documentation when unsure. Remove demonstrably invented restrictions in scope.
 - Remove unrequested flags, options, and config knobs. Undo unrelated config and formatting churn within scope. Cut temporary debug logs, commented-out code, and dead imports, exports, helpers, and branches. Drop duplicate paths and obsolete compatibility shims once no supported caller needs them.
 - Inline one-use pass-through wrappers and factories only when they add indirection without managing lifetime, binding a receiver, or supplying real defaults. Prefer language, standard library, or repository primitives when their semantics match.
-- Cut syntax narration, obvious steps, patch history, old bug stories, and rejected alternatives from comments and permanent docs. Explain current behavior, invariants, security boundaries, and non-obvious external contracts. Keep necessary `SAFETY:` reasoning.
+- Keep code comments only for non-obvious invariants, `SAFETY:` reasoning, lifetime boundaries, or external contracts. Move enforceable constraints into types or checks. Cut syntax narration, patch history, and rejected alternatives from permanent docs.
 
 ### Casts
 
 Look for chained assertions (`x as unknown as T`) and widening a known value to `unknown` just to assert its original type. Restore the typed value or fix the type at its producer when scope permits. For a local fix, try narrowing, `satisfies`, an inferred predicate, or an existing boundary parser. Don't add a rejection path just to remove a cast.
 
-Keep a necessary assertion when a verified invariant supports it. Explain the invariant if it's not obvious. Never manufacture a `SAFETY:` comment. Leave `as const` alone. Don't ban `unknown`, `typeof`, or mocks.
+Prefer type-level narrowing to assertions. Keep an assertion only when the compiler can't express a verified invariant and repository policy permits it. Never manufacture a `SAFETY:` comment. Leave `as const` alone. Don't ban `unknown`, `typeof`, or mocks.
 
 In a diff-only cleanup, never edit an off-hunk producer. If no local replacement compiles and preserves behavior, leave the assertion unchanged and note why you skipped it.
 
@@ -57,7 +57,7 @@ For docs, PR descriptions, messages, or other prose, read [references/writing-pa
 
 ## Verify and finish
 
-Recheck the edits for unintended behavior or meaning changes, unrelated churn, and remaining noise. Run relevant tests and type checks for code or type edits. Reuse existing coverage rather than adding tests that freeze the cleaned-up source. Honor repository-required checks.
+Recheck the edits for unintended behavior or meaning changes, unrelated churn, and remaining noise. For code or type edits, run relevant tests, type checks, linters, and applicable sanitizer and undefined behavior checks. Reuse existing coverage rather than adding tests that freeze the cleaned-up source. Honor repository-required checks.
 
 Stop when the material is clean or further edits would change intended behavior or meaning, expand scope, or require a product decision.
 

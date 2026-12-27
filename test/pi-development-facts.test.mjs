@@ -49,7 +49,7 @@ const notHostNames = new Map([
   { why: "words that name a spelling style or stand for a value",
     names: ["snake_case", "camelCase", "vX"] },
   { why: "documents of the owner's package repositories and of fitchmultz/.github, not of Pi",
-    names: ["docs/development.md", "docs/reference.md", "docs/strict-quality-standard.md",
+    names: ["docs/development.md", "docs/reference.md", "docs/code-quality.md",
       "docs/integration.md", "docs/qualification.md", "docs/npm-releases.md"] },
 ].flatMap(({ why, names }) => names.map(name => [name, why])));
 
