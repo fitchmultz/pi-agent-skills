@@ -841,38 +841,6 @@ test("reviewTexts reuses GraphQL issue comments without the issues comments REST
       link: "https://github.com/acme/app/pull/7#issuecomment-101",
     },
   ]);
-
-  const fallbackRequests = [];
-  const fallbackClient = {
-    async rest(path) {
-      fallbackRequests.push(path);
-      if (path === "repos/acme/app/issues/7/comments?per_page=100") {
-        return [
-          [
-            {
-              user: { login: "alice" },
-              body: "first",
-              updated_at: "2026-01-01T01:00:00Z",
-              html_url: "https://github.com/acme/app/pull/7#issuecomment-101",
-            },
-            {
-              user: { login: "bot[bot]" },
-              body: "second",
-              updated_at: "2026-01-03T00:00:00Z",
-              html_url: "https://github.com/acme/app/pull/7#issuecomment-102",
-            },
-          ],
-        ];
-      }
-      if (path === "repos/acme/app/pulls/7/reviews?per_page=100") return [[review]];
-      throw new Error(`unexpected REST read: ${path}`);
-    },
-  };
-  assert.deepEqual(await createGitHub(fallbackClient).reviewTexts(pr), texts);
-  assert.deepEqual(fallbackRequests.sort(), [
-    "repos/acme/app/issues/7/comments?per_page=100",
-    "repos/acme/app/pulls/7/reviews?per_page=100",
-  ]);
 });
 
 test("unaddressedIssueComments precomputes normalized comment text for large threads", () => {

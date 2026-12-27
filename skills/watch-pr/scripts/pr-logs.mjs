@@ -2,7 +2,7 @@
 import { Readable } from "node:stream";
 import { parseArgs } from "node:util";
 import { DepotError, depotJson, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
-import { QueryError, createGhClient, formatRateLimit, readTogether } from "./gh-client.mjs";
+import { QueryError, createGhClient, formatRateLimit, rateLimitOf, readTogether, samlSsoOf } from "./gh-client.mjs";
 import { createGitHub } from "./github.mjs";
 import { ConfigError, configPath, loadConfig, parsePrTarget, resolveGitHubCli, settingsFor } from "./repo-config.mjs";
 import { BLOCK_LINES, EXIT } from "./verdict.mjs";
@@ -173,27 +173,39 @@ function annotationsFor(context, client, repo, checkId) {
   return context.annotations.get(key);
 }
 
-function isUnavailableJobLog(error) {
-  const message = error?.message ?? "";
-  if (!(error instanceof QueryError) || error.authError || error.rateLimit || error.sso) return false;
-  if (error.status === 401 || error.status === 403) return false;
-  if (/(401|403|auth|sso|rate limit)/i.test(message)) return false;
-  if (/\bexpired\b/i.test(message)) return false;
-  return /(still in progress|not available|\b404\b)/i.test(message) || error.status === 404;
+function classifyRunViewFailure(executable, jobId, code, stderr) {
+  const detail = stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`;
+  const message = `${executable} run view --job ${jobId}: ${detail}`;
+  const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(stderr)?.[1];
+  const status = httpStatus === undefined ? undefined : Number(httpStatus);
+  const headers = new Map();
+  const sso = samlSsoOf({ status, headers, body: { message: stderr } });
+  if (sso) return new QueryError(message, { retryable: false, status: status ?? 403, sso });
+  if (code === 4 || status === 401) return new QueryError(message, { retryable: true, status: 401, authError: true });
+  const rateLimit = rateLimitOf({ status, headers, body: { message: stderr } });
+  if (rateLimit) return new QueryError(message, { status, rateLimit });
+  const primaryRateLimit =
+    status === 429 ||
+    ((status === 403 || status === undefined) && /\b(?:api\s+)?rate limit\s+exceeded\b/i.test(stderr));
+  if (primaryRateLimit) {
+    return new QueryError(message, {
+      status,
+      rateLimit: { kind: status === 429 ? null : "primary", notBefore: Date.now() + 60_000 },
+    });
+  }
+  return new QueryError(message, { status, retryable: ![403, 404, 410, 422].includes(status) });
 }
 
-function jobLogDiagnostic(error) {
-  const message = String(error?.message ?? error);
-  const detail =
-    /^\S+ api \S+: (.*)$/s.exec(message)?.[1] ??
-    /^GitHub API \S+ returned HTTP \d+(?:: (.*))?$/s.exec(message)?.[1] ??
-    message;
-  return detail.split(/\r?\n/, 1)[0] || "exit 1";
-}
-
-function jobLogFailure(client, job, error) {
-  return new QueryError(`${client.executable} run view --job ${job.id}: ${jobLogDiagnostic(error)}`);
-}
+const isAuthOrRateLimit = (error, text) =>
+  Boolean(error.authError || error.sso || error.rateLimit) ||
+  error.status === 401 ||
+  error.status === 403 ||
+  /\b(?:unauthorized|forbidden|bad credentials|resource not accessible|saml\s+(?:enforcement|sso)|sso\s+(?:enforcement|required)|rate limit(?:ed|\s+exceeded)?|secondary rate limit|authentication\s+required|not\s+authenticated|authorization\s+required)\b/i.test(
+    text,
+  );
+const isUnavailableLog = (error, text) =>
+  !isAuthOrRateLimit(error, text) &&
+  (error.status === 404 || /(?:not available)/i.test(text) || /\b404\s+Not Found\b/i.test(text));
 
 async function actionRun(client, target, context) {
   const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;
@@ -256,27 +268,41 @@ async function inspectActions(client, target, report, maxLines, context) {
           annotations = await collect(annotationErrors, () => annotationsFor(context, client, target, job.id), []);
         })(),
         (async () => {
-          const jobPath = `${base}/jobs/${job.id}`;
           try {
-            logTail = tail(await client.text(`${jobPath}/logs`), maxLines);
+            const { code, stdout, stderr } = await client.run([
+              "run",
+              "view",
+              "--repo",
+              githubRepo,
+              "--job",
+              String(job.id),
+              "--log-failed",
+            ]);
+            if (code === 0) {
+              logTail = tail(stdout, maxLines);
+              return;
+            }
+            const failure = classifyRunViewFailure(client.executable, job.id, code, stderr);
+            const inProgress = !isAuthOrRateLimit(failure, stderr) && /still in progress/i.test(stderr);
+            if (inProgress || isUnavailableLog(failure, stderr)) {
+              const jobPath = `${base}/jobs/${job.id}`;
+              const numberedSteps = failedSteps.filter((step) => step.number != null);
+              const paths = numberedSteps.length
+                ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
+                : inProgress
+                  ? [`${jobPath}/logs`]
+                  : [];
+              if (paths.length) {
+                const logs = [];
+                for (const path of paths) logs.push(await collect(logErrors, () => client.text(path), ""));
+                logTail = tail(logs.join("\n"), maxLines);
+                return;
+              }
+            }
+            throw failure;
           } catch (error) {
             if (!isReadFailure(error)) throw error;
-            const failure = jobLogFailure(client, job, error);
-            if (!isUnavailableJobLog(error)) {
-              logErrors.push(formatReadFailure(failure));
-              return;
-            }
-            const numberedSteps = failedSteps.filter((step) => step.number != null);
-            if (!numberedSteps.length) {
-              logErrors.push(formatReadFailure(failure));
-              return;
-            }
-            const logs = [];
-            for (const step of numberedSteps) {
-              const path = `${jobPath}/steps/${step.number}/logs`;
-              logs.push(await collect(logErrors, () => client.text(path), ""));
-            }
-            logTail = tail(logs.join("\n"), maxLines);
+            logErrors.push(formatReadFailure(error));
           }
         })(),
       ]);
@@ -323,62 +349,65 @@ async function inspectDepot(target, report, context) {
       report.rerunCommands.push([...retry, "--failed", "--workflow", workflow.workflow_id]);
     }
   }
-  report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, async ({ workflow, job }) => {
-    const jobAttempt =
-      attempt ??
-      job.attempts.reduce((latest, item) => (!latest || item.attempt > latest.attempt ? item : latest), null);
-    const detail = {
-      id: job.job_id,
-      name: job.job_display_name,
-      status: attempt?.status ?? job.status,
-      url: jobAttempt?.view_url,
-      failedSteps: [],
-      logTail: [],
-      annotations: [],
-    };
-    if (!target.check && owner && repo && sha) {
-      detail.annotations = await collect(
-        report.errors,
-        async () => {
-          const client = clientFor(repoTarget);
-          const key = `${run.repo}@${sha}`;
-          if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
-          const match = (await checks.get(key)).find((check) => {
-            const link = parseDepotUrl(check.details_url);
-            return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
-          });
-          return match ? annotationsFor(context, client, repoTarget, match.id) : [];
-        },
-        [],
-      );
-    }
-    if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
-    const { attempt_id: attemptId } = jobAttempt;
-    let failure;
-    if (diagnoseRun) {
-      if (!diagnoses.has(statusKey)) diagnoses.set(statusKey, depotJson(target.org, ["diagnose", "--run", run.run_id]));
-      const runDiagnosis = await collect(report.errors, () => diagnoses.get(statusKey), null);
-      failure = runDiagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-      if (!failure && hasOmittedDuplicates(runDiagnosis)) {
-        detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
-        return detail;
+  report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, ({ workflow, job }) =>
+    context.limit(async () => {
+      const jobAttempt =
+        attempt ??
+        job.attempts.reduce((latest, item) => (!latest || item.attempt > latest.attempt ? item : latest), null);
+      const detail = {
+        id: job.job_id,
+        name: job.job_display_name,
+        status: attempt?.status ?? job.status,
+        url: jobAttempt?.view_url,
+        failedSteps: [],
+        logTail: [],
+        annotations: [],
+      };
+      if (!target.check && owner && repo && sha) {
+        detail.annotations = await collect(
+          report.errors,
+          async () => {
+            const client = clientFor(repoTarget);
+            const key = `${run.repo}@${sha}`;
+            if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
+            const match = (await checks.get(key)).find((check) => {
+              const link = parseDepotUrl(check.details_url);
+              return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
+            });
+            return match ? annotationsFor(context, client, repoTarget, match.id) : [];
+          },
+          [],
+        );
       }
-    }
-    if (!failure) {
-      const attemptDiag = await collect(
-        report.errors,
-        () => depotJson(target.org, ["diagnose", "--attempt", attemptId]),
-        null,
-      );
-      failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-    }
-    const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
-    detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
-    // Depot bounds and selects the log lines around the failing step on the server.
-    const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
-    detail.logTail = tail(lines || failure?.error_message || "", maxLines);
-    return detail;
-  });
+      if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
+      const { attempt_id: attemptId } = jobAttempt;
+      let failure;
+      if (diagnoseRun) {
+        if (!diagnoses.has(statusKey))
+          diagnoses.set(statusKey, depotJson(target.org, ["diagnose", "--run", run.run_id]));
+        const runDiagnosis = await collect(report.errors, () => diagnoses.get(statusKey), null);
+        failure = runDiagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
+        if (!failure && hasOmittedDuplicates(runDiagnosis)) {
+          detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
+          return detail;
+        }
+      }
+      if (!failure) {
+        const attemptDiag = await collect(
+          report.errors,
+          () => depotJson(target.org, ["diagnose", "--attempt", attemptId]),
+          null,
+        );
+        failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
+      }
+      const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
+      detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
+      // Depot bounds and selects the log lines around the failing step on the server.
+      const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
+      detail.logTail = tail(lines || failure?.error_message || "", maxLines);
+      return detail;
+    }),
+  );
 }
 
 async function inspect(target, context) {
