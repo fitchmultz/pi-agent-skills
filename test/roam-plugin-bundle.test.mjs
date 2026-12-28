@@ -67,6 +67,11 @@ await test("runtime filtering skips checkout-only directories and files on both 
   for (const path of [
     ".DS_Store",
     "assets/fonts/.DS_Store",
+    "bundle.tgz",
+    "scripts/pkg-1.0.0.tgz",
+    "node_modules",
+    "scripts/node_modules",
+    "scripts/node_modules/dep/index.js",
     "evals",
     "evals/evals.json",
     "tests",
@@ -96,9 +101,13 @@ function fixture(t) {
 }
 
 await test("only visible skill directories contribute, with files omitted for an empty bundle", (t) => {
-  const { root } = fixture(t);
+  const { root, dir } = fixture(t);
   mkdirSync(join(root, ".hidden"));
   writeFileSync(join(root, "README.md"), "ignored");
+  mkdirSync(join(dir, "scripts", "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(dir, "scripts", "node_modules", "dep", "index.js"), "ignored");
+  symlinkSync(join(root, "README.md"), join(dir, "scripts", "node_modules", "outside-link"));
+  writeFileSync(join(dir, "package.tgz"), Uint8Array.of(0x1f, 0x8b));
   assert.deepEqual(loadBundledPluginSkills(root), [{ id: "demo", text: "demo" }]);
   mkdirSync(join(root, "Bad_Name"));
   writeFileSync(join(root, "Bad_Name", "SKILL.md"), "invalid id");

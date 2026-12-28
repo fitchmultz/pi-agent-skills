@@ -13,8 +13,11 @@ import { isAbsolute, join, posix, relative, sep } from "node:path";
  */
 export function isRuntimeSkillFile(relPath) {
   const path = relPath.replaceAll("\\", "/");
+  const base = posix.basename(path);
   return (
-    posix.basename(path) !== ".DS_Store" &&
+    base !== ".DS_Store" &&
+    !base.endsWith(".tgz") &&
+    !/(?:^|\/)node_modules(?:\/|$)/.test(path) &&
     !/^(?:evals|tests)(?:\/|$)/.test(path) &&
     !/^(?:assets|scripts)\/tsconfig\.json$/.test(path) &&
     !/^scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(path)
