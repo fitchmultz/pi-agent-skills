@@ -39,7 +39,7 @@ Keep this harness project-local because each extension has different binaries, p
 Default to a current Debian/Ubuntu-style Linux image with a modern Node runtime, for example:
 
 ```Dockerfile
-FROM node:24-bookworm
+FROM node:26.15.1-bookworm
 
 ARG PI_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
