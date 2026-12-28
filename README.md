@@ -23,15 +23,27 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 
 The same 13 skills are available across three hosts on both distributions: each host offers 12 skills to the model and keeps `lyrics` available by request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
 
-| Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                               |
-| ---------------------------- | ---------------------------------------------- | ---------------------------------------------- |
-| Coding agent                 | `pi install`, then `/skill:name`               | `pi install`, then `/skill:name`               |
-| `@earendil-works/pi-roam`    | Install on the execution machine, then `@name` | Install on the execution machine, then `@name` |
-| `@earendil-works/pi-durable` | Register the skills extension                  | Register the skills extension                  |
+| Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                                                |
+| ---------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
+| Coding agent                 | `pi install`, then `/skill:name`               | `pi install`, then `/skill:name`                                |
+| `@earendil-works/pi-roam`    | Install on the execution machine, then `@name` | Load the bundled Roam plugin (or install locally), then `@name` |
+| `@earendil-works/pi-durable` | Register the skills extension                  | Register the skills extension                                   |
 
 ### Roam
 
-Roam requires Node.js 26.15.1 or later and looks for files on the machine where the conversation runs. It doesn't read the coding agent's package list. From a checkout of this repository on that machine, run:
+Roam requires Node.js 26.15.1 or later and doesn't read `package.json#pi.skills`.
+
+**Fitch Pi Roam (plugin):** This package ships a standalone Roam plugin (`chord.plugins: ["roam"]`, plugin `fitchmultz.skills`) that registers all 13 skills and their 93 companion files through `PluginSkills` on both the server and the session worker. Roam refuses direct Git plugin sources that ship a root `.npmrc`, so install from your `pi install` directory or a local checkout (or use **Add plugin** on Roam's **Plugins** page with that folder and enable `fitchmultz.skills`):
+
+```sh
+pi-roam plugin install ~/.pi/agent/git/github.com/fitchmultz/pi-agent-skills
+# Or from a local clone:
+pi-roam plugin install /path/to/pi-agent-skills
+```
+
+Start-screen and session `@` pickers then surface every skill (including manual-only `@lyrics`), and the worker materializes `SKILL.md` and companion files on the conversation's machine on demand. Enabled project and home filesystem skills take precedence over a bundled plugin skill of the same name; disabling filesystem switches keeps the plugin skills active. Node scripts, tooling, or custom Node setups that want the bundled `PluginSkill[]` data directly can import `loadBundledPluginSkills()` from `@fitchmultz/pi-agent-skills/roam` (do not import `./roam` inside a Roam plugin facet because it resolves `skills/` via `import.meta.url`, which Chord's facet loader refuses).
+
+**Official Pi Roam 1.12.0 (machine-local install):** Official Pi Roam 1.12.0 has no `PluginSkills` registry, so the Roam plugin degrades to a clean no-op there. From a checkout of this repository on the machine where the conversation runs, install into `~/.config/pi/skills`:
 
 ```sh
 npm run install:roam

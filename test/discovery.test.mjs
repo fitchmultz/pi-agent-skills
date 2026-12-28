@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isRuntimeSkillFile } from "../roam/bundle.mjs";
 import { filesUnder, isRecord, packAndExtract, parseJson, skillNames } from "../test-support/source-files.mjs";
 
 /**
@@ -131,17 +132,29 @@ await test("native discovery finds all packed skills and retains their scripts a
     const packedPaths = packAndExtract(temp);
     assert.ok(packedPaths.has("durable/index.mjs"));
     assert.ok(packedPaths.has("scripts/install-roam-skills.mjs"));
+    assert.deepEqual(
+      new Set([...packedPaths].filter((path) => path.startsWith("roam/"))),
+      new Set([
+        "roam/bundle.mjs",
+        "roam/index.mjs",
+        "roam/own.ts",
+        "roam/plugin.json",
+        "roam/plugin.ts",
+        "roam/README.md",
+        "roam/server.ts",
+        "roam/worker.ts",
+      ]),
+    );
     assert.ok(![...packedPaths].some((file) => file.split("/").at(-1) === ".DS_Store"), "Finder metadata in package");
     const skillsDir = join(root, "skills");
     for (const source of filesUnder(skillsDir)) {
       const file = relative(root, source).split(sep).join("/");
-      const excluded =
-        /^skills\/[^/]+\/(?:evals|tests)\//.test(file) ||
-        /^skills\/[^/]+\/(?:assets|scripts)\/tsconfig\.json$/.test(file) ||
-        /^skills\/[^/]+\/scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(file);
-      assert.equal(packedPaths.has(file), !excluded, `${excluded ? "Unexpected" : "Missing"} packed asset: ${file}`);
+      const included = isRuntimeSkillFile(file.split("/").slice(2).join("/"));
+      assert.equal(packedPaths.has(file), included, `${included ? "Missing" : "Unexpected"} packed asset: ${file}`);
     }
-    assert.ok(![...packedPaths].some((path) => /^(?:node_modules|\.github|docs|evals|test|test-support)\//.test(path)));
+    assert.ok(
+      ![...packedPaths].some((path) => /^(?:node_modules|\.github|\.pi|docs|evals|test|test-support)\//.test(path)),
+    );
     process.env.HOME = temp;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const settingsManager = SettingsManager.inMemory({ packages: [join(temp, "package")] });

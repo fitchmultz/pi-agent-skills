@@ -54,7 +54,7 @@ Run `node test-support/verify-6cell-matrix.mjs` to qualify the packed bundle aga
 
 - **Coding agent:** `test/discovery.test.mjs` and `test/pi-development-facts.test.mjs` check the SDK, bundled CLI, and documented APIs.
 - **Durable:** `test/durable-compat.test.mjs` compares bare and extended harnesses, runs `read` and `bash` from an unrelated project, and checks explicit `lyrics` expansion.
-- **Roam:** `test/roam-compat.test.mjs` runs the packed installer in an isolated home and checks discovery, the model catalog, manual mentions, and project overrides. The prompt plugin tests run on Node 24 and 26. Running the full Roam application requires Node 26.15.1 or later.
+- **Roam:** `test/roam-compat.test.mjs` verifies the packed bundle across both Roam paths: `loadBundledPluginSkills()` from `@fitchmultz/pi-agent-skills/roam` returns all 13 skills and 93 runtime companion files without requiring a Roam peer installed; on official Pi Roam 1.12.0, the standalone `fitchmultz.skills` plugin (`chord.plugins: ["roam"]`) degrades to a clean no-op while `scripts/install-roam-skills.mjs` installs machine-local skills into an isolated home and checks discovery, the model catalog, manual mentions, and project overrides; on Fitch Pi Roam, the plugin facets register independently on both server and worker via `PluginSkills` and the suite verifies the server `SkillsList.bundled` and worker `BundledSkills` hint contracts, the materialized prompt catalog, companion and binary files, script execution, manual-only mentions, and filesystem-over-plugin precedence. The prompt plugin tests run on Node 24 and 26. Running the full Roam application requires Node 26.15.1 or later.
 
 The runner uses the pinned official dependencies and the globally installed Fitch coding agent. It resolves Fitch Durable from that agent and looks for built Fitch Roam beside the agent, on `PATH`, in a sibling `pi-fork` checkout, or in macOS scratch builds. To select a built fork explicitly:
 
@@ -65,7 +65,7 @@ node test-support/verify-6cell-matrix.mjs \
   --fitch-roam ../pi-fork/apps/roam
 ```
 
-For individual runtime suites, `PI_HOST_INDEX` selects the coding agent. The Durable test uses `PI_DURABLE_PACKAGE_DIR`, then the selected agent's Durable dependency, then the development dependency. The Roam test uses `PI_ROAM_PACKAGE_DIR` or the development dependency. A fork coding-agent run alone does not establish fork Roam compatibility.
+For individual runtime suites, `PI_HOST_INDEX` selects the coding agent. The Durable test uses `PI_DURABLE_PACKAGE_DIR`, then the selected agent's Durable dependency, then the development dependency. `PI_ROAM_PACKAGE_DIR` selects the Roam package for both `test/roam-compat.test.mjs` and the `roam` scope of `test/pi-development-facts.test.mjs` (falling back to the development dependency). A fork coding-agent run alone does not establish fork Roam compatibility.
 
 ### Minimum and current official hosts
 

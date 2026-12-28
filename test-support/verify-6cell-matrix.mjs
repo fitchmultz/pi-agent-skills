@@ -127,26 +127,25 @@ function* roamCandidates(agent) {
   if (common.status === 0) {
     yield resolve(common.stdout.trim(), "../../pi-fork/apps/roam");
   }
+  const scratch = "/Volumes/Scratch";
+  if (process.platform === "darwin" && existsSync(scratch)) {
+    const builds = globSync(["*/apps/roam", "*/*/apps/roam"], { cwd: scratch })
+      .map((dir) => join(scratch, dir))
+      .filter((dir) => existsSync(join(dir, roamIndex)))
+      .map((dir) => ({ dir, built: statSync(join(dir, roamIndex)).mtimeMs }))
+      .sort((a, b) => b.built - a.built);
+    for (const { dir } of builds) {
+      yield dir;
+    }
+  }
 }
 
-/**
- * @param {string | undefined} agent
- * @returns {string | undefined}
- */
+/** @param {string | undefined} agent */
 function builtRoam(agent) {
   for (const candidate of roamCandidates(agent)) {
     if (isBuiltFork(candidate)) {
       return candidate;
     }
-  }
-  const scratch = "/Volumes/Scratch";
-  if (process.platform === "darwin" && existsSync(scratch)) {
-    const builds = globSync(["*/apps/roam", "*/*/apps/roam"], { cwd: scratch })
-      .map((dir) => join(scratch, dir))
-      .filter(isBuiltFork)
-      .map((dir) => ({ dir, built: statSync(join(dir, roamIndex)).mtimeMs }))
-      .sort((a, b) => b.built - a.built);
-    return builds[0]?.dir;
   }
   return;
 }
@@ -174,8 +173,9 @@ function forkProvenance(dir) {
  * @param {keyof typeof packages} layer
  * @param {Record<keyof typeof packages, () => string>} dirs
  * @param {string} [roamForFacts]
+ * @param {string} [durableForFacts]
  */
-function qualify(host, layer, dirs, roamForFacts) {
+function qualify(host, layer, dirs, roamForFacts, durableForFacts) {
   const row = {
     cell: `${host === "fork" ? "fitch" : "official"}-${layer}`,
     status: "FAIL",
@@ -221,6 +221,9 @@ function qualify(host, layer, dirs, roamForFacts) {
     if (layer === "base" && roamForFacts !== undefined) {
       env.PI_ROAM_PACKAGE_DIR = roamForFacts;
     }
+    if (layer === "base" && durableForFacts !== undefined) {
+      env.PI_DURABLE_PACKAGE_DIR = realpathSync(durableForFacts);
+    }
     const result = spawnSync(process.execPath, ["--test", ...tests[layer]], { cwd: root, env, encoding: "utf8" });
     if (result.error) {
       throw result.error;
@@ -240,6 +243,7 @@ if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       json: { type: "boolean" },
+      "fitch-coding": { type: "string" },
       "fitch-coding-agent": { type: "string" },
       "fitch-durable": { type: "string" },
       "fitch-roam": { type: "string" },
@@ -250,7 +254,7 @@ if (import.meta.main) {
     durable: () => packageDir(packages.durable),
     roam: () => packageDir(packages.roam),
   };
-  const agent = values["fitch-coding-agent"] ?? globalAgent();
+  const agent = values["fitch-coding"] ?? values["fitch-coding-agent"] ?? globalAgent();
   const requireAgent = () => {
     assert.ok(
       agent !== undefined,
@@ -278,7 +282,7 @@ if (import.meta.main) {
   const layers = /** @type {const} */ (["base", "durable", "roam"]);
   const results = layers.flatMap((layer) => [
     qualify("official", layer, official),
-    qualify("fork", layer, fork, roamForFacts),
+    qualify("fork", layer, fork, roamForFacts, values["fitch-durable"]),
   ]);
   if (values.json === true) {
     console.log(JSON.stringify(results));

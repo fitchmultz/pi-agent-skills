@@ -3,9 +3,9 @@ name: pi-development
 description: "Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins for official Pi and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.10+ for the bundled resolver."
 metadata:
-  version: "5.0.139"
+  version: "5.0.140"
   last-verified-pi: "1.12.0"
-  fork-source: "003fc5ee60798e4a4a3d5a03e066ae9b9a93712e"
+  fork-source: "c4b09d6378d906e72944278c79e47cd2cf6adb46"
 ---
 
 # Pi development
@@ -22,18 +22,18 @@ Omit `package.json#os` unless wrapping OS-specific native APIs. Test Apple Silic
 
 Choose the abstraction first:
 
-| Need                                        | Use                                                                                                      |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Instructions                                | Skill                                                                                                    |
-| A prompt the user expands                   | Prompt template                                                                                          |
-| Explicit runtime or UI control              | Command                                                                                                  |
-| A capability the model calls                | Tool                                                                                                     |
-| Lifecycle or policy hooks                   | Event                                                                                                    |
-| Another process owns coding-agent sessions  | SDK or RPC                                                                                               |
-| Persistent tasks, replay, or custom storage | [Durable extension: defineExtension](references/runtime-cli-rpc-durable.md#optional-durable-integration) |
-| Roam session behavior or web UI             | [Roam plugin](references/runtime-roam-plugins.md): `plugin.json` and facets                              |
+| Need                                             | Use                                                                                                      |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Instructions                                     | Skill                                                                                                    |
+| A prompt the user expands                        | Prompt template                                                                                          |
+| Explicit runtime or UI control                   | Command                                                                                                  |
+| A capability the model calls                     | Tool                                                                                                     |
+| Lifecycle or policy hooks                        | Event                                                                                                    |
+| Another process owns coding-agent sessions       | SDK or RPC                                                                                               |
+| Persistent tasks, replay, or custom storage      | [Durable extension: defineExtension](references/runtime-cli-rpc-durable.md#optional-durable-integration) |
+| Roam session behavior, bundled skills, or web UI | [Roam plugin](references/runtime-roam-plugins.md): `plugin.json` and facets                              |
 
-Package the resources that need sharing. Do not add runtime code for prompt-only work.
+Package the resources that need sharing. Do not add coding-agent runtime code for prompt-only work; for Roam bundled skills on the fork, see [Roam plugins](references/runtime-roam-plugins.md#skill-discovery-and-mentions).
 
 For skill content, Crabbox, platform matrices or external dependency research, use `agent-skill-engineering`, `crabbox-platform-testing`, `platform-validation` or `external-repo-integration` respectively if available. Otherwise use project and vendor sources. Pi package install and discovery stay here.
 
@@ -95,7 +95,7 @@ Before copying APIs, read version hazards and the relevant rows. Check the resol
 | [Tools and codemode](references/runtime-tools-codemode.md)           | Native tools, deferred discovery, MCP, scripts (`docs/codemode.md`, `docs/mcp.md`, `docs/usage.md`)                                                                                           |
 | [Events and SDK](references/runtime-events-sdk.md)                   | Hooks, prompts, steering, background work (`docs/sdk.md`, `docs/message-types.md`)                                                                                                            |
 | [CLI, RPC and Durable](references/runtime-cli-rpc-durable.md)        | Durable extensions, Chord, JSON, and remote sessions (`docs/cli.md`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`)            |
-| [Roam plugins](references/runtime-roam-plugins.md)                   | Manifests, facets, worker tools, machine-local skills, and mentions                                                                                                                           |
+| [Roam plugins](references/runtime-roam-plugins.md)                   | Manifests, facets, worker tools, machine-local and plugin-contributed skills, and mentions                                                                                                    |
 | [Sessions](references/lifecycle-sessions-replacement.md)             | State, tree, reload, replacement, shutdown (`docs/sessions.md`, `docs/session-format.md`)                                                                                                     |
 | [Compaction and restart](references/lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart (`docs/compaction.md`, fork `docs/restart.md`<!-- fork-only -->, `docs/working-session.md`<!-- fork-only -->)                                      |
 | [Tool design](references/tool-design-checklist.md)                   | Custom tools and overrides                                                                                                                                                                    |
