@@ -33,11 +33,11 @@ The same 13 skills are available across three hosts on both distributions: each 
 
 Roam requires Node.js 26.15.1 or later and doesn't read `package.json#pi.skills`.
 
-**Fitch Pi Roam (plugin):** This package ships a standalone Roam plugin (`chord.plugins: ["roam"]`, plugin `fitchmultz.skills`) that registers all 13 skills and their 93 companion files through `PluginSkills` on both the server and the session worker. Roam refuses direct Git plugin sources that ship a root `.npmrc`, so install from your `pi install` directory or a local checkout (or use **Add plugin** on Roam's **Plugins** page with that folder and enable `fitchmultz.skills`):
+**Fitch Pi Roam (plugin):** This package ships a standalone Roam plugin (`chord.plugins: ["roam"]`, plugin `fitchmultz.skills`) that registers all 13 skills and their 93 companion files through `PluginSkills` on both the server and the session worker. Install directly from Git (or use **Add plugin** on Roam's **Plugins** page with `git:github.com/fitchmultz/pi-agent-skills` and enable `fitchmultz.skills`):
 
 ```sh
-pi-roam plugin install ~/.pi/agent/git/github.com/fitchmultz/pi-agent-skills
-# Or from a local clone:
+pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills
+# Or from a local checkout:
 pi-roam plugin install /path/to/pi-agent-skills
 ```
 

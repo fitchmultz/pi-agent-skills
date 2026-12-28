@@ -4,7 +4,13 @@ Use `@name` in the Roam composer to include a skill in your message.
 
 ## Install on Fitch Pi Roam
 
-Point Roam at the root of a local checkout:
+Install directly from Git:
+
+```sh
+pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills
+```
+
+Or point Roam at the root of a local checkout:
 
 ```sh
 pi-roam plugin install /path/to/pi-agent-skills
