@@ -70,7 +70,10 @@ node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/1
 
 - Before retrying an interrupted reply or batch, inspect live threads with `--list --all --json` and retry only missing operations. For inline threads, prefer `--batch` with `expectedLatestCommentId` (from `latestComment.id`); include it when resolving an existing multi-comment thread so concurrent replies are not buried.
 - `--reply` posts to inline review threads (`PRRT_...`); for PR comments (`IC_...`), either minimize with `--resolve IC_...` or post quoted/linking replies with `gh pr comment`.
-- Inspect batch JSON receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`); never re-post a `partial` item's reply when only resolution needs a retry.
+- **Bot replies:** Set `summaryBot` in [configuration](config.example.json) to a GitHub bot login (case-insensitive, optional `[bot]` suffix). The most specific scope wins. Without it, replies stay inline.
+  - As the PR author, target a PR with `--batch` and supply `body` or `bodyFile` plus `resolve: true`. Only threads containing just that verified bot's original comment qualify. Other submitters, human or mixed discussions, reply-only items, repo-only batches, and direct `--reply` stay inline.
+  - Consecutive qualifying answers share one update to the PR author's summary. Each answer links to its finding. The script verifies the author and saved comment, then resolves each thread separately. It rechecks the head and threads before posting and resolving. Use one submitter per PR because GitHub doesn't support conditional comment updates.
+- Inspect batch receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`). A verified summary returns `summary: { id, url }` per item. An unconfirmed write returns `uncertainAction: "summary"`. If resolution fails after publication, the item is `partial` with `resolved: false`. Inspect the PR conversation and live threads before retrying. Never post the answer again when only resolution remains.
 - Exit codes: `0` success, `7` GitHub error or incomplete batch item, `64` usage/patch/config error.
 
 ## Inspect failed CI (`pr-logs.mjs`)

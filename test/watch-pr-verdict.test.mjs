@@ -42,6 +42,7 @@ const BASE = "000000000000000000000000000000000000base";
  *   pullRequest?: PullRequest, fail?: Failure, defaultHead?: string, missingHeadRef?: boolean,
  *   issueComments?: unknown[], allIssueComments?: unknown[], issueCommentsHasPreviousPage?: boolean,
  *   comments?: IssueComment[], threads?: unknown[], dispositions?: Record<string, unknown[]>,
+ *   summary?: { viewer?: string, preflight?: JsonObject, comments?: IssueComment[], confirmed?: boolean, lost?: boolean },
  *   dispositionErrors?: Record<string, JsonObject>,
  *   workflowHistory?: Record<string, unknown[]>, workflowTrees?: Record<string, string | null>,
  *   workflows?: Workflows, workflowsByRevision?: Record<string, Workflows>, commitObjects?: JsonObject,
@@ -368,7 +369,9 @@ function confirmedPullRequest(state) {
  * @param {JsonObject | null} input
  */
 function graphqlResponse(state, query, field, calls, input) {
-  if (query.includes("reviewThreads")) {
+  if (/viewer\{login\}|addComment\(|updateIssueComment\(/.test(query)) {
+    return summaryResponse(state, query, field);
+  } else if (query.includes("reviewThreads")) {
     const missing = state.missingHeadRef === true && query.includes("compare(");
     const response = pullRequestResponse(state, {
       ...state.pullRequest,
@@ -410,10 +413,50 @@ function graphqlResponse(state, query, field, calls, input) {
     const oid = field("oid");
     const commit = state.commitObjects?.[oid] ?? null;
     return { data: { repository: { object: commit } } };
-  } else if (query.includes("headRefOid")) {
+  } else if (query.includes("headRefOid") && !query.includes("node(id:$id)")) {
     return confirmedPullRequest(state);
   }
   return threadResponse(state, query, field, calls, input);
+}
+
+/** @param {Poll} state
+ * @param {string} query
+ * @param {Field} field
+ */
+function summaryResponse(state, query, field) {
+  const summary = defined(state.summary);
+  const pr = defined(state.pullRequest);
+  const comments = summary.comments ?? state.comments ?? [];
+  if (query.includes("viewer{login}")) {
+    const data = pullRequestResponse(state, {
+      ...pr,
+      comments: { nodes: comments, pageInfo: { hasNextPage: false, endCursor: null } },
+    }).data;
+    /** @type {JsonObject} */
+    const targets = {};
+    for (const match of query.matchAll(/(thread\d+):node\(id:"([^"]+)"\)/g)) {
+      const id = defined(match[2]);
+      targets[defined(match[1])] = summary.preflight?.[id] ?? state.dispositions?.[id]?.[0];
+    }
+    return { data: { ...data, ...targets, viewer: { login: summary.viewer ?? "author" } } };
+  }
+  const create = query.includes("addComment(");
+  const id = create ? "IC_summary" : field("id");
+  assert.equal(field("id"), create ? pr.id : "IC_summary");
+  const node = {
+    id,
+    author: pr.author,
+    url: `${String(pr.url)}#issuecomment-10`,
+    body: field("body"),
+    isMinimized: false,
+  };
+  if (summary.lost !== true) {
+    summary.comments = [...comments.filter((old) => old.id !== id), node];
+  }
+  const saved = summary.confirmed === false ? null : node;
+  return {
+    data: create ? { addComment: { commentEdge: { node: saved } } } : { updateIssueComment: { issueComment: saved } },
+  };
 }
 
 /** @param {Poll} state
@@ -928,6 +971,199 @@ await test("pr-threads --batch preserves order and refuses a reply that arrived 
     ],
   );
   assert.equal(uncertain.calls.length, 2);
+});
+
+const summaryConfig = { acme: { gh: "gh-work", summaryBot: "Review-App[bot]" } };
+const summaryArgs = ["418", "--repo", "acme/app", "--batch", "$INPUT_FILE"];
+const summaryUrl = "https://github.com/acme/app/pull/418";
+const human = { __typename: "User", login: "reviewer" };
+const reviewBot = { __typename: "Bot", login: "review-app" };
+const owner = { __typename: "User", login: "author" };
+/** @param {string} key */
+function summaryFinding(key, author = reviewBot, replies = false) {
+  const id = `PRRT_${key}`;
+  const root = { id: `PRRC_${key}`, url: `${summaryUrl}#discussion_r${key}`, author, body: `Finding ${key}` };
+  const nodes = replies ? [root, { id: "PRRC_followup", author: human, body: "One more question" }] : [root];
+  const target = {
+    id,
+    pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" }, headRefOid: HEAD },
+    root: { nodes: [root] },
+    latest: { totalCount: nodes.length, nodes },
+  };
+  return {
+    item: {
+      id,
+      body: `Fixed in abc1234.\n\n[Evidence](${summaryUrl}#issuecomment-4) for ${key}.\n`,
+      resolve: true,
+      expectedLatestCommentId: defined(nodes.at(-1)).id,
+    },
+    thread: { ...richThread({ id }), rootComment: target.root, comments: target.latest },
+    root,
+    target,
+  };
+}
+
+/** @param {ReturnType<typeof summaryFinding>[]} findings
+ * @returns {Poll}
+ */
+function summaryPoll(findings) {
+  return {
+    pullRequest: open({ url: summaryUrl, author: owner, id: "PR_example" }),
+    threads: findings.map((finding) => finding.thread),
+    dispositions: Object.fromEntries(
+      findings.map(({ item, target }) => [
+        item.id,
+        [target, { ...target, latest: { nodes: [{ id: item.expectedLatestCommentId }, { id: "PRRC_reply_1" }] } }],
+      ]),
+    ),
+    summary: {},
+  };
+}
+
+/** @param {Poll} state
+ * @param {JsonObject[]} inputFile
+ */
+async function summaryBatch(state, inputFile) {
+  const result = await runThreads([state], { args: summaryArgs, config: summaryConfig, inputFile });
+  const mutations = result.calls.flatMap(({ argv }) => argv.filter((arg) => arg.startsWith("query=mutation")));
+  return { ...result, mutations, receipts: objects(parseObject(result.out).items) };
+}
+
+await test("pr-threads --batch publishes linked bot answers once, appends across batches, and never clears unrelated comments", async () => {
+  const a = summaryFinding("101");
+  const b = summaryFinding("102", { ...reviewBot, login: "review-app[bot]" });
+  const c = summaryFinding("103");
+  const poll = summaryPoll([a, b]);
+  const first = await summaryBatch(poll, [a.item, b.item]);
+  assert.equal(first.code, 0, first.out);
+  assert.equal(first.mutations.length, 3);
+  assert.match(defined(first.mutations[0]), /addComment/);
+  for (const receipt of first.receipts) {
+    assert.equal(object(receipt.summary).id, "IC_summary");
+    assert.equal(receipt.resolved, true);
+    assert.equal(receipt.reply, undefined);
+  }
+  const saved = defined(poll.summary?.comments?.[0]);
+  for (const { item, root } of [a, b]) {
+    assert.ok(saved.body.includes(`](${root.url})\n\n${item.body}`));
+  }
+  const next = summaryPoll([a, c]);
+  const issue = {
+    id: "IC_unrelated",
+    author: human,
+    url: `${summaryUrl}#issuecomment-4`,
+    body: "Please also verify the rollback",
+    createdAt: "2026-10-30T10:00:00Z",
+  };
+  next.comments = [issue, { ...saved, author: human, id: "IC_foreign" }, saved];
+  const updated = await summaryBatch(next, [a.item, c.item]);
+  assert.equal(updated.code, 0, updated.out);
+  assert.match(defined(updated.mutations[0]), /updateIssueComment/);
+  const edited = defined(next.summary?.comments?.at(-1));
+  assert.ok(edited.body.startsWith(saved.body));
+  assert.equal(edited.body.split(a.root.url).length, 2);
+  assert.ok(edited.body.includes(c.item.body));
+  const retry = await summaryBatch({ ...next, comments: [edited] }, [c.item]);
+  assert.equal(retry.code, 0, retry.out);
+  assert.equal(retry.mutations.length, 1);
+  assert.match(defined(retry.mutations[0]), /resolveReviewThread/);
+  const listed = await runThreads([{ ...next, comments: [issue, { ...edited, createdAt: "2026-10-30T11:00:00Z" }] }], {
+    args: ["418", "--repo", "acme/app", "--list", "--json"],
+    config: summaryConfig,
+  });
+  assert.deepEqual(
+    objects(parseObject(listed.out).comments).map(({ id }) => id),
+    ["IC_unrelated"],
+  );
+});
+
+await test("pr-threads --batch keeps human, mixed, other-bot, and ongoing dialogue inline", async () => {
+  const findings = [
+    summaryFinding("1", human),
+    summaryFinding("2", { ...reviewBot, __typename: "User" }),
+    summaryFinding("3", { ...reviewBot, login: "review-app-helper" }),
+    summaryFinding("4", reviewBot, true),
+    summaryFinding("5"),
+  ];
+  defined(findings.at(-1)).item.resolve = false;
+  const result = await summaryBatch(
+    summaryPoll(findings),
+    findings.map(({ item }) => item),
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.mutations.filter((query) => query.includes("addPullRequestReviewThreadReply")).length, 5);
+  assert.ok(result.receipts.every(({ reply, summary }) => reply !== undefined && summary === undefined));
+});
+
+await test("pr-threads --batch keeps verified non-author replies inline for the whole batch", async () => {
+  const findings = [summaryFinding("1"), summaryFinding("2")];
+  const poll = summaryPoll(findings);
+  const result = await summaryBatch(
+    { ...poll, summary: { viewer: "another-contributor" } },
+    findings.map(({ item }) => item),
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.calls.filter(({ argv }) => argv.some((arg) => arg.includes("viewer{login}"))).length, 1);
+  assert.ok(
+    result.receipts.every(
+      ({ reply, summary, resolved }) => reply !== undefined && summary === undefined && resolved === true,
+    ),
+  );
+  assert.equal(result.mutations.length, 4);
+});
+
+await test("pr-threads --batch refuses stale summaries and races, and accounts for every item after uncertain writes", async () => {
+  const a = summaryFinding("1");
+  const b = summaryFinding("2");
+  const poll = summaryPoll([a, b]);
+  const items = [a.item, b.item];
+  const changed = summaryFinding("1", reviewBot, true).target;
+  const stale = { ...a.target, pullRequest: { ...a.target.pullRequest, headRefOid: OLD } };
+  for (const summary of [
+    { viewer: "" },
+    { viewer: "different", preflight: { PRRT_1: changed } },
+    { preflight: { PRRT_1: changed } },
+    { preflight: { PRRT_1: stale } },
+  ]) {
+    const blocked = await summaryBatch({ ...poll, summary }, items);
+    assert.equal(blocked.code, 7);
+    assert.equal(blocked.mutations.length, 0);
+  }
+  for (const summary of [{ confirmed: false }, { lost: true }]) {
+    const failed = await summaryBatch({ ...poll, summary }, items);
+    assert.equal(failed.code, 7);
+    assert.equal(failed.mutations.length, 1);
+    assert.ok(
+      failed.receipts.every(({ status, uncertainAction }) => status === "uncertain" && uncertainAction === "summary"),
+    );
+  }
+  const raced = await summaryBatch(
+    {
+      ...poll,
+      dispositions: { PRRT_1: [changed], PRRT_2: [stale] },
+      summary: { preflight: { PRRT_1: a.target, PRRT_2: b.target } },
+    },
+    items,
+  );
+  assert.equal(raced.code, 7);
+  assert.equal(raced.mutations.length, 1);
+  assert.ok(raced.receipts.every(({ status, resolved }) => status === "partial" && resolved === false));
+  const partial = await summaryBatch({ ...poll, resolveConfirmed: false }, items);
+  assert.equal(partial.code, 7);
+  assert.deepEqual(
+    partial.receipts.map(({ status, uncertainAction }) => [status, uncertainAction]),
+    [
+      ["partial", "resolve"],
+      ["partial", undefined],
+    ],
+  );
+  const saved = defined(poll.summary?.comments?.[0]);
+  const conflict = await summaryBatch(
+    { ...poll, comments: [saved], summary: { comments: [{ ...saved, body: saved.body + "newer edit" }] } },
+    items,
+  );
+  assert.equal(conflict.code, 7);
+  assert.equal(conflict.mutations.length, 0);
 });
 
 await test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", async () => {

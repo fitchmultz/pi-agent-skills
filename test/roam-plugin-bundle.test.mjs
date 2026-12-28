@@ -59,7 +59,7 @@ await test("the public Roam bundle preserves every skill, text companion, and bi
       companions++;
     }
   }
-  assert.equal(companions, 93);
+  assert.equal(companions, 94);
   assert.equal(fonts, 8);
 });
 

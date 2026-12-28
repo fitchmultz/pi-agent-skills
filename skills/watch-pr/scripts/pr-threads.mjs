@@ -15,6 +15,14 @@ import {
   resolveRepo,
   settingsFor,
 } from "./repo-config.mjs";
+import {
+  prepareSummary,
+  summaryAnswer,
+  summaryPlan,
+  writeSummary,
+  SUMMARY_THREAD,
+  summaryThreadMatches,
+} from "./review-summary.mjs";
 import { actionableThreads, formatThreadList, nestedRecord, unaddressedIssueComments } from "./threads.mjs";
 import { EXIT } from "./verdict.mjs";
 
@@ -23,6 +31,8 @@ import { EXIT } from "./verdict.mjs";
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
  * @typedef {import("./repo-config.mjs").RepoRef} RepoRef
  * @typedef {import("./repo-config.mjs").RepoSettings} RepoSettings
+ * @typedef {import("./review-summary.mjs").Answer} Answer
+ * @typedef {import("./review-summary.mjs").SummaryPlan} SummaryPlan
  * @typedef {{
  *   id: string,
  *   inline: boolean,
@@ -48,6 +58,7 @@ import { EXIT } from "./verdict.mjs";
  *   id: string,
  *   status: string,
  *   reply?: { id: string | null, url: string | null },
+ *   summary?: { id: string | null, url: string | null },
  *   resolved?: boolean,
  *   minimized?: boolean,
  *   uncertainAction?: string,
@@ -104,13 +115,18 @@ const MINIMIZE_MUTATION = `mutation($subjectId:ID!){
   }
 }`;
 
-const DISPOSITION_TARGET = `query($id:ID!){
+/** @param {boolean} summary */
+const dispositionQuery = (summary) => `query($id:ID!){
   node(id:$id){
     __typename
     ... on PullRequestReviewThread{
-      pullRequest{number repository{nameWithOwner}}
+      ${
+        summary
+          ? SUMMARY_THREAD
+          : `pullRequest{number repository{nameWithOwner}}
       root:comments(first:1){nodes{id}}
-      latest:comments(last:2){nodes{id}}
+      latest:comments(last:2){nodes{id}}`
+      }
     }
     ... on IssueComment{pullRequest{number repository{nameWithOwner}}}
   }
@@ -481,7 +497,7 @@ async function resolveThread(client, targetId, inline) {
   }
   const result = await client.graphql(RESOLVE_MUTATION, { threadId: targetId }, { cliOnly: true });
   const thread = nestedRecord(result, ["data", "resolveReviewThread", "thread"]);
-  if (thread?.isResolved !== true) {
+  if (thread?.id !== targetId || thread.isResolved !== true) {
     throw new QueryError(`GitHub did not confirm resolution of thread ${targetId}`);
   }
   return thread;
@@ -556,12 +572,13 @@ function nodeIdList(raw) {
  * @param {GhClient} client
  * @param {string} id
  * @param {ParsedOptions} options
+ * @param {boolean} [summary]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function dispositionTarget(client, id, options) {
+async function dispositionTarget(client, id, options, summary = false) {
   let result;
   try {
-    result = await client.graphql(DISPOSITION_TARGET, { id });
+    result = await client.graphql(dispositionQuery(summary), { id });
   } catch (error) {
     if (error instanceof QueryError && error.notFound) {
       throw new DispositionRefusal(`${id} was not found`);
@@ -585,19 +602,22 @@ async function dispositionTarget(client, id, options) {
 
 /**
  * @param {GhClient} client
- * @param {string} id
+ * @param {BatchItem} item
  * @param {ParsedOptions} options
- * @param {string | undefined} expectedLatestCommentId
- * @param {boolean} inline
- * @param {boolean} shouldResolve
+ * @param {Answer | undefined} answer
  * @returns {Promise<string | undefined>}
  */
-async function checkBatchPrecondition(client, id, options, expectedLatestCommentId, inline, shouldResolve) {
-  const target = await dispositionTarget(client, id, options);
+async function checkBatchPrecondition(client, item, options, answer) {
+  const { id, expectedLatestCommentId, inline } = item;
+  const resolvingThread = inline && item.resolve === true;
+  const target = await dispositionTarget(client, id, options, answer !== undefined);
   const latestId = nodeIdList(nestedRecord(target, ["latest"])?.nodes).at(-1)?.id;
   const rootId = nodeIdList(nestedRecord(target, ["root"])?.nodes)[0]?.id;
-  const expected = expectedLatestCommentId ?? (inline && shouldResolve ? rootId : undefined);
-  if ((inline && shouldResolve && expected === undefined) || (expected !== undefined && latestId !== expected)) {
+  if (answer && !summaryThreadMatches(target, answer)) {
+    throw new DispositionRefusal("PR head or thread changed while summarizing; inspect it before resolving");
+  }
+  const expected = expectedLatestCommentId ?? (resolvingThread ? rootId : undefined);
+  if ((resolvingThread && expected === undefined) || (expected !== undefined && latestId !== expected)) {
     throw new DispositionRefusal(
       `latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`,
     );
@@ -611,7 +631,7 @@ async function checkBatchPrecondition(client, id, options, expectedLatestComment
  * @param {QueryError | DispositionRefusal} error
  */
 function recordBatchError(receipt, inFlight, error) {
-  if (receipt.reply !== undefined) {
+  if (receipt.reply !== undefined || receipt.summary !== undefined) {
     receipt.status = "partial";
     receipt.resolved = false;
   } else {
@@ -629,35 +649,29 @@ function recordBatchError(receipt, inFlight, error) {
  * @param {BatchItem} item
  * @param {ParsedOptions} options
  * @param {BatchReceipt} receipt
+ * @param {Answer | undefined} answer
  * @returns {Promise<void>}
  */
-async function executeBatchItem(client, item, options, receipt) {
-  const { id, body, resolve, expectedLatestCommentId, inline } = item;
+async function executeBatchItem(client, item, options, receipt, answer) {
+  const { id, body, resolve, inline } = item;
   const shouldResolve = resolve === true;
   /** @type {string | null} */
   let inFlight = null;
   try {
-    const latestId = await checkBatchPrecondition(client, id, options, expectedLatestCommentId, inline, shouldResolve);
-    if (body !== undefined) {
+    const latestId = await checkBatchPrecondition(client, item, options, answer);
+    if (body !== undefined && answer === undefined) {
       inFlight = "reply";
       const comment = await replyToThread(client, id, body);
       receipt.reply = comment;
       inFlight = null;
       if (shouldResolve) {
-        const nodes = nodeIdList(nestedRecord(await dispositionTarget(client, id, options), ["latest"])?.nodes);
-        if (comment.id === null || nodes.at(-2)?.id !== latestId || nodes.at(-1)?.id !== comment.id) {
-          throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
-        }
+        checkReply(await dispositionTarget(client, id, options), latestId, comment.id);
       }
     }
     if (shouldResolve) {
       inFlight = inline ? "resolve" : "minimize";
       await resolveThread(client, id, inline);
-      if (inFlight === "resolve") {
-        receipt.resolved = true;
-      } else {
-        receipt.minimized = true;
-      }
+      receipt[inline ? "resolved" : "minimized"] = true;
     }
   } catch (error) {
     if (!(error instanceof QueryError || error instanceof DispositionRefusal)) {
@@ -669,27 +683,111 @@ async function executeBatchItem(client, item, options, receipt) {
 }
 
 /**
- * @param {GhClient} client
- * @param {ParsedOptions} options
- * @returns {Promise<number>}
+ * @param {Record<string, unknown>} target
+ * @param {string | undefined} previous
+ * @param {string | null} reply
  */
-async function runBatch(client, options) {
+function checkReply(target, previous, reply) {
+  const nodes = nodeIdList(nestedRecord(target, ["latest"])?.nodes);
+  if (reply === null || nodes.at(-2)?.id !== previous || nodes.at(-1)?.id !== reply) {
+    throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
+  }
+}
+
+/**
+ * @param {GhClient} client
+ * @param {SummaryPlan} plan
+ * @param {BatchItem[]} items
+ * @param {number} index
+ * @param {Answer} first
+ * @param {BatchReceipt[]} receipts
+ */
+async function summarizeGroup(client, plan, items, index, first, receipts) {
+  const answers = [first];
+  for (const next of items.slice(index + 1)) {
+    const candidate = summaryAnswer(plan, next);
+    if (!candidate) {
+      break;
+    }
+    answers.push(candidate);
+  }
+  const group = receipts.slice(index, index + answers.length);
+  let writing = false;
+  try {
+    const change = await prepareSummary(client, plan, answers);
+    if (!change) {
+      return;
+    }
+    let summary = change.summary;
+    if (summary?.body !== change.body) {
+      writing = true;
+      summary = await writeSummary(client, plan, change);
+    }
+    for (const receipt of group) {
+      receipt.summary = { id: summary.id, url: summary.url };
+      // A later resolution may never run if an earlier mutation fails.
+      receipt.status = "partial";
+      receipt.resolved = false;
+    }
+    return first;
+  } catch (error) {
+    if (!(error instanceof QueryError)) {
+      throw error;
+    }
+    for (const receipt of group) {
+      recordBatchError(receipt, writing ? "summary" : null, error);
+    }
+    throw error;
+  }
+}
+
+/**
+ * @param {ReturnType<typeof createGitHub>} github
+ * @param {PrTarget | null} pr
+ * @param {string | null} bot
+ */
+function batchSummary(github, pr, bot) {
+  /** @type {SummaryPlan | undefined} */
+  let plan;
+  /** @param {BatchItem} item */
+  return async (item) => {
+    if (pr && bot !== null && item.body !== undefined && item.resolve === true) {
+      plan ??= summaryPlan(pr, await github.pullRequest(pr), bot);
+    }
+    return plan;
+  };
+}
+
+/**
+ * @param {GhClient} client
+ * @param {ReturnType<typeof createGitHub>} github
+ * @param {ParsedOptions} options
+ * @param {string | null} bot
+ */
+async function runBatch(client, github, options, bot) {
+  const items = options.batch ?? [];
   /** @type {BatchReceipt[]} */
-  const receipts = [];
-  let halted = false;
-  for (const [index, item] of (options.batch ?? []).entries()) {
-    /** @type {BatchReceipt} */
-    const receipt = { item: index + 1, id: item.id, status: "ok" };
-    receipts.push(receipt);
-    if (halted) {
-      receipt.status = "notAttempted";
+  const receipts = items.map(({ id }, index) => ({ item: index + 1, id, status: "notAttempted" }));
+  const planFor = batchSummary(github, options.pr, bot);
+  for (const [index, item] of items.entries()) {
+    const receipt = receipts[index];
+    if (!receipt) {
       continue;
     }
     try {
-      await executeBatchItem(client, item, options, receipt);
+      const plan = await planFor(item);
+      let answer = plan && summaryAnswer(plan, item);
+      if (plan && answer && !receipt.summary) {
+        answer = await summarizeGroup(client, plan, items, index, answer, receipts);
+      }
+      await executeBatchItem(client, item, options, receipt, answer);
+      receipt.status = "ok";
     } catch (error) {
       if (error instanceof QueryError) {
-        halted = true;
+        if (receipt.status === "notAttempted") {
+          recordBatchError(receipt, null, error);
+        }
+        break;
       } else if (!(error instanceof DispositionRefusal)) {
         throw error;
       }
@@ -756,7 +854,7 @@ async function listPrThreads(github, pr, settings, options) {
  */
 async function executePrThreadsAction(client, github, settings, options, body) {
   if (options.batch !== null) {
-    return runBatch(client, options);
+    return runBatch(client, github, options, settings.summaryBot);
   }
   if (options.edits !== null && options.pr !== null) {
     const { changed, url } = await patchBody(client, options.pr, options.edits);
