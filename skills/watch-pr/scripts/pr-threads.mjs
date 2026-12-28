@@ -20,7 +20,7 @@ import {
   summaryAnswer,
   summaryPlan,
   writeSummary,
-  SUMMARY_THREAD,
+  summaryDisposition,
   summaryThreadMatches,
 } from "./review-summary.mjs";
 import { actionableThreads, formatThreadList, nestedRecord, unaddressedIssueComments } from "./threads.mjs";
@@ -115,18 +115,13 @@ const MINIMIZE_MUTATION = `mutation($subjectId:ID!){
   }
 }`;
 
-/** @param {boolean} summary */
-const dispositionQuery = (summary) => `query($id:ID!){
+const DISPOSITION_TARGET = `query($id:ID!){
   node(id:$id){
     __typename
     ... on PullRequestReviewThread{
-      ${
-        summary
-          ? SUMMARY_THREAD
-          : `pullRequest{number repository{nameWithOwner}}
+      pullRequest{number repository{nameWithOwner}}
       root:comments(first:1){nodes{id}}
-      latest:comments(last:2){nodes{id}}`
-      }
+      latest:comments(last:2){nodes{id}}
     }
     ... on IssueComment{pullRequest{number repository{nameWithOwner}}}
   }
@@ -572,13 +567,13 @@ function nodeIdList(raw) {
  * @param {GhClient} client
  * @param {string} id
  * @param {ParsedOptions} options
- * @param {boolean} [summary]
+ * @param {Answer} [answer]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function dispositionTarget(client, id, options, summary = false) {
+async function dispositionTarget(client, id, options, answer) {
   let result;
   try {
-    result = await client.graphql(dispositionQuery(summary), { id });
+    result = answer ? await summaryDisposition(client, answer) : await client.graphql(DISPOSITION_TARGET, { id });
   } catch (error) {
     if (error instanceof QueryError && error.notFound) {
       throw new DispositionRefusal(`${id} was not found`);
@@ -610,7 +605,7 @@ async function dispositionTarget(client, id, options, summary = false) {
 async function checkBatchPrecondition(client, item, options, answer) {
   const { id, expectedLatestCommentId, inline } = item;
   const resolvingThread = inline && item.resolve === true;
-  const target = await dispositionTarget(client, id, options, answer !== undefined);
+  const target = await dispositionTarget(client, id, options, answer);
   const latestId = nodeIdList(nestedRecord(target, ["latest"])?.nodes).at(-1)?.id;
   const rootId = nodeIdList(nestedRecord(target, ["root"])?.nodes)[0]?.id;
   if (answer && !summaryThreadMatches(target, answer)) {
@@ -724,12 +719,15 @@ async function summarizeGroup(client, plan, items, index, first, receipts) {
       summary = await writeSummary(client, plan, change);
     }
     for (const receipt of group) {
+      if (!plan.roots.has(receipt.id)) {
+        continue;
+      }
       receipt.summary = { id: summary.id, url: summary.url };
       // A later resolution may never run if an earlier mutation fails.
       receipt.status = "partial";
       receipt.resolved = false;
     }
-    return first;
+    return plan.roots.has(first.id) ? first : undefined;
   } catch (error) {
     if (!(error instanceof QueryError)) {
       throw error;

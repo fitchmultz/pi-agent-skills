@@ -6,15 +6,19 @@ import { SUMMARY_MARKER, isReviewSummary, nestedRecord, normalizeIssueComment } 
  * @typedef {import("./gh-client.mjs").GhClient} GhClient
  * @typedef {import("./threads.mjs").IssueComment} IssueComment
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
- * @typedef {{id: string, thread: import("./threads.mjs").ReviewThread, body: string, head: string, pr: PrTarget}} Answer
+ * @typedef {{id: string, thread: import("./threads.mjs").ReviewThread, body: string, plan: SummaryPlan}} Answer
  * @typedef {ReturnType<typeof summaryPlan>} SummaryPlan
  */
 
 const COMMENT = "id author{__typename login} body url isMinimized";
-export const SUMMARY_THREAD = `id
+const SUMMARY_THREAD = `id
   pullRequest{number repository{nameWithOwner} headRefOid}
   root:comments(first:1){nodes{id url body author{__typename login}}}
   latest:comments(last:2){totalCount nodes{id}}`;
+const CHECK_ANSWER = `query($id:ID!,$summaryId:ID!){
+  node(id:$id){... on PullRequestReviewThread{${SUMMARY_THREAD}}}
+  summary:node(id:$summaryId){... on IssueComment{${COMMENT}}}
+}`;
 
 /** @param {Answer[]} answers */
 function summaryQuery(answers) {
@@ -71,7 +75,34 @@ export function summaryAnswer(plan, item) {
   ) {
     return;
   }
-  return { id: item.id, thread, body: item.body, head: plan.head, pr: plan.pr };
+  return { id: item.id, thread, body: item.body, plan };
+}
+
+/**
+ * The summary may be edited or hidden after publication, even between two
+ * resolutions in one batch. Check it in the same read as the thread.
+ * @param {GhClient} client
+ * @param {Answer} answer
+ */
+export async function summaryDisposition(client, answer) {
+  const { plan, id } = answer;
+  const expected = ownedSummary(plan.comments, plan.author);
+  if (!expected) {
+    throw new QueryError("No verified review summary for this thread");
+  }
+  const result = await client.graphql(CHECK_ANSWER, { id, summaryId: expected.id });
+  const actual = nestedRecord(result, ["data", "summary"]);
+  const author = nestedRecord(actual, ["author"]);
+  if (
+    actual?.id !== expected.id ||
+    actual.body !== expected.body ||
+    actual.isMinimized !== false ||
+    author?.__typename !== "User" ||
+    author.login !== plan.author
+  ) {
+    throw new QueryError("Review summary changed or disappeared; inspect it before resolving");
+  }
+  return result;
 }
 
 /**
@@ -83,10 +114,10 @@ export function summaryThreadMatches(target, answer) {
   const repo = nestedRecord(pr, ["repository"])?.nameWithOwner;
   return (
     target?.id === answer.id &&
-    pr?.headRefOid === answer.head &&
-    pr.number === answer.pr.number &&
+    pr?.headRefOid === answer.plan.head &&
+    pr.number === answer.plan.pr.number &&
     typeof repo === "string" &&
-    repo.toLowerCase() === `${answer.pr.owner}/${answer.pr.repo}`.toLowerCase() &&
+    repo.toLowerCase() === `${answer.plan.pr.owner}/${answer.plan.pr.repo}`.toLowerCase() &&
     sameRoot(target, answer.thread)
   );
 }
@@ -233,24 +264,27 @@ async function readSummary(client, plan, answers = []) {
  */
 function appendAnswers(previous, answers) {
   let body = previous;
+  const added = [];
   for (const answer of answers) {
     const { thread } = answer;
     if (thread.commentId === null || thread.url === null || thread.url === "") {
       throw new QueryError(`Missing root comment or link for ${answer.id}`);
     }
-    const marker = `<!-- watch-pr:${answer.id} -->`;
-    const entry = `](${thread.url})\n\n${answer.body}\n${marker}`;
+    const marker = `\n\n<!-- watch-pr:${answer.id} -->`;
+    // Keep an unterminated fence or other block inside its own answer.
+    const entry = `](${thread.url})\n\n> ${answer.body.replaceAll(/\r\n?|\n/g, "$&> ")}${marker}`;
     if (body.includes(marker)) {
       if (!body.includes(entry)) {
         throw new QueryError(`Review summary already contains a different answer for ${answer.id}`);
       }
     } else {
+      added.push(answer.id);
       const location = thread.line === null ? "" : `:${thread.line}`;
       const label = (thread.path ?? "Finding").replaceAll(/[\\[\]]/g, "\\$&").replaceAll(/[\r\n]/g, " ");
       body += `\n\n[${label}${location}${entry}`;
     }
   }
-  return body;
+  return { body, added };
 }
 
 /**
@@ -270,7 +304,14 @@ export async function prepareSummary(client, plan, answers) {
     plan.roots.clear();
     return;
   }
-  const body = appendAnswers(previous?.body ?? `${SUMMARY_MARKER}\n## Review responses`, answers);
+  const { body, added } = appendAnswers(previous?.body ?? `${SUMMARY_MARKER}\n## Review responses`, answers);
+  // GitHub rejects longer comments: https://github.com/peter-evans/create-or-update-comment/issues/181
+  if (Array.from(body).length > 65_536) {
+    for (const threadId of added) {
+      plan.roots.delete(threadId);
+    }
+    return summary && { id, summary, body: summary.body };
+  }
   return { id, summary, body };
 }
 

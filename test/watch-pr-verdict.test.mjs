@@ -42,7 +42,7 @@ const BASE = "000000000000000000000000000000000000base";
  *   pullRequest?: PullRequest, fail?: Failure, defaultHead?: string, missingHeadRef?: boolean,
  *   issueComments?: unknown[], allIssueComments?: unknown[], issueCommentsHasPreviousPage?: boolean,
  *   comments?: IssueComment[], threads?: unknown[], dispositions?: Record<string, unknown[]>,
- *   summary?: { viewer?: string, preflight?: JsonObject, comments?: IssueComment[], confirmed?: boolean, lost?: boolean },
+ *   summary?: { viewer?: string, preflight?: JsonObject, comments?: IssueComment[], confirmed?: boolean, lost?: boolean, atResolve?: Record<string,IssueComment | null> },
  *   dispositionErrors?: Record<string, JsonObject>,
  *   workflowHistory?: Record<string, unknown[]>, workflowTrees?: Record<string, string | null>,
  *   workflows?: Workflows, workflowsByRevision?: Record<string, Workflows>, commitObjects?: JsonObject,
@@ -460,6 +460,17 @@ function summaryResponse(state, query, field) {
 }
 
 /** @param {Poll} state
+ * @param {Field} field
+ */
+function summaryAtResolve(state, field) {
+  const replacement = state.summary?.atResolve?.[field("id")];
+  if (replacement !== undefined) {
+    return replacement;
+  }
+  return (state.summary?.comments ?? state.comments)?.find((comment) => comment.id === field("summaryId"));
+}
+
+/** @param {Poll} state
  * @param {string} query
  * @param {Field} field
  * @param {CliCall[]} calls
@@ -474,7 +485,11 @@ function threadResponse(state, query, field, calls, input) {
     const priorLookups = calls.filter(
       (call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")),
     ).length;
-    return { data: { node: defined(state.dispositions)[id]?.[priorLookups - 1] ?? null } };
+    const node = defined(state.dispositions)[id]?.[priorLookups - 1] ?? null;
+    if (query.includes("summary:node(id:$summaryId)")) {
+      return { data: { node, summary: summaryAtResolve(state, field) } };
+    }
+    return { data: { node } };
   } else if (query.includes("updatePullRequest")) {
     if (!input || object(input.variables).id !== defined(state.pullRequest).id) {
       throw new Error("Expected the PR ID and updated body on stdin");
@@ -1031,6 +1046,7 @@ async function summaryBatch(state, inputFile) {
 
 await test("pr-threads --batch publishes linked bot answers once, appends across batches, and never clears unrelated comments", async () => {
   const a = summaryFinding("101");
+  a.item.body = "Fixed in abc1234.\n\n```js\nconst x = 1;\n";
   const b = summaryFinding("102", { ...reviewBot, login: "review-app[bot]" });
   const c = summaryFinding("103");
   const poll = summaryPoll([a, b]);
@@ -1044,9 +1060,11 @@ await test("pr-threads --batch publishes linked bot answers once, appends across
     assert.equal(receipt.reply, undefined);
   }
   const saved = defined(poll.summary?.comments?.[0]);
-  for (const { item, root } of [a, b]) {
-    assert.ok(saved.body.includes(`](${root.url})\n\n${item.body}`));
-  }
+  assert.ok(
+    saved.body.includes(
+      `](${a.root.url})\n\n> Fixed in abc1234.\n> \n> \`\`\`js\n> const x = 1;\n> \n\n<!-- watch-pr:PRRT_101 -->\n\n[src/app.ts:42](${b.root.url})`,
+    ),
+  );
   const next = summaryPoll([a, c]);
   const issue = {
     id: "IC_unrelated",
@@ -1062,7 +1080,11 @@ await test("pr-threads --batch publishes linked bot answers once, appends across
   const edited = defined(next.summary?.comments?.at(-1));
   assert.ok(edited.body.startsWith(saved.body));
   assert.equal(edited.body.split(a.root.url).length, 2);
-  assert.ok(edited.body.includes(c.item.body));
+  assert.ok(
+    edited.body.includes(
+      `](${c.root.url})\n\n> Fixed in abc1234.\n> \n> [Evidence](${summaryUrl}#issuecomment-4) for 103.`,
+    ),
+  );
   const retry = await summaryBatch({ ...next, comments: [edited] }, [c.item]);
   assert.equal(retry.code, 0, retry.out);
   assert.equal(retry.mutations.length, 1);
@@ -1075,6 +1097,49 @@ await test("pr-threads --batch publishes linked bot answers once, appends across
     objects(parseObject(listed.out).comments).map(({ id }) => id),
     ["IC_unrelated"],
   );
+});
+
+await test("pr-threads --batch leaves a thread open when the summary changes between resolutions", async () => {
+  const a = summaryFinding("1");
+  const b = summaryFinding("2");
+  const poll = summaryPoll([a, b]);
+  for (const replacement of [
+    null,
+    { id: "IC_summary", author: owner, body: "Edited concurrently", isMinimized: false },
+  ]) {
+    const result = await summaryBatch({ ...poll, summary: { atResolve: { PRRT_2: replacement } } }, [a.item, b.item]);
+    assert.equal(result.code, 7);
+    assert.deepEqual(
+      result.receipts.map(({ status, resolved }) => [status, resolved]),
+      [
+        ["ok", true],
+        ["partial", false],
+      ],
+    );
+    assert.equal(result.mutations.length, 2);
+  }
+});
+
+await test("pr-threads --batch uses inline replies for overflow without duplicating existing summary answers", async () => {
+  const a = summaryFinding("1");
+  const b = summaryFinding("2");
+  const poll = summaryPoll([a]);
+  const initial = await summaryBatch(poll, [a.item]);
+  assert.equal(initial.code, 0, initial.out);
+  const saved = defined(poll.summary?.comments?.[0]);
+  const full = { ...saved, body: saved.body.padEnd(65_536, "x") };
+  const next = { ...summaryPoll([b, a]), comments: [full] };
+  const result = await summaryBatch(next, [b.item, a.item]);
+  assert.equal(result.code, 0, result.out);
+  assert.equal(result.mutations.length, 3);
+  assert.match(defined(result.mutations[0]), /addPullRequestReviewThreadReply/);
+  assert.equal(object(defined(result.receipts[0]).reply).id, "PRRC_reply_1");
+  assert.equal(object(defined(result.receipts[1]).summary).id, full.id);
+  assert.equal(next.summary?.comments, undefined);
+  b.item.body = "🍎".repeat(10_000) + "x".repeat(50_000);
+  const unicode = await summaryBatch(summaryPoll([b]), [b.item]);
+  assert.equal(unicode.code, 0, unicode.out);
+  assert.match(defined(unicode.mutations[0]), /addComment/);
 });
 
 await test("pr-threads --batch keeps human, mixed, other-bot, and ongoing dialogue inline", async () => {
