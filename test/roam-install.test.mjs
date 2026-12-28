@@ -396,6 +396,12 @@ await test("duplicated copy forks with an inherited marker and conflicting manif
   const conflictUninstall = installRoamSkills({ source, target, uninstall: true });
   assert.deepEqual(conflictUninstall.removed, []);
   assert.deepEqual(conflictUninstall.skipped, [join(target, "demo"), fork]);
+  // Repeating uninstall or reinstalling must keep the conflicting manual copy protected.
+  const repeatUninstall = installRoamSkills({ source, target, uninstall: true });
+  assert.deepEqual(repeatUninstall.removed, []);
+  assert.deepEqual(repeatUninstall.skipped, [join(target, "demo"), fork]);
+  assert.deepEqual(installRoamSkills({ source, target, mode: "copy" }).conflicts, [join(target, "demo")]);
+  assert.match(readFileSync(join(target, "demo", "SKILL.md"), "utf8"), /manual\n$/);
 });
 
 await test("copy mode dereferences in-tree nested symlinks and rejects escaping, broken, or cyclic links", (t) => {

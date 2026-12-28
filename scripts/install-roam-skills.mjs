@@ -255,6 +255,31 @@ function backupPath(dest) {
 }
 
 /**
+ * @param {string} dest
+ * @returns {boolean}
+ */
+function hasMatchingCopyMarker(dest) {
+  const stat = lstatSync(dest, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isDirectory() && ownedMetadata(join(dest, marker))?.skill === basename(dest);
+}
+
+/**
+ * @param {string} dir
+ * @param {Manifest} entries
+ * @returns {void}
+ */
+function writeManifestFile(dir, entries) {
+  const stage = mkdtempSync(join(dir, ".pi-agent-skills-"));
+  try {
+    const metadata = join(stage, manifestName);
+    writeFileSync(metadata, JSON.stringify({ managedBy: owner, entries: Object.fromEntries(entries) }) + "\n");
+    renameSync(metadata, join(dir, manifestName));
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/**
  * @param {InstallResult} result
  * @param {boolean} dryRun
  * @param {ManifestState | undefined} manifestState
@@ -265,6 +290,7 @@ function uninstallEntries(result, dryRun, manifestState) {
     return;
   }
   const hasManifest = manifestState?.present === true;
+  let retainManifest = false;
   const entries = readdirSync(result.target).sort((a, b) => a.localeCompare(b, "en"));
   for (const name of entries) {
     if (name.startsWith(".")) {
@@ -273,6 +299,9 @@ function uninstallEntries(result, dryRun, manifestState) {
     const dest = join(result.target, name);
     const entry = existingEntry(dest, manifestState?.entries.get(name), hasManifest);
     if (entry !== "symlink" && entry !== "copy") {
+      if (hasManifest && hasMatchingCopyMarker(dest)) {
+        retainManifest = true;
+      }
       result.skipped.push(dest);
       continue;
     }
@@ -282,7 +311,11 @@ function uninstallEntries(result, dryRun, manifestState) {
     result.removed.push(dest);
   }
   if (!dryRun && manifestState !== undefined) {
-    rmSync(join(result.target, manifestName), { force: true });
+    if (retainManifest) {
+      writeManifestFile(result.target, new Map());
+    } else {
+      rmSync(join(result.target, manifestName), { force: true });
+    }
   }
 }
 
