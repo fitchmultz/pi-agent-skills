@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { BUNDLED_SKILLS_DIR, discoverBundledSkills } from "../durable/index.mjs";
 
@@ -57,14 +57,15 @@ function ownedMetadata(file) {
 }
 
 /**
+ * @typedef {{ entries: Manifest, present: boolean }} ManifestState
  * @param {string} file
- * @returns {Manifest | undefined}
+ * @returns {ManifestState | undefined}
  */
 function readManifest(file) {
   /** @type {Manifest} */
   const manifest = new Map();
   if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
-    return manifest;
+    return { entries: manifest, present: false };
   }
   const entries = ownedMetadata(file)?.entries;
   if (!isRecord(entries)) {
@@ -80,16 +81,18 @@ function readManifest(file) {
       manifest.set(name, { mode: "copy" });
     }
   }
-  return manifest;
+  return { entries: manifest, present: true };
 }
 
 /**
  * A link needs its own record: even a manual link to a bundled skill belongs to its creator.
+ * Copies require a matching skill name and must not contradict an existing manifest.
  * @param {string} dest
  * @param {ManagedEntry | undefined} recorded
+ * @param {boolean} hasManifest
  * @returns {Mode | "foreign" | "absent"}
  */
-function existingEntry(dest, recorded) {
+function existingEntry(dest, recorded, hasManifest) {
   const stat = lstatSync(dest, { throwIfNoEntry: false });
   if (stat === undefined) {
     return "absent";
@@ -98,7 +101,73 @@ function existingEntry(dest, recorded) {
     const link = resolve(dirname(dest), readlinkSync(dest));
     return recorded?.mode === "symlink" && link === recorded.target ? "symlink" : "foreign";
   }
-  return stat.isDirectory() && ownedMetadata(join(dest, marker)) !== undefined ? "copy" : "foreign";
+  if (!stat.isDirectory()) {
+    return "foreign";
+  }
+  const meta = ownedMetadata(join(dest, marker));
+  if (meta?.skill !== basename(dest)) {
+    return "foreign";
+  }
+  return !hasManifest || recorded?.mode === "copy" ? "copy" : "foreign";
+}
+
+/**
+ * @param {string} target
+ * @param {string} root
+ * @returns {boolean}
+ */
+function within(target, root) {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Validate nested symlinks before materializing a self-contained copy install.
+ * @param {string} skillReal
+ * @param {string} sourceReal
+ * @param {string} [current]
+ * @param {string} [logical]
+ * @param {ReadonlySet<string>} [ancestors]
+ * @returns {void}
+ */
+function validateCopyTree(
+  skillReal,
+  sourceReal,
+  current = skillReal,
+  logical = skillReal,
+  ancestors = new Set([skillReal]),
+) {
+  for (const entry of readdirSync(current)) {
+    const full = join(current, entry);
+    const virtual = join(logical, entry);
+    if (!included(skillReal, virtual)) {
+      continue;
+    }
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      const rel = relative(skillReal, virtual).split(sep).join("/");
+      let resolved;
+      try {
+        resolved = realpathSync(full);
+      } catch (error) {
+        throw new Error(`Broken symlink "${rel}" in skill "${basename(skillReal)}"`, { cause: error });
+      }
+      if (!within(resolved, skillReal) && !within(resolved, sourceReal)) {
+        throw new Error(`Symlink "${rel}" in skill "${basename(skillReal)}" points outside ${sourceReal}`);
+      }
+      if (lstatSync(resolved).isDirectory()) {
+        if (ancestors.has(resolved)) {
+          throw new Error(`Cyclic symlink "${rel}" in skill "${basename(skillReal)}"`);
+        }
+        validateCopyTree(skillReal, sourceReal, resolved, virtual, new Set([...ancestors, resolved]));
+      }
+    } else if (stat.isDirectory()) {
+      const dirReal = realpathSync(full);
+      if (!ancestors.has(dirReal)) {
+        validateCopyTree(skillReal, sourceReal, full, virtual, new Set([...ancestors, dirReal]));
+      }
+    }
+  }
 }
 
 /**
@@ -122,6 +191,7 @@ function included(source, file) {
 /**
  * Stage before replacing anything. Hidden siblings stay out of Roam's recursive scan.
  * @param {string} source
+ * @param {string} sourceRoot
  * @param {string} dest
  * @param {Mode} mode
  * @param {string | undefined} backup
@@ -129,7 +199,7 @@ function included(source, file) {
  * @param {Manifest} manifest
  * @returns {void}
  */
-function installEntry(source, dest, mode, backup, managed, manifest) {
+function installEntry(source, sourceRoot, dest, mode, backup, managed, manifest) {
   const dir = dirname(dest);
   mkdirSync(dir, { recursive: true });
   const stage = mkdtempSync(join(dir, ".pi-agent-skills-"));
@@ -139,7 +209,8 @@ function installEntry(source, dest, mode, backup, managed, manifest) {
       symlinkSync(source, next, process.platform === "win32" ? "junction" : "dir");
     } else {
       const real = realpathSync(source);
-      cpSync(real, next, { recursive: true, filter: (file) => included(real, file) });
+      validateCopyTree(real, sourceRoot);
+      cpSync(real, next, { recursive: true, dereference: true, filter: (file) => included(real, file) });
       writeFileSync(join(next, marker), JSON.stringify({ managedBy: owner, skill: basename(dest), source }) + "\n");
     }
     const metadata = join(stage, manifestName);
@@ -186,20 +257,21 @@ function backupPath(dest) {
 /**
  * @param {InstallResult} result
  * @param {boolean} dryRun
- * @param {Manifest | undefined} manifest
+ * @param {ManifestState | undefined} manifestState
  * @returns {void}
  */
-function uninstallEntries(result, dryRun, manifest) {
+function uninstallEntries(result, dryRun, manifestState) {
   if (!existsSync(result.target)) {
     return;
   }
+  const hasManifest = manifestState?.present === true;
   const entries = readdirSync(result.target).sort((a, b) => a.localeCompare(b, "en"));
   for (const name of entries) {
     if (name.startsWith(".")) {
       continue;
     }
     const dest = join(result.target, name);
-    const entry = existingEntry(dest, manifest?.get(name));
+    const entry = existingEntry(dest, manifestState?.entries.get(name), hasManifest);
     if (entry !== "symlink" && entry !== "copy") {
       result.skipped.push(dest);
       continue;
@@ -209,7 +281,7 @@ function uninstallEntries(result, dryRun, manifest) {
     }
     result.removed.push(dest);
   }
-  if (!dryRun && manifest !== undefined) {
+  if (!dryRun && manifestState !== undefined) {
     rmSync(join(result.target, manifestName), { force: true });
   }
 }
@@ -218,16 +290,18 @@ function uninstallEntries(result, dryRun, manifest) {
  * @param {InstallResult} result
  * @param {boolean} dryRun
  * @param {ReadonlySet<string>} replace
- * @param {Manifest} manifest
+ * @param {ManifestState} manifestState
  * @returns {void}
  */
-function installEntries(result, dryRun, replace, manifest) {
+function installEntries(result, dryRun, replace, manifestState) {
   const { source, target, mode } = result;
+  const { entries: manifest, present: hasManifest } = manifestState;
+  const sourceRoot = realpathSync(source);
   for (const { baseDir } of discoverBundledSkills({ skillsDir: source })) {
     const name = basename(baseDir);
     const dest = join(target, name);
     const recorded = manifest.get(name);
-    const entry = existingEntry(dest, recorded);
+    const entry = existingEntry(dest, recorded, hasManifest);
     if (entry === "foreign" && !replace.has(name)) {
       result.conflicts.push(dest);
       continue;
@@ -242,7 +316,7 @@ function installEntries(result, dryRun, replace, manifest) {
     }
     if (!dryRun) {
       manifest.set(name, mode === "symlink" ? { mode, target: baseDir } : { mode });
-      installEntry(baseDir, dest, mode, backup, entry === "copy" || entry === "symlink", manifest);
+      installEntry(baseDir, sourceRoot, dest, mode, backup, entry === "copy" || entry === "symlink", manifest);
     }
     (entry === "absent" ? result.installed : result.updated).push(dest);
   }

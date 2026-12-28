@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs, {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -361,6 +362,92 @@ await test("without a manifest, uninstall removes marked copies and preserves li
   assert.deepEqual(new Set(readdirSync(target)), new Set(["link", "mine"]));
   assert.ok(lstatSync(join(target, "link")).isSymbolicLink());
   assert.ok(existsSync(join(source, "link", "SKILL.md")));
+});
+
+await test("duplicated copy forks with an inherited marker and conflicting manifest entries are preserved", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  installRoamSkills({ source, target, mode: "copy" });
+  const fork = join(target, "my-demo");
+  cpSync(join(target, "demo"), fork, { recursive: true });
+  writeFileSync(join(fork, "SKILL.md"), "---\nname: my-demo\ndescription: Custom fork\n---\ncustom\n");
+  const withManifest = installRoamSkills({ source, target, uninstall: true });
+  assert.deepEqual(withManifest.removed, [join(target, "demo")]);
+  assert.deepEqual(withManifest.skipped, [fork]);
+  assert.match(readFileSync(join(fork, "SKILL.md"), "utf8"), /custom\n$/);
+
+  installRoamSkills({ source, target, mode: "copy" });
+  rmSync(join(target, manifest));
+  const withoutManifest = installRoamSkills({ source, target, uninstall: true });
+  assert.deepEqual(withoutManifest.removed, [join(target, "demo")]);
+  assert.deepEqual(withoutManifest.skipped, [fork]);
+  assert.match(readFileSync(join(fork, "SKILL.md"), "utf8"), /custom\n$/);
+
+  // Conflicting manifest record: manifest tracks a symlink, disk has a copy carrying a matching marker.
+  installRoamSkills({ source, target, mode: "symlink" });
+  rmSync(join(target, "demo"));
+  mkdirSync(join(target, "demo"), { recursive: true });
+  writeFileSync(join(target, "demo", "SKILL.md"), "---\nname: demo\ndescription: Replaced\n---\nmanual\n");
+  writeFileSync(
+    join(target, "demo", marker),
+    JSON.stringify({ managedBy: "@fitchmultz/pi-agent-skills", skill: "demo", source: join(source, "demo") }),
+  );
+  assert.deepEqual(installRoamSkills({ source, target, mode: "copy" }).conflicts, [join(target, "demo")]);
+  const conflictUninstall = installRoamSkills({ source, target, uninstall: true });
+  assert.deepEqual(conflictUninstall.removed, []);
+  assert.deepEqual(conflictUninstall.skipped, [join(target, "demo"), fork]);
+});
+
+await test("copy mode dereferences in-tree nested symlinks and rejects escaping, broken, or cyclic links", (t) => {
+  const { source, target } = fixture(t);
+  const shared = join(source, ".shared");
+  mkdirSync(join(shared, "lib"), { recursive: true });
+  writeFileSync(join(shared, "helper.mjs"), "export const ok = true;\n");
+  writeFileSync(join(shared, "lib", "nested.mjs"), "export const nested = 1;\n");
+  writeFileSync(join(shared, "lib", ".DS_Store"), "ignore");
+  const dir = dirname(skill(source, "demo"));
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  symlinkSync(join(shared, "helper.mjs"), join(dir, "scripts", "helper.mjs"));
+  symlinkSync(join(shared, "lib"), join(dir, "lib"), linkType);
+
+  installRoamSkills({ source, target, mode: "copy" });
+  rmSync(source, { recursive: true });
+  const helperDest = join(target, "demo", "scripts", "helper.mjs");
+  const nestedDest = join(target, "demo", "lib", "nested.mjs");
+  assert.equal(lstatSync(helperDest).isSymbolicLink(), false);
+  assert.equal(readFileSync(helperDest, "utf8"), "export const ok = true;\n");
+  assert.equal(lstatSync(join(target, "demo", "lib")).isSymbolicLink(), false);
+  assert.equal(readFileSync(nestedDest, "utf8"), "export const nested = 1;\n");
+  assert.equal(existsSync(join(target, "demo", "lib", ".DS_Store")), false);
+
+  // Out-of-tree symlink fails closed before publishing.
+  const outside = join(dirname(target), "secret.txt");
+  writeFileSync(outside, "secret");
+  const badOut = fixture(t);
+  const badOutDir = dirname(skill(badOut.source, "escape"));
+  symlinkSync(outside, join(badOutDir, "leak.txt"));
+  assert.throws(() => installRoamSkills({ source: badOut.source, target: badOut.target, mode: "copy" }), /outside/);
+  assert.equal(existsSync(join(badOut.target, "escape")), false);
+
+  // Broken symlink fails closed before publishing.
+  const badBroken = fixture(t);
+  const badBrokenDir = dirname(skill(badBroken.source, "broken"));
+  symlinkSync(join(badBrokenDir, "missing.txt"), join(badBrokenDir, "dangling.txt"));
+  assert.throws(
+    () => installRoamSkills({ source: badBroken.source, target: badBroken.target, mode: "copy" }),
+    /Broken symlink/,
+  );
+  assert.equal(existsSync(join(badBroken.target, "broken")), false);
+
+  // Cyclic directory symlink fails closed before publishing.
+  const badLoop = fixture(t);
+  const badLoopDir = dirname(skill(badLoop.source, "loop"));
+  symlinkSync(badLoopDir, join(badLoopDir, "again"), linkType);
+  assert.throws(
+    () => installRoamSkills({ source: badLoop.source, target: badLoop.target, mode: "copy" }),
+    /Cyclic symlink/,
+  );
+  assert.equal(existsSync(join(badLoop.target, "loop")), false);
 });
 
 await test("installer help is available from either flag", () => {
