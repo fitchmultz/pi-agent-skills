@@ -18,11 +18,11 @@ The stamp records the verified minimum official release and fork commit. The ski
 
 No other place records the pair. These places repeat a stamp value, and `npm test` fails when one of them differs from the stamp:
 
-| Place                                                                                                                                                          | Value                         |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table                 | Official release, fork commit |
-| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`, and `@earendil-works/pi-roam`     | Official release              |
-| Mentions of `Pi X.Y.Z` in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below | Official release              |
+| Place                                                                                                                                                                                                                                             | Value                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table                                                                                                    | Official release, fork commit |
+| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`, and `@earendil-works/pi-roam`                                                                                        | Official release              |
+| Repeated Pi floor idioms in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below: `Pi X.Y.Z`, `Pi X.Y.Z+`, `Pi ≥ X.Y.Z`, `Pi Roam X.Y.Z`, and `Pi X.Y.Z or later` | Official release              |
 
 `CHANGELOG.md`, `docs/evaluation-results.md`, and the prompts in `skills/pi-development/evals/*.json` keep the versions that they describe. The tests do not read them.
 
@@ -231,14 +231,14 @@ grep -rn 'someName' skills/pi-development
 
 Then apply the first case that fits:
 
-| The entry                                                                                                                                    | Change                                                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Makes a statement in the skill wrong                                                                                                         | Correct the statement.                                                                            |
-| Removes something that the skill names                                                                                                       | Remove the statement. Do not describe what the older host did.                                    |
-| Ships in official Pi something that the skill marks as fork-only, or lists in the "After" section of `references/current-version-hazards.md` | Move the statement to the shared contracts. Remove every `<!-- fork-only -->` mark from the fact. |
-| Adds or changes an API, event, setting, tool, or behavior that an extension author must know                                                 | Add it to the reference that owns the topic. `SKILL.md` lists the references and their topics.    |
-| Changes a minimum requirement                                                                                                                | Update the affected floor and its repeats.                                                        |
-| Affects no extension author                                                                                                                  | Change nothing. Record `no change needed` with a reason of a few words.                           |
+| The entry                                                                                                                                                     | Change                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Makes a statement in the skill wrong                                                                                                                          | Correct the statement.                                                                            |
+| Removes something that the skill names                                                                                                                        | Remove the statement. Do not describe what the older host did.                                    |
+| Ships in official Pi something that the skill marks as fork-only, or lists in the "Fork-only capabilities" section of `references/current-version-hazards.md` | Move the statement to the shared contracts. Remove every `<!-- fork-only -->` mark from the fact. |
+| Adds or changes an API, event, setting, tool, or behavior that an extension author must know                                                                  | Add it to the reference that owns the topic. `SKILL.md` lists the references and their topics.    |
+| Changes a minimum requirement                                                                                                                                 | Update the affected floor and its repeats.                                                        |
+| Affects no extension author                                                                                                                                   | Change nothing. Record `no change needed` with a reason of a few words.                           |
 
 Use the [compatibility checks](maintaining-skills.md#minimum-and-current-official-hosts) on the latest hosts to catch missing or newly shared facts. Check the host identities in the receipts. A passing check on the pinned SDK alone says nothing about newer hosts. Investigate any [fact failure](#answer-a-failure-of-the-check) before concluding that nothing changed.
 
@@ -251,7 +251,7 @@ Follow these rules for every statement that you write or keep:
 - Check the statement against the declaration or implementation at `$fork`, and at `v$official` when it covers official Pi. Check that it also holds at the corresponding stamped minimum. A changelog entry tells you where to look. It is not the evidence.
 - Say which host the statement covers: both, or the fork only. For a fork-only capability, keep or add the complete path for official Pi.
 - Mark each name, documentation file, and heading that only the fork has. [The fork-only mark](#the-fork-only-mark) gives the exact form.
-- Place a capability that `v$official` lacks by its origin. If `FORK.md` at `$fork` lists the capability, it belongs in "Fork-only capabilities". If not, the fork merged it from upstream before a release: it belongs in the "After" section, with its source cited as ``Upstream `<commit ID>` ``.
+- Place a capability that `v$official` lacks in "Fork-only capabilities" and cite its source: `FORK.md`, fork source, or fork changelog for fork-originated capabilities. Cite it as ``Upstream `<commit ID>` `` only when you verified the change in `earendil-works/pi` ahead of a release.
 - Keep `SKILL.md` below 500 lines. Put detail in the reference that owns the topic.
 - Keep each reference under roughly 40 KB for a single read. State each fact once in its owning surface reference. Use `references/current-version-hazards.md` only for the stamp and floors table, cross-cutting schema traps, and links to each surface.
 - When a fact that `skills/pi-development/evals/evals.json` expects has changed, correct that `expected_output`. Keep every evaluation ID. Keep the versions in prompts that describe a migration.
@@ -261,7 +261,7 @@ Record the change:
 1. Raise the patch number of `metadata.version` for a skill change. If the existing floors still hold, keep both stamp values and the SDK pin. Otherwise identify the required API, behavior or support decision and verify the new minimum in source. Update only the affected stamp value and its repeats. For example, a required fork API absent at `stamp_fork` can raise `fork-source` without changing the official SDK.
 2. Check the Component table in `references/current-version-hazards.md`. Update only affected rows. For an npm package, run `npm view <package> version`. For a Git package, read `package.json` on its default branch. For TypeBox, keep the `dependencies.typebox` reference and verify the installed copy against `packages/coding-agent/package.json` on each target.
 3. Only when raising the official floor, verify that the stamped fork already carries the required release and behavior. Check its `FORK.md`, `packages/coding-agent/package.json` and source. If it falls short, advance `fork-source` to a verified commit that meets the new minimum too. Do not claim support until both hosts qualify.
-4. For that official floor change, update the "After" heading, text, table header and link in "Targets and floors" to the new floor. Keep only rows still missing from official Pi. If no row remains, remove the section and link. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
+4. For that official floor change, update the "Targets and floors" table to the new floor. In "Fork-only capabilities", keep only differences still missing from official Pi, moving newly shared behavior to "Shared contracts"; if none remain, remove the section and its links. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
 
    ```bash
    npm install --ignore-scripts --save-dev --save-exact \

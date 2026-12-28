@@ -211,7 +211,7 @@ Run steps 2-8 in one persistent Bash process; their fenced blocks are sequential
      (
        set -e
        cd "$target_home/project"
-       target_env=("${clean_env[@]}" HOME="$target_home" PI_CODING_AGENT_DIR="$target_home/agent")
+       target_env=("${clean_env[@]}" HOME="$target_home" PI_CODING_AGENT_DIR="$target_home/agent" PI_OFFLINE=1)
        "${target_env[@]}" "$PI_BIN" --version
        "${target_env[@]}" "$PI_BIN" install -l --approve "$package_source"
        "${target_env[@]}" "$PI_BIN" list --approve
@@ -248,27 +248,36 @@ Run only the authorized actions, in order, and verify each before continuing:
 5. Create the GitHub Release from the matching changelog entry.
 6. Publish the exact retained artifact with the intended registry/account/package/version.
 
-Do not repack after step 3. Run the artifact-preparation shell before any push, release creation, or npm credential read. Set `AUTHORIZED_GIT_COMMIT`, `AUTHORIZED_GIT_TAG`, `AUTHORIZED_NPM_NAME`, `AUTHORIZED_NPM_VERSION`, `AUTHORIZED_NPM_TAG`, and `AUTHORIZED_NPM_ACCESS` (`default`, `public`, or `restricted`) from the explicit release authorization.
+Do not repack after step 3. Run the artifact-preparation shell before any push, release creation, or npm credential read. Set `AUTHORIZED_GIT_COMMIT` and `AUTHORIZED_GIT_TAG` from the explicit release authorization. Set `AUTHORIZED_NPM_NAME`, `AUTHORIZED_NPM_VERSION`, `AUTHORIZED_NPM_TAG`, and `AUTHORIZED_NPM_ACCESS` (`default`, `public`, or `restricted`) only when publishing to an authorized manual npm channel; these npm-only variables are not inputs for Git/GitHub-only delivery. Without them, the shell records source, tag, package identity, and tarball evidence without claiming a registry channel.
 
 ```bash
 (
   set -e
   : "${AUTHORIZED_GIT_COMMIT:?Set the explicitly authorized release commit}"
   : "${AUTHORIZED_GIT_TAG:?Set the explicitly authorized annotated git tag}"
-  : "${AUTHORIZED_NPM_NAME:?Set the explicitly authorized npm package name}"
-  : "${AUTHORIZED_NPM_VERSION:?Set the explicitly authorized npm version}"
-  : "${AUTHORIZED_NPM_TAG:?Set the explicitly authorized npm dist-tag}"
-  : "${AUTHORIZED_NPM_ACCESS:?Set default, public, or restricted}"
-  [[ "$AUTHORIZED_NPM_ACCESS" =~ ^(default|public|restricted)$ ]] || { printf 'invalid authorized npm access\n' >&2; exit 1; }
-  [[ "$AUTHORIZED_GIT_TAG" == "v$AUTHORIZED_NPM_VERSION" ]] || { printf 'git tag/version mismatch\n' >&2; exit 1; }
+  npm_published=0
+  if [[ -n "${AUTHORIZED_NPM_NAME:-}${AUTHORIZED_NPM_VERSION:-}${AUTHORIZED_NPM_TAG:-}${AUTHORIZED_NPM_ACCESS:-}" ]]; then
+    npm_published=1
+    : "${AUTHORIZED_NPM_NAME:?Set the explicitly authorized npm package name}"
+    : "${AUTHORIZED_NPM_VERSION:?Set the explicitly authorized npm version}"
+    : "${AUTHORIZED_NPM_TAG:?Set the explicitly authorized npm dist-tag}"
+    : "${AUTHORIZED_NPM_ACCESS:?Set default, public, or restricted}"
+    [[ "$AUTHORIZED_NPM_ACCESS" =~ ^(default|public|restricted)$ ]] || { printf 'invalid authorized npm access\n' >&2; exit 1; }
+    [[ "$AUTHORIZED_GIT_TAG" == "v$AUTHORIZED_NPM_VERSION" ]] || { printf 'git tag/version mismatch\n' >&2; exit 1; }
+  fi
 
   package_dir="$PWD"
+  package_name="${AUTHORIZED_NPM_NAME:-}"
+  package_version="${AUTHORIZED_NPM_VERSION:-}"
   actual_git_commit="$(git -C "$package_dir" rev-parse HEAD)"
   tag_git_commit="$(git -C "$package_dir" rev-parse "$AUTHORIZED_GIT_TAG^{commit}")"
   tag_object_type="$(git -C "$package_dir" cat-file -t "$AUTHORIZED_GIT_TAG")"
   [[ "$actual_git_commit" == "$AUTHORIZED_GIT_COMMIT" && "$tag_git_commit" == "$AUTHORIZED_GIT_COMMIT" && "$tag_object_type" == tag ]] || { printf 'release commit/tag mismatch\n' >&2; exit 1; }
   [[ -z "$(git -C "$package_dir" status --porcelain=v1 --untracked-files=all)" ]] || { printf 'working tree changed after release commit/tag\n' >&2; exit 1; }
-  registry="https://registry.npmjs.org/"
+  registry=""
+  if (( npm_published == 1 )); then
+    registry="https://registry.npmjs.org/"
+  fi
   NODE_BIN="$(command -v node)"
   NPM_BIN="$(command -v npm)"
   PI_BIN="${PI_TARGET_BINS[0]:?Set PI_TARGET_BINS to the resolved target launchers}"
@@ -302,11 +311,18 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
     CI=1
     NPM_CONFIG_USERCONFIG="$base_npmrc"
     NPM_CONFIG_GLOBALCONFIG="$global_npmrc"
-    NPM_CONFIG_REGISTRY="$registry"
     NPM_CONFIG_CACHE="$publish_home/.npm"
     GIT_CONFIG_GLOBAL=/dev/null
     GIT_CONFIG_NOSYSTEM=1
   )
+  if (( npm_published == 1 )); then
+    base_env+=( NPM_CONFIG_REGISTRY="$registry" )
+  fi
+  if (( npm_published == 0 )); then
+    package_name="$("${base_env[@]}" "$NODE_BIN" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).name' "$package_dir/package.json")"
+    package_version="$("${base_env[@]}" "$NODE_BIN" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version' "$package_dir/package.json")"
+  fi
+  [[ "$AUTHORIZED_GIT_TAG" == "v$package_version" ]] || { printf 'git tag/version mismatch\n' >&2; exit 1; }
 
   # shellcheck disable=SC2016 # JavaScript is intentionally single-quoted.
   "${base_env[@]}" "$NODE_BIN" -e '
@@ -323,17 +339,22 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
     }
   }
   inspect(config);
-  const actual = {
-    name: p.name,
-    version: p.version,
-    registry: (config.registry ?? "https://registry.npmjs.org/").replace(/\/+$/, ""),
-    tag: config.tag ?? "latest",
-    access: config.access ?? "default",
-  };
-  const expected = { name, version, registry: registry.replace(/\/+$/, ""), tag, access };
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`release identity mismatch: ${JSON.stringify({ actual, expected })}`);
-  console.log(JSON.stringify(actual));
-  ' "$package_dir/package.json" "$AUTHORIZED_NPM_NAME" "$AUTHORIZED_NPM_VERSION" "$registry" "$AUTHORIZED_NPM_TAG" "$AUTHORIZED_NPM_ACCESS"
+  if (p.name !== name || p.version !== version) throw new Error(`release identity mismatch: ${JSON.stringify({ actual: { name: p.name, version: p.version }, expected: { name, version } })}`);
+  if (registry !== "") {
+    const actual = {
+      name: p.name,
+      version: p.version,
+      registry: (config.registry ?? "https://registry.npmjs.org/").replace(/\/+$/, ""),
+      tag: config.tag ?? "latest",
+      access: config.access ?? "default",
+    };
+    const expected = { name, version, registry: registry.replace(/\/+$/, ""), tag, access };
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`release identity mismatch: ${JSON.stringify({ actual, expected })}`);
+    console.log(JSON.stringify(actual));
+  } else {
+    console.log(JSON.stringify({ name: p.name, version: p.version }));
+  }
+  ' "$package_dir/package.json" "${package_name:-}" "${package_version:-}" "${registry%/}" "${AUTHORIZED_NPM_TAG:-}" "${AUTHORIZED_NPM_ACCESS:-}"
 
   cd "$publish_home"
   pack_json="$publish_home/pack.json"
@@ -349,7 +370,7 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
     throw new Error("packed artifact identity or file manifest mismatch");
   }
   process.stdout.write(packed.filename);
-  ' "$pack_json" "$AUTHORIZED_NPM_NAME" "$AUTHORIZED_NPM_VERSION")"
+  ' "$pack_json" "$package_name" "$package_version")"
   [[ -f "$tarball" ]] || { printf 'packed tarball not found: %s\n' "$tarball" >&2; exit 1; }
   "${base_env[@]}" "$NODE_BIN" -e '
   const fs = require("node:fs");
@@ -360,7 +381,7 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
   const [packed] = records;
   if (records.length !== 1 || packed?.name !== name || packed.version !== version || !packed.filename || !Array.isArray(packed.files)) throw new Error("packed artifact identity or file manifest mismatch");
   console.log(JSON.stringify({ name: packed.name, version: packed.version, filename: packed.filename, files: packed.files.map(({ path, size, mode }) => ({ path, size, mode })) }, null, 2));
-  ' "$pack_json" "$AUTHORIZED_NPM_NAME" "$AUTHORIZED_NPM_VERSION"
+  ' "$pack_json" "$package_name" "$package_version"
 
   tarball_sha256="$("${base_env[@]}" "$NODE_BIN" -e '
   const fs = require("node:fs");
@@ -376,7 +397,7 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
       cd "$target_home/project"
       target_env=("${base_env[@]}" HOME="$target_home" PI_CODING_AGENT_DIR="$target_home/agent" PI_OFFLINE=1)
       "${target_env[@]}" "$PI_BIN" --version
-      "${target_env[@]}" "$PI_BIN" install -l --approve "npm:${AUTHORIZED_NPM_NAME}@file:${tarball}"
+      "${target_env[@]}" "$PI_BIN" install -l --approve "npm:${package_name}@file:${tarball}"
       "${target_env[@]}" "$PI_BIN" list --approve
       # REQUIRED: insert step 7 checks using "${target_env[@]}" "$PI_BIN".
       # Save this target's commands and outcomes; install/list alone cannot pass this gate.
@@ -394,8 +415,11 @@ Do not repack after step 3. Run the artifact-preparation shell before any push, 
   "${base_env[@]}" "$NODE_BIN" -e '
   const fs = require("node:fs");
   const [path, artifactId, name, version, registry, tag, access, gitCommit, gitTag, filename, sha256] = process.argv.slice(1);
-  fs.writeFileSync(path, JSON.stringify({ artifactId, name, version, registry, tag, access, gitCommit, gitTag, filename, sha256 }, null, 2) + "\n", { mode: 0o600 });
-  ' "$publish_home/release-evidence.json" "$artifact_id" "$AUTHORIZED_NPM_NAME" "$AUTHORIZED_NPM_VERSION" "${registry%/}" "$AUTHORIZED_NPM_TAG" "$AUTHORIZED_NPM_ACCESS" "$actual_git_commit" "$AUTHORIZED_GIT_TAG" "${tarball##*/}" "$tarball_sha256"
+  const evidence = registry === ""
+    ? { artifactId, name, version, gitCommit, gitTag, filename, sha256 }
+    : { artifactId, name, version, registry, tag, access, gitCommit, gitTag, filename, sha256 };
+  fs.writeFileSync(path, JSON.stringify(evidence, null, 2) + "\n", { mode: 0o600 });
+  ' "$publish_home/release-evidence.json" "$artifact_id" "${package_name:-}" "${package_version:-}" "${registry%/}" "${AUTHORIZED_NPM_TAG:-}" "${AUTHORIZED_NPM_ACCESS:-}" "$actual_git_commit" "$AUTHORIZED_GIT_TAG" "${tarball##*/}" "$tarball_sha256"
   # shellcheck disable=SC2034 # Read by the EXIT trap.
   cleanup_release_artifact=0
   printf 'RELEASE_ARTIFACT_DIR=%s\nRELEASE_TARBALL_SHA256=%s\nRELEASE_GIT_COMMIT=%s\nRELEASE_GIT_TAG=%s\n' "$publish_home" "$tarball_sha256" "$actual_git_commit" "$AUTHORIZED_GIT_TAG"
@@ -564,7 +588,7 @@ Verify public release/install/update behavior through another clean environment 
     mkdir -p "$target_home/project"
     (
       cd "$target_home/project"
-      target_env=("${verify_env[@]}" HOME="$target_home" PI_CODING_AGENT_DIR="$target_home/agent")
+      target_env=("${verify_env[@]}" HOME="$target_home" PI_CODING_AGENT_DIR="$target_home/agent" PI_OFFLINE=1)
       "${target_env[@]}" "$PI_BIN" --version > "$target_home/pi-version.log" 2>&1
       "${target_env[@]}" "$PI_BIN" install -l --approve "npm:${AUTHORIZED_NPM_NAME}@${AUTHORIZED_NPM_VERSION}" > "$target_home/pi-install.log" 2>&1
       "${target_env[@]}" "$PI_BIN" list --approve > "$target_home/pi-list.log" 2>&1
@@ -576,6 +600,14 @@ Verify public release/install/update behavior through another clean environment 
   cd "$verify_home"
   "${verify_env[@]}" "$NPM_BIN" view "${AUTHORIZED_NPM_NAME}@${AUTHORIZED_NPM_VERSION}" version readme keywords license author --json --registry="$registry" > "$verify_home/npm-version.json" 2> "$verify_home/npm-version.err"
   "${verify_env[@]}" "$NPM_BIN" view "$AUTHORIZED_NPM_NAME" dist-tags.latest --json --registry="$registry" > "$verify_home/npm-latest.json" 2> "$verify_home/npm-latest.err"
+  env -i PATH="$safe_path" "$NODE_BIN" -e '
+  const fs = require("node:fs");
+  const [path, version] = process.argv.slice(1);
+  const published = JSON.parse(fs.readFileSync(path, "utf8"));
+  if (!published || typeof published !== "object" || Array.isArray(published) || published.version !== version) {
+    throw new Error("published npm version mismatch before cleanup");
+  }
+  ' "$verify_home/npm-version.json" "$AUTHORIZED_NPM_VERSION"
 
   artifact_dir="$(env -i PATH="$safe_path" "$NODE_BIN" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$RELEASE_ARTIFACT_DIR")"
   temp_root="$(env -i PATH="$safe_path" "$NODE_BIN" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "${TMPDIR:-/tmp}")"

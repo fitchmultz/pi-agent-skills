@@ -1,7 +1,7 @@
 ---
 name: dogfood
-description: "Explore web apps, native macOS apps and terminal UIs for bugs and visual jank, or independently verify a changed user journey on the running product. Not code review, routine tests or fixes."
-compatibility: "Requires a browser or device tool (agent_browser, macuse on macOS, or a host equivalent) and image inspection. Cloudflare work uses configured cloudflare_api_docs/search/execute. VFR needs a browser tool supporting video recording and file/stdin capture (such as agent_browser), Python 3.9+, and FFmpeg 5.1+ on PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.fork and os.killpg). Optional deep analysis uses uv."
+description: "Hands-on exploratory QA of running web apps, native macOS apps and terminal UIs for bugs and visual jank, or independent verification of a changed user journey on the running product. Not code, design, or existing-evidence review (use ux-review), routine tests or fixes."
+compatibility: "Requires a browser or device tool (agent_browser, macuse on macOS, or a host equivalent) and image inspection. Cloudflare work uses configured cloudflare_api_docs/search/execute. VFR needs a browser tool supporting video recording and file/stdin capture (such as agent_browser), Python 3.9+, and FFmpeg 5.1+ on PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.killpg). Optional deep analysis uses uv."
 ---
 
 # Dogfood
@@ -9,6 +9,8 @@ compatibility: "Requires a browser or device tool (agent_browser, macuse on macO
 ## Goal
 
 Explore a user-facing product (web app, terminal UI, or native macOS desktop app) like a real user, find meaningful issues, and produce evidence the agent can inspect without asking the user to be its eyes.
+
+This skill is hands-on QA against a running product. For a read-only review of code, designs, plans, or existing evidence, use `ux-review` instead.
 
 ## Success criteria
 
@@ -102,7 +104,9 @@ When continuous video is unavailable, inspect sequential screenshots or app-prov
 
 Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` or the host's image-capable equivalent. Run `analyze-video.py` only for suspected transient defects or explicit requests.
 
-Read `references/vfr/terminal-tui.md` before terminal/TUI capture. The same verification and self-inspection contract applies.
+Read [references/vfr/terminal-tui.md](references/vfr/terminal-tui.md) before terminal/TUI capture. The same verification and self-inspection contract applies.
+
+After capture, follow [references/vfr/evidence-bundle.md](references/vfr/evidence-bundle.md) for review order, finding evidence, and confidence. Use [references/vfr/anomaly-detection.md](references/vfr/anomaly-detection.md) when tuning analyzer thresholds or building a stream watcher.
 
 If ffmpeg is unavailable, do not start recording. Install or update it when current or standing environment policy permits, then rerun preflight and continue recording only after it passes. If installation is prohibited or unavailable, continue with inspected screenshots only and state that motion confidence is low; do not imply that steady-state evidence proves flicker or streaming quality.
 

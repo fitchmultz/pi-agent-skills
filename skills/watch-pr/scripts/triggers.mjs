@@ -17,6 +17,7 @@
 
 // GitHub's default activity types for both pull request events.
 const DEFAULT_TYPES = ["opened", "synchronize", "reopened"];
+const DEFAULT_PATH_LIMIT = 300;
 const GLOB_META = /[*?+[\]!{}\\]/;
 
 /**
@@ -100,7 +101,7 @@ function branchMatches(filters, baseRef) {
  * @param {WorkflowDiff} diff
  * @returns {WorkflowTriggerResult}
  */
-function classifyPathsIgnore(filters, branch, { changedFiles, renamedFrom, pathLimit = 300 }) {
+function classifyPathsIgnore(filters, branch, { changedFiles, renamedFrom, pathLimit = DEFAULT_PATH_LIMIT }) {
   const paths =
     changedFiles !== undefined && renamedFrom !== undefined && renamedFrom.size > 0
       ? [...changedFiles, ...renamedFrom.values()]
@@ -152,21 +153,36 @@ function classifyEvent(filters, baseRef, diff) {
     return classifyPathsIgnore(filters, branch, diff);
   }
   if ("paths" in filters) {
-    const paths =
-      diff.changedFiles !== undefined && diff.renamedFrom !== undefined && diff.renamedFrom.size > 0
-        ? [...diff.changedFiles, ...diff.renamedFrom.values()]
-        : diff.changedFiles;
-    const patterns = strings(filters.paths, []);
-    if (
-      patterns.length > 0 &&
-      paths !== undefined &&
-      paths.every((path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))
-    ) {
-      return "never";
-    }
+    return classifyPaths(filters, branch, diff);
+  }
+  return branch === true ? "always" : "filtered";
+}
+
+/**
+ * @param {Record<string, unknown>} filters
+ * @param {boolean | null} branch
+ * @param {WorkflowDiff} diff
+ * @returns {WorkflowTriggerResult}
+ */
+function classifyPaths(filters, branch, { changedFiles, renamedFrom, pathLimit = DEFAULT_PATH_LIMIT }) {
+  const patterns = strings(filters.paths, []);
+  if (changedFiles === undefined || patterns.length === 0) {
     return "filtered";
   }
-  return branch === true && !("branches-ignore" in filters) ? "always" : "filtered";
+  const paths =
+    renamedFrom !== undefined && renamedFrom.size > 0 ? [...changedFiles, ...renamedFrom.values()] : changedFiles;
+  if (
+    branch === true &&
+    changedFiles.length <= pathLimit &&
+    !patterns.some((pattern) => pattern.startsWith("!")) &&
+    paths.some((path) => patterns.some((pattern) => matchSafePathPattern(path, pattern) === true))
+  ) {
+    return "always";
+  }
+  if (paths.every((path) => patterns.every((pattern) => matchSafePathPattern(path, pattern) === false))) {
+    return "never";
+  }
+  return "filtered";
 }
 
 /**

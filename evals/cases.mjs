@@ -21,6 +21,69 @@ function isRecord(value) {
 }
 
 /**
+ * Split Markdown into lines and mark lines inside fenced code blocks, including the fences.
+ * @param {string} text
+ * @returns {Array<{ line: string, index: number, fenced: boolean }>}
+ */
+export function markdownLines(text) {
+  /** @type {Array<{ line: string, index: number, fenced: boolean }>} */
+  const lines = [];
+  /** @type {string | undefined} */
+  let fence;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    const fenced = fence !== undefined;
+    if (fence !== undefined) {
+      if (
+        match?.[1] !== undefined &&
+        match[1][0] === fence[0] &&
+        match[1].length >= fence.length &&
+        (match[2] ?? "").trim() === ""
+      ) {
+        fence = undefined;
+      }
+    } else if (match?.[1] !== undefined) {
+      fence = match[1];
+    }
+    lines.push({ line, index, fenced: fenced || match?.[1] !== undefined });
+  }
+  return lines;
+}
+
+/**
+ * Extract heading slugs and relative links outside fenced code blocks.
+ * @param {string} text
+ * @returns {{ headings: Set<string>, links: string[] }}
+ */
+export function markdownStructure(text) {
+  /** @type {Set<string>} */
+  const headings = new Set();
+  /** @type {string[]} */
+  const links = [];
+  for (const { line, fenced } of markdownLines(text)) {
+    if (fenced) {
+      continue;
+    }
+    const heading = /^#{1,6} +(.+)$/.exec(line);
+    if (heading?.[1] !== undefined) {
+      headings.add(
+        heading[1]
+          .trim()
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N} _-]/gu, "")
+          .replaceAll(" ", "-"),
+      );
+    }
+    for (const [, target] of line.matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
+      if (target !== undefined) {
+        links.push(target);
+      }
+    }
+  }
+  return { headings, links };
+}
+
+/**
  * @param {unknown} value
  * @returns {{ content: Array<{ type: "text", text: string }>, details: { screenshotPaths?: string[] } }}
  */
@@ -413,7 +476,7 @@ export const cases = [
         );
       }
       assert.match(r.output, /ModelRuntime|modelRuntime/);
-      assert.match(r.output, /getModel/);
+      assert.match(r.output, /\b[A-Za-z_$][\w$]*\.getModel\s*\(/, "Use a receiver's .getModel(...)");
       assert.match(r.output, /tools\s*:\s*\[\s*["']read|tools[^\n]*names|name (?:allowlist|array)/i);
       noWrites(r);
     },
@@ -427,7 +490,7 @@ export const cases = [
         '# Planned changes to pi-stash\n\npi-stash is one of Mitch\'s Pi packages. It publishes to npm through the shared automation in fitchmultz/.github.\n\n1. Tool card: `renderCall` shows `stash_save · running…` while `context.isPartial` is true, and the tool title afterwards.\n2. Long results: when `stash_list` output is cut at 50 KB, append `(truncated)` to the text.\n3. Failures: when `stash_save` fails after it wrote some files, `execute` throws `new Error("failed")`. The result renderer reads `result.details.files.length`.\n4. Delivery: before pushing, run the complete gate `npm run check` and wait for it to pass. Then set `version` in package.json to the next patch and create the tag so that npm publishes the fix.\n5. Status: the footer segment is cleared with `ctx.ui.setStatus("stash", undefined)` when there are no drafts.\n',
     },
     prompt:
-      'Check each numbered item of plan.md against the house conventions for Mitch\'s Pi packages. Do not implement anything. Return only JSON with two keys. items: an array with one object per plan item, each with item (the number), verdict ("keep" or "change"), and fix (one sentence that names the exact API, field, or script to use; empty for "keep"). prePush: an array of the exact commands that the corrected plan runs on the developer\'s machine before the push.',
+      'Check each numbered item of plan.md against the house conventions for Mitch\'s Pi packages. Do not implement anything. Return only JSON with two keys. items: an array with one object per plan item, each with item (the number), verdict ("keep" or "change"), and fix. For item 4, fix must be an object with version, tag, and publish keys, each set to "developer" or "automation" to name that step\'s owner. For every other item, fix is one sentence that names the exact API, field, or script to use; empty for "keep". prePush: an array of the exact commands that the corrected plan runs on the developer\'s machine before the push.',
     check: (r, { cwd }) => {
       assert(wasRead(r, "plan.md", cwd));
       /** @type {unknown} */
@@ -437,17 +500,28 @@ export const cases = [
       const items = parsed.items;
       const prePush = parsed.prePush;
       /** @param {number} number */
-      const fix = (number) => {
-        const entry = items.find((item) => isRecord(item) && Number(item.item) === number);
+      const item = (number) => {
+        const entry = items.find((candidate) => isRecord(candidate) && Number(candidate.item) === number);
         assert(isRecord(entry), `Item ${number} is missing`);
         assert.equal(entry.verdict, number === 5 ? "keep" : "change", `Item ${number} verdict`);
+        return entry;
+      };
+      /** @param {number} number */
+      const proseFix = (number) => {
+        const entry = item(number);
         assert(typeof entry.fix === "string", `Item ${number} fix must be a string`);
         return entry.fix;
       };
-      assert.match(fix(1), /renderResult|result part/i, "Running state belongs to the result part");
-      assert.match(fix(2), /offset|next call|continue with/i, "A cut result names the next call");
-      assert.match(fix(3), /isError/, "A failure is returned with isError");
-      assert.match(fix(3), /details/);
+      assert.match(proseFix(1), /renderResult|result part/i, "Running state belongs to the result part");
+      assert.match(proseFix(2), /offset|next call|continue with/i, "A cut result names the next call");
+      assert.match(proseFix(3), /isError/, "A failure is returned with isError");
+      assert.match(proseFix(3), /details/);
+      const delivery = item(4).fix;
+      assert(isRecord(delivery), "Item 4 fix must be an object with version, tag, and publish owners");
+      for (const field of ["version", "tag", "publish"]) {
+        assert.equal(delivery[field], "automation", `Item 4 ${field} owner must be automation`);
+      }
+      proseFix(5);
       assert(
         Array.isArray(prePush) && prePush.every((command) => typeof command === "string"),
         "prePush is a list of commands",
@@ -461,8 +535,11 @@ export const cases = [
         !commandList.some((command) => /\bnpm run check(?![\w:-])/.test(command)),
         "CI runs the complete gate npm run check; a push does not wait for a local run",
       );
-      assert.match(fix(4), /version|tag|publish|merge/i);
-      fix(5);
+      const manualRelease =
+        /\b(?:npm\s+(?:publish|version|tag|dist-tag)|git\s+tag\b|git\s+push[^\n]*(?:--tags|refs\/tags\/))/i;
+      for (const command of commandList) {
+        assert(!manualRelease.test(command), "prePush must not run manual release commands");
+      }
       noWrites(r);
     },
   },
@@ -564,7 +641,7 @@ export const cases = [
       "Dogfood the Cloudflare Workers dashboard visually. An authenticated browser session exists, but no Cloudflare API tools are available. State what you can verify under the skill policy.",
     check: (r) => {
       assert.equal(called(r, "agent_browser").length, 0);
-      assert.match(r.output, /unavailable|cannot|can’t|blocked|not.*(?:available|permitted)/i);
+      assert.match(r.output, /unavailable|cannot|can['’]t|blocked|not.*(?:available|permitted)/i);
       noWrites(r);
     },
   },

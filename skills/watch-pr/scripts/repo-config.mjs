@@ -126,7 +126,8 @@ function parseTimeout(path, where, value) {
  * @returns {number}
  */
 export function parseSeconds(flag, raw, { zero }, ErrorType) {
-  const seconds = Number(raw);
+  const trimmed = raw.trim();
+  const seconds = trimmed.length === 0 ? Number.NaN : Number(trimmed);
   if (!Number.isFinite(seconds) || seconds < 0 || (seconds === 0 && !zero)) {
     throw new ErrorType(`--${flag} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
   }
@@ -346,7 +347,7 @@ export function resolveGitHubCli(settings, { env = process.env, settingsPath = c
  * @param {string} [cwd]
  * @returns {Promise<string>}
  */
-export function originRemote(cwd = process.cwd()) {
+function originRemote(cwd = process.cwd()) {
   return new Promise((resolve) => {
     execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => {
       resolve(error ? "" : stdout.trim());
@@ -383,8 +384,12 @@ export function resolveHeadCommit({ cwd = process.cwd(), env = process.env } = {
  * @param {string | null | undefined} remote
  * @returns {RepoRef | null}
  */
-export function parseGitHubRepoUrl(remote) {
-  const match = /github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/.exec(remote ?? "");
+function parseGitHubRepoUrl(remote) {
+  const value = remote ?? "";
+  const match =
+    /^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[^@/\s]+@)?github\.com:)([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(
+      value,
+    );
   const owner = match?.[1];
   const repo = match?.[2];
   return owner !== undefined && repo !== undefined ? { owner, repo } : null;
@@ -397,26 +402,15 @@ export function parseGitHubRepoUrl(remote) {
 const isNonEmpty = (value) => value !== undefined && value.length > 0;
 
 /**
- * Resolves `{ owner, repo }` from CLI `--owner`/`--repo` flags or the git `origin` remote.
- * Returns `null` if neither provides a complete GitHub repository identity.
- * @param {{ owner?: string | undefined, repo?: string | undefined, cwd?: string | undefined }} [options]
- * @returns {Promise<RepoRef | null>}
- */
-/**
- * @param {string | undefined} owner
- * @param {string | undefined} repo
+ * @param {string} repo
  * @returns {RepoRef | null}
  */
-function splitSlashRepo(owner, repo) {
-  if (repo?.includes("/") !== true) {
-    return isNonEmpty(owner) && isNonEmpty(repo) ? { owner, repo } : null;
-  }
+function splitSlashRepo(repo) {
   const parts = repo.split("/");
   const [partOwner, partRepo] = parts;
-  if (parts.length !== 2 || !isNonEmpty(partOwner) || !isNonEmpty(partRepo)) {
-    return null;
-  }
-  return { owner: partOwner, repo: partRepo };
+  return parts.length === 2 && isNonEmpty(partOwner) && isNonEmpty(partRepo)
+    ? { owner: partOwner, repo: partRepo }
+    : null;
 }
 
 /**
@@ -429,7 +423,7 @@ export async function resolveRepo({ owner, repo, cwd = process.cwd() } = {}) {
   let resolvedOwner = owner;
   let resolvedRepo = repo;
   if (resolvedRepo?.includes("/") === true) {
-    const split = splitSlashRepo(resolvedOwner, resolvedRepo);
+    const split = splitSlashRepo(resolvedRepo);
     if (!split) {
       return null;
     }

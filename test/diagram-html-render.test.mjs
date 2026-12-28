@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +21,7 @@ import { embedFonts, findChrome } from "../skills/diagram-creation/scripts/html_
 const skill = path.resolve(import.meta.dirname, "../skills/diagram-creation");
 const renderer = path.join(skill, "scripts/render_html.mjs");
 const verifier = path.join(skill, "scripts/verify_png.mjs");
+const fileOps = path.join(skill, "scripts/file_ops.mjs");
 const starter = path.join(skill, "assets/html-starter.html");
 const chrome = findChrome();
 if (process.env.CI !== undefined && process.env.CI.length > 0) {
@@ -108,11 +110,43 @@ await test("verify_png can be imported from node --input-type=module -", () => {
   assert.equal(result.stdout.trim(), "function");
 });
 
-await test("an explicit missing browser gives browserless fallback guidance", (t) => {
+await test("verify_png and file_ops document help on stdout and exit 2 on missing usage", () => {
+  /** @type {readonly (readonly [string, readonly string[]])[]} */
+  const helpCases = [
+    [verifier, ["-h"]],
+    [verifier, ["--help"]],
+    [fileOps, ["-h"]],
+    [fileOps, ["--help"]],
+  ];
+  for (const [script, args] of helpCases) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Usage:/);
+  }
+  const missingVerifyArgs = spawnSync(process.execPath, [verifier], { encoding: "utf8" });
+  assert.equal(missingVerifyArgs.status, 2);
+  assert.match(missingVerifyArgs.stderr, /Usage:/);
+  const missingFileOpsArgs = spawnSync(process.execPath, [fileOps, "rename", "only-one"], { encoding: "utf8" });
+  assert.equal(missingFileOpsArgs.status, 2);
+  assert.match(missingFileOpsArgs.stderr, /Usage:/);
+});
+
+await test("an explicit or environment browser path reports the bad path and fallback guidance", (t) => {
   const dir = workspace(t);
-  const result = run("--chrome", path.join(dir, "missing"), starter, path.join(dir, "out.png"));
+  const missing = path.join(dir, "missing");
+  const result = run("--chrome", missing, starter, path.join(dir, "out.png"));
   assert.notEqual(result.status, 0);
+  assert.ok(result.stderr.includes(missing), result.stderr);
   assert.match(result.stderr, /DIAGRAM_CHROME.*render_svg\.sh/);
+
+  const envMissing = path.join(dir, "env-missing");
+  const envResult = spawnSync(process.execPath, [renderer, starter, path.join(dir, "env.png")], {
+    encoding: "utf8",
+    env: { ...process.env, DIAGRAM_CHROME: envMissing },
+  });
+  assert.notEqual(envResult.status, 0);
+  assert.ok(envResult.stderr.includes(envMissing), envResult.stderr);
+  assert.match(envResult.stderr, /DIAGRAM_CHROME.*render_svg\.sh/);
 });
 
 await test("embedding the eight bundled fonts makes a standalone, idempotent HTML source", (t) => {
@@ -158,6 +192,11 @@ await test("embedFonts throws actionable guidance when bundled font assets are m
   assert.match(missingLicense.stderr, /SVG-native/);
 
   copyFileSync(path.join(skill, "assets/fonts/OFL.txt"), path.join(isolatedFonts, "OFL.txt"));
+  const missingFontCss = runEmbed();
+  assert.notEqual(missingFontCss.status, 0);
+  assert.match(missingFontCss.stderr, /fonts\.css/);
+  assert.match(missingFontCss.stderr, /--embed-fonts/);
+  assert.match(missingFontCss.stderr, /SVG-native/);
   copyFileSync(path.join(skill, "assets/fonts/fonts.css"), path.join(isolatedFonts, "fonts.css"));
   const missingWoff2 = runEmbed();
   assert.notEqual(missingWoff2.status, 0);
@@ -174,6 +213,9 @@ await test(
     const output = path.join(dir, "flow.png");
     const review = path.join(dir, "flow-review");
     render("--preview-width", "937", starter, output);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(review).mode & 0o777, 0o700);
+    }
     const images = readdirSync(review).sort();
     assert.deepEqual(images, ["crop-r01-c01-x0-y0-1900x880.png", "crop-r01-c02-x500-y0-1900x880.png", "preview.png"]);
     const sizes = verify(output, ...images.map((name) => path.join(review, name)));
@@ -276,6 +318,70 @@ await test("a node clipping its own content fails even when it fits inside the c
   const allowed = render("--allow-overflow", "--no-review-images", input, output);
   assert.match(allowed.stderr, /Warning: Canvas overflow: #worker/);
   assert.deepEqual(verify(output), ["400 180"]);
+});
+
+await test("HTML geometry rejects invalid selectors, negative origins and clipped left or top children", live, (t) => {
+  const dir = workspace(t);
+  const input = path.join(dir, "geom.html");
+  const output = path.join(dir, "geom.png");
+  const base = "<!doctype html><style>body { margin: 0 }</style>";
+
+  writeFileSync(input, `${base}<main class="canvas" style="width:120px;height:80px"></main>`);
+  let result = run("--selector", "[", "--no-review-images", input, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Invalid selector/);
+
+  writeFileSync(
+    input,
+    `${base}<main class="canvas" style="width:120px;height:80px;margin-left:-10px;margin-top:-10px"></main>`,
+  );
+  result = run("--no-review-images", input, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /negative page coordinates/);
+
+  writeFileSync(
+    input,
+    `${base}<main class="canvas" style="position:relative;width:200px;height:120px">
+    <div class="node" id="clipped" style="position:absolute;left:40px;top:40px;width:100px;height:60px;overflow:hidden">
+      <span style="display:block;margin-left:-12px">Label</span>
+    </div></main>`,
+  );
+  result = run("--no-review-images", input, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /#clipped clips content at its left or top edge/);
+
+  writeFileSync(
+    input,
+    `${base}<main class="canvas" style="position:relative;width:200px;height:120px">
+    <div class="node" id="flat" style="position:absolute;left:40px;top:40px;width:100px;height:60px">
+      <span style="display:block;margin-left:-12px">Badge</span>
+    </div></main>`,
+  );
+  result = run("--no-review-images", input, output);
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+  writeFileSync(
+    input,
+    `${base}<main class="canvas" style="position:relative;width:200px;height:120px">
+    <div class="node" id="nonpainted" style="position:absolute;left:40px;top:40px;width:100px;height:60px;overflow:hidden">
+      <span style="display:block;margin-left:-12px;visibility:hidden">Hidden</span>
+      <span style="display:block;margin-left:-12px;opacity:0">Transparent</span>
+      <div style="opacity:0"><span style="display:block;margin-left:-12px">Nested</span></div>
+    </div></main>`,
+  );
+  result = run("--no-review-images", input, output);
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+  writeFileSync(
+    input,
+    `${base}<main class="canvas" style="position:relative;width:200px;height:120px">
+    <div class="node" id="aria-clipped" style="position:absolute;left:40px;top:40px;width:100px;height:60px;overflow:hidden">
+      <span aria-hidden="true" style="display:block;margin-left:-12px">Icon</span>
+    </div></main>`,
+  );
+  result = run("--no-review-images", input, output);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /#aria-clipped clips content at its left or top edge/);
 });
 
 await test("single-crop HTML review reuses the rendered PNG bytes without another capture", live, (t) => {

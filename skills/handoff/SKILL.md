@@ -1,15 +1,17 @@
 ---
 name: handoff
-description: "Write a paste-ready continuation or bounded delegation prompt (/skill:handoff on coding-agent hosts, or @handoff or plain-language requests on other hosts). Use continue or delegate as a mode, not a separate slash command. Does not launch another agent."
+description: "Write a paste-ready continuation or bounded delegation prompt. On coding-agent hosts use /skill:handoff continue ... or /skill:handoff delegate ... (continue and delegate are modes, not separate slash commands); on Roam use @handoff; elsewhere request it in plain language. Does not launch another agent."
 ---
 
 # Handoff
 
-Output only a self-contained handoff the user can paste verbatim, without code fences or commentary unless the user explicitly asks for surrounding explanation. Address the receiving agent directly in second-person imperative voice, as if the user is instructing it.
+Output only a self-contained handoff the user can paste verbatim, without code fences or commentary unless the user explicitly asks for surrounding explanation. Put any requested explanation before the handoff block; in continuation mode, the handoff block still ends at the `---` separator. Address the receiving agent directly in second-person imperative voice, as if the user is instructing it.
 
 Use the current conversation, decisions, constraints, repo state, and evidence. If earlier decisions fell out of active context after compaction, rollover, or a Durable or Roam reset, inspect available `history` or `notes` tools first when present rather than guessing. Preserve relevant user and communication preferences. Summarize useful state, not the transcript or abandoned branches. Distinguish observed facts, user decisions, assumptions, and proposed next steps; never turn a proposal into authorization.
 
 ## Choose the mode
+
+On coding-agent hosts, invoke `/skill:handoff continue ...` or `/skill:handoff delegate ...`; `continue` and `delegate` are modes, not separate slash commands. On Roam use `@handoff`; on Durable and other hosts, make a plain-language request.
 
 Obey an explicit mode. Otherwise infer:
 

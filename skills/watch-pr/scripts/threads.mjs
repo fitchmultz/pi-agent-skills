@@ -145,13 +145,42 @@ const LINE_START_MARKUP = new RegExp(
 );
 const LINE_START_COLON = new RegExp(`^[^\\w\\n]{0,24}(${TAG_ALT})\\s*(?::|[·•]\\s*(?:${TAG_ALT})(?![a-z0-9-]))`, "im");
 const COMPOUND_TAG = /(?:`|\*\*|__)(fix-if-cheap|next-action)(?:`|\*\*|__)/i;
+const CURSOR_SEVERITY_HEADING = new RegExp(
+  `^[^\\w\\n]{0,24}(?:\\*\\*|__)\\s*(${TAG_ALT})\\s+severity\\s*(?:\\*\\*|__)\\s*(?:[:—–\\-|·•.]|$)`,
+  "im",
+);
 
 /**
  * @param {string} text
  * @param {number} max
  * @returns {string}
  */
-const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+export const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} obj
+ * @param {readonly string[]} keys
+ * @returns {Record<string, unknown> | undefined}
+ */
+export function nestedRecord(obj, keys) {
+  /** @type {unknown} */
+  let current = obj;
+  for (const key of keys) {
+    if (!isRecord(current)) {
+      return;
+    }
+    current = current[key];
+  }
+  return isRecord(current) ? current : undefined;
+}
 
 /**
  * Strips HTML comments and tags and collapses whitespace for single-line display.
@@ -159,7 +188,7 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` 
  * @param {number} [maxLength]
  * @returns {string}
  */
-export function cleanSnippet(body, maxLength = 200) {
+function cleanSnippet(body, maxLength = 200) {
   const cleaned = (body ?? "")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<[^>]*>/g, "")
@@ -205,7 +234,7 @@ export function parseSeverity(body) {
   if (badgeTag !== undefined && badgeTag.length > 0) {
     return badgeTag.toLowerCase();
   }
-  return firstMatchTag([LINE_START_MARKUP, LINE_START_COLON, COMPOUND_TAG], plain);
+  return firstMatchTag([CURSOR_SEVERITY_HEADING, LINE_START_MARKUP, LINE_START_COLON, COMPOUND_TAG], plain);
 }
 
 /**
@@ -309,11 +338,6 @@ export function actionableThreads(allThreads, { prAuthor = null } = {}) {
   return { unresolved, resurfaced, all: [...unresolved, ...resurfaced] };
 }
 
-/**
- * @param {RawThreadComment} comment
- * @param {string | null} headSha
- * @returns {ThreadComment}
- */
 /**
  * @param {RawThreadComment} comment
  * @returns {string | null}
@@ -446,13 +470,17 @@ export function normalizeThread(node, headSha = null, { prAuthor = null } = {}) 
  * @param {boolean} onHead
  * @param {string | null} severity
  * @param {string | null} [createdAt]
+ * @param {boolean} [isOutdated]
  * @returns {string}
  */
-function formatThreadMeta(shortCommit, onHead, severity, createdAt = null) {
+function formatThreadMeta(shortCommit, onHead, severity, createdAt = null, isOutdated = false) {
   /** @type {string[]} */
   const tags = [];
   if (shortCommit !== null) {
     tags.push(`${shortCommit} ${onHead ? "head" : "older"}`);
+  }
+  if (isOutdated) {
+    tags.push("outdated");
   }
   if (createdAt !== null) {
     tags.push(createdAt);
@@ -476,10 +504,16 @@ export function formatVerdictThread(thread, maxExcerpt = 200) {
   const prefix = `  ${thread.path ?? "(no file)"}:${String(thread.line ?? "?")}`;
   if (thread.hasNewReply && thread.latestComment !== null) {
     const latest = thread.latestComment;
-    const meta = formatThreadMeta(latest.shortCommit, latest.onHead, latest.severity, latest.createdAt);
+    const meta = formatThreadMeta(
+      latest.shortCommit,
+      latest.onHead,
+      latest.severity,
+      latest.createdAt,
+      latest.isOutdated,
+    );
     return `${prefix} @${latest.author ?? "unknown"} [resolved, new reply]${meta}: ${cleanSnippet(latest.body, maxExcerpt)}`;
   }
-  const meta = formatThreadMeta(thread.shortCommit, thread.onHead, thread.severity);
+  const meta = formatThreadMeta(thread.shortCommit, thread.onHead, thread.severity, null, thread.isOutdated);
   return `${prefix} @${thread.author ?? "unknown"}${meta}: ${cleanSnippet(thread.body, maxExcerpt)}`;
 }
 
@@ -610,7 +644,10 @@ function isReplyComment(comment, prAuthor, textReviewerRules) {
   if (comment.isReviewFlag || isConfiguredTextReviewerComment(comment, textReviewerRules) || comment.isBot) {
     return false;
   }
-  return prAuthor === null || prAuthor.length === 0 || login(comment.author) === login(prAuthor);
+  if (comment.author === null || comment.author.length === 0) {
+    return false;
+  }
+  return prAuthor !== null && prAuthor.length > 0 && login(comment.author) === login(prAuthor);
 }
 
 /**
@@ -853,11 +890,6 @@ function formatCommitLabel(shortCommit, onHead, isOutdated) {
   return isOutdated ? "(outdated)" : "(no commit)";
 }
 
-/**
- * @param {ReviewThread} thread
- * @param {boolean} includeResolved
- * @returns {string[]}
- */
 /**
  * @param {ReviewThread} thread
  * @param {ThreadComment | ReviewThread} display

@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { after, test } from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { test } from "node:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { windowsInvocation } from "../skills/code-smells/scripts/structure.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("../skills/code-smells/scripts/structure.mjs", import.meta.url));
 const temporary = mkdtempSync(path.join(os.tmpdir(), "code-smells-structure-test-"));
 const tools = process.env.CODE_SMELLS_TOOLS_DIR ?? repoRoot;
-after(() => rmSync(temporary, { recursive: true, force: true }));
+process.on("exit", () => rmSync(temporary, { recursive: true, force: true }));
 
 /**
  * @typedef {{ path: string, sha256: string, status: string, encoding: string }} FixtureFile
@@ -347,6 +348,28 @@ function collect(input, name = "report", extra = []) {
   };
 }
 
+await test("Windows runs npm through Node without shell expansion", (t) => {
+  const npmCli = path.join(temporary, "npm-cli.js");
+  writeFileSync(npmCli, "console.log(JSON.stringify(process.argv.slice(2)));");
+  t.mock.property(process, "env", { ...process.env, npm_execpath: npmCli });
+  const args = ["install", "--prefix", String.raw`C:\R&D\%PATH% !tools!`];
+  const { executable, argv, options } = windowsInvocation("npm", args);
+  const result = spawnSync(executable, argv, { ...options, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), args);
+});
+
+await test("Windows batch invocation spec passes literal paths and empty PMD options via env", () => {
+  const directory = String.raw`C:\R&D\%PATH% !tools!`;
+  const { argv, options } = windowsInvocation("pmd", [directory, "--skip-blocks-pattern", ""]);
+  assert.ok(argv.includes("/v:off"));
+  assert.equal(argv.at(-1), '"pmd.bat %CODE_SMELLS_ARGS%"');
+  assert.equal(options.env?.CODE_SMELLS_ARGS, `"${directory}" "--skip-blocks-pattern" ""`);
+  for (const invalid of ['a"b', "a\rb", "a\nb"]) {
+    assert.throws(() => windowsInvocation("pmd", [invalid]), /quotes or line breaks/);
+  }
+});
+
 // Contract: source-attributed gaps must not turn malformed/unresolved modules into
 // a clean graph; SCCs must retain all real members and edges, including aliases.
 await test("CLI retains complete cyclic components and exposes parser/resolver gaps", () => {
@@ -367,7 +390,7 @@ await test("CLI retains complete cyclic components and exposes parser/resolver g
   });
   writeFileSync(path.join(input.directory, "outside.ts"), "export const outside = 1;\n");
   const tsconfig = path.join(input.root, "tsconfig.json");
-  writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@/*": ["./*"] } } }));
+  writeFileSync(tsconfig, JSON.stringify({ files: [], compilerOptions: { paths: { "@/*": ["./*"] } } }));
   const result = collect(input, "report", ["--tsconfig", tsconfig]);
   assert.equal(result.status, 2, result.stderr);
   assert.ok(result.report !== null);
@@ -524,6 +547,14 @@ await test("CLI keeps large files, every clone occurrence, languages, unusual pa
   assert.equal(clones.coverage.analyzed, input.files.length - 3);
   assert.equal(clones.coverage.errors, 1);
   assert.ok((clones.coverage.cloneGroups ?? 0) > 4); // Trivial token groups were not screened away.
+  /** @type {unknown} */
+  const rawReport = JSON.parse(readFileSync(path.join(result.output, "structure.json"), "utf8"));
+  const toolVersion = expectString(
+    expectRecord(expectRecord(expectRecord(rawReport, "report").duplicates, "duplicates").tool, "tool").version,
+    "tool.version",
+  );
+  assert.match(toolVersion, /^\d+\.\d+\.\d+/);
+  assert.equal(toolVersion, clones.groups[0]?.pmdVersion);
 });
 
 // Contract: an evidence invocation cannot replace prior reports or read a path
@@ -562,4 +593,178 @@ await test("CLI preserves existing outputs and refuses stale or escaping invento
   assert.equal(escape.status, 1);
   assert.match(escape.stderr, /Invalid or duplicate inventory path/);
   assert.ok(!readdirSync(input.directory).includes("escape"));
+});
+
+await test("CLI flags a missing TS config base even if the alias still resolves to a fallback", () => {
+  const input = fixture("resolver", {
+    "index.ts": 'import "@app/config";\n',
+    "config.ts": "export const value = 1;\n",
+    "config.native.ts": 'import "./index";\n',
+  });
+  const tsconfig = path.join(input.root, "tsconfig.json");
+  const options = ["--tsconfig", tsconfig];
+  writeFileSync(
+    tsconfig,
+    JSON.stringify({ extends: "./base.json", compilerOptions: { paths: { "@app/*": ["./*"] } } }),
+  );
+  const missing = collect(input, "missing", options);
+  assert.equal(missing.status, 2, missing.stderr);
+  assert.deepEqual(missing.report?.graph.graph["index.ts"], ["config.ts"]);
+  assert.match(missing.report.graph.parseErrors[0]?.error ?? "", /base\.json/);
+
+  writeFileSync(
+    path.join(input.root, "base.json"),
+    JSON.stringify({ compilerOptions: { moduleSuffixes: [".native", ""] } }),
+  );
+  const valid = collect(input, "valid", options);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(valid.report?.graph.graph["index.ts"], ["config.native.ts"]);
+  assert.equal(valid.report.graph.cyclicComponents.length, 1);
+});
+
+// Contract: modern JS/TS extensions, CJS script parsing, bare npm imports,
+// UTF-16 snapshots, uppercase extensions and docs/config files are classified correctly.
+await test("CLI handles modern module extensions, script-mode CJS, bare imports, UTF-16, and non-source files", () => {
+  const input = fixture("modern", {
+    "a.mts": 'import { b } from "./b.cts"; export const a = b;\n',
+    "b.cts": 'import { a } from "./a.mts"; export const b = a;\n',
+    "ret.cjs": 'return require("./target.js");\n',
+    "topreturn.js": 'return require("./target.js");\n',
+    "with.js": 'with (globalThis) { require("./target.js"); }\n',
+    "target.js": 'require("./ret.cjs");\n',
+    "shadowed.js": "export const value = 1;\n",
+    "importer.js": 'import "shadowed";\n',
+    "amd.js": 'define(["modules/util"], function (util) { return util; });\n',
+    "modules/util.js": 'define(["amd"], function (amd) { return amd; });\n',
+    ".env.js": 'import "./target.js";\n',
+    "example.mdx": 'import Target from "./target.js";\n\n<Target />\n',
+    "UPPER.JS": 'import "./target.js";\n',
+    "HEADER.H": "int bill(int price) { return price; }\n",
+    "utf16.js": "",
+  });
+  const utf16Source = 'import "./target.js";\n';
+  const utf16Bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(utf16Source, "utf16le")]);
+  writeFileSync(path.join(input.root, "utf16.js"), utf16Bytes);
+  const utf16File = input.files.find((file) => file.path === "utf16.js");
+  assert.ok(utf16File !== undefined);
+  utf16File.sha256 = createHash("sha256").update(utf16Bytes).digest("hex");
+  utf16File.encoding = "utf-16";
+  writeFileSync(input.inventory, JSON.stringify({ root: input.root, scopes: ["."], files: input.files }));
+
+  const result = collect(input, "modern-report", ["--cpd-language", "H=cpp"]);
+  assert.equal(result.status, 2, result.stderr);
+  assert.ok(result.report !== null);
+  const graph = result.report.graph;
+  assert.equal(graph.status, "partial");
+  assert.deepEqual(graph.parseErrors, []);
+  assert.deepEqual(graph.unresolvedImports, [{ path: "importer.js", specifier: "shadowed" }]);
+  assert.deepEqual(graph.graph["a.mts"], ["b.cts"]);
+  assert.deepEqual(graph.graph["b.cts"], ["a.mts"]);
+  assert.deepEqual(graph.graph["ret.cjs"], ["target.js"]);
+  assert.deepEqual(graph.graph["topreturn.js"], ["target.js"]);
+  assert.deepEqual(graph.graph["with.js"], ["target.js"]);
+  assert.deepEqual(graph.graph["amd.js"], ["modules/util.js"]);
+  assert.deepEqual(graph.graph["modules/util.js"], ["amd.js"]);
+  assert.deepEqual(graph.graph[".env.js"], ["target.js"]);
+  assert.deepEqual(graph.graph["UPPER.JS"], ["target.js"]);
+  assert.deepEqual(graph.graph["utf16.js"], ["target.js"]);
+  assert.deepEqual(
+    graph.unsupported.map((file) => file.path),
+    ["example.mdx", "HEADER.H"],
+  );
+  const clones = result.report.duplicates;
+  const typescript = clones.groups.find((group) => group.language === "typescript");
+  assert.ok(typescript !== undefined);
+  assert.ok(typescript.files.some((file) => file.path === "a.mts"));
+  assert.ok(typescript.files.some((file) => file.path === "b.cts"));
+  const ecmascript = clones.groups.find((group) => group.language === "ecmascript");
+  assert.ok(ecmascript !== undefined);
+  assert.ok(ecmascript.files.some((file) => file.path === ".env.js"));
+  assert.ok(clones.unsupported.some((file) => file.path === "example.mdx"));
+  assert.ok(ecmascript.files.some((file) => file.path === "UPPER.JS"));
+  assert.ok(ecmascript.files.some((file) => file.path === "utf16.js"));
+  const cpp = clones.groups.find((group) => group.language === "cpp");
+  assert.ok(cpp !== undefined);
+  assert.ok(cpp.files.some((file) => file.path === "HEADER.H"));
+});
+
+await test("CLI excludes docs and config files from unsupported coverage gaps", () => {
+  const input = fixture("docs-config", {
+    "index.js": "export const ok = 1;\n",
+    "README.md": "# Project\n",
+    "package.json": '{"name":"fixture"}\n',
+    ".github/workflows/ci.yml": "name: ci\n",
+    ".gitignore": "node_modules\n",
+  });
+  const result = collect(input, "docs-report");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.report !== null);
+  assert.equal(result.report.status, "complete");
+  assert.deepEqual(result.report.graph.unsupported, []);
+  assert.deepEqual(result.report.duplicates.unsupported, []);
+});
+
+await test("CLI reports config read errors and preserves output and inventory path checks", () => {
+  const input = fixture("setup", { "index.js": "export const ok = 1;\n" });
+  const help = spawnSync(process.execPath, [script, "-h"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node structure\.mjs/);
+  assert.equal(help.stderr, "");
+
+  const missing = collect(input, "missing-tsconfig", ["--tsconfig", path.join(input.directory, "missing.json")]);
+  assert.equal(missing.status, 2, missing.stderr);
+  assert.match(missing.report?.graph.parseErrors[0]?.error ?? "", /missing\.json/);
+
+  const toolsFile = path.join(input.directory, "tools-file");
+  writeFileSync(toolsFile, "not a directory\n");
+  const failedOutput = path.join(input.directory, "failed-setup");
+  const failed = spawnSync(
+    process.execPath,
+    [script, "--inventory", input.inventory, "--output", failedOutput, "--tools-dir", toolsFile],
+    { encoding: "utf8" },
+  );
+  assert.equal(failed.status, 1);
+  assert.equal(existsSync(failedOutput), false);
+
+  const existing = path.join(input.directory, "existing");
+  mkdirSync(existing);
+  const collision = collect(input, "existing");
+  assert.equal(collision.status, 1);
+  assert.match(collision.stderr, /already exists/);
+  assert.doesNotMatch(collision.stderr, /EEXIST/);
+
+  if (process.platform === "win32") {
+    writeFileSync(
+      input.inventory,
+      JSON.stringify({ root: input.root, files: [{ ...input.files[0], path: "..\\outside.js" }] }),
+    );
+    const backslash = collect(input, "backslash");
+    assert.equal(backslash.status, 1);
+    assert.match(backslash.stderr, /Invalid or duplicate inventory path/);
+    assert.equal(existsSync(path.join(input.directory, "backslash")), false);
+  } else {
+    const posixInput = fixture("posix-backslash", { "a\\b.js": "export const value = 1;\n" });
+    const posixResult = collect(posixInput, "posix-backslash-report");
+    assert.equal(posixResult.status, 0, posixResult.stderr);
+    assert.deepEqual(
+      posixResult.report?.files.map((file) => file.path),
+      ["a\\b.js"],
+    );
+  }
+});
+
+await test("CLI computes strongly connected components iteratively for deep import chains", () => {
+  const count = 1501;
+  /** @type {Record<string, string>} */
+  const sources = {};
+  for (let index = 0; index < count; index += 1) {
+    sources[`m${index}.js`] = index + 1 < count ? `import "./m${index + 1}.js";\n` : "export const end = true;\n";
+  }
+  const input = fixture("deep-chain", sources);
+  const result = collect(input, "deep-report");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.report !== null);
+  assert.equal(result.report.graph.coverage.nodes, count);
+  assert.equal(result.report.graph.coverage.edges, count - 1);
+  assert.deepEqual(result.report.graph.cyclicComponents, []);
 });

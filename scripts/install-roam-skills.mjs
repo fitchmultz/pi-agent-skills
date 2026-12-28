@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -74,12 +75,14 @@ function readManifest(file) {
   }
   for (const [name, entry] of Object.entries(entries)) {
     if (!isRecord(entry)) {
-      continue;
+      return;
     }
     if (entry.mode === "symlink" && typeof entry.target === "string") {
       manifest.set(name, { mode: "symlink", target: entry.target });
     } else if (entry.mode === "copy") {
       manifest.set(name, { mode: "copy" });
+    } else {
+      return;
     }
   }
   return { entries: manifest, present: true };
@@ -183,6 +186,14 @@ function included(source, file) {
 }
 
 /**
+ * @param {Manifest} entries
+ * @returns {string}
+ */
+function serializeManifest(entries) {
+  return `${JSON.stringify({ managedBy: owner, entries: Object.fromEntries(entries) })}\n`;
+}
+
+/**
  * Stage before replacing anything. Hidden siblings stay out of Roam's recursive scan.
  * @param {string} source
  * @param {string} sourceRoot
@@ -208,7 +219,7 @@ function installEntry(source, sourceRoot, dest, mode, backup, managed, manifest)
       writeFileSync(join(next, marker), JSON.stringify({ managedBy: owner, skill: basename(dest), source }) + "\n");
     }
     const metadata = join(stage, manifestName);
-    writeFileSync(metadata, JSON.stringify({ managedBy: owner, entries: Object.fromEntries(manifest) }) + "\n");
+    writeFileSync(metadata, serializeManifest(manifest));
     const previous = managed ? backupPath(dest) : backup;
     if (previous !== undefined) {
       renameSync(dest, previous);
@@ -273,7 +284,7 @@ function writeManifestFile(dir, entries) {
   const stage = mkdtempSync(join(dir, ".pi-agent-skills-"));
   try {
     const metadata = join(stage, manifestName);
-    writeFileSync(metadata, JSON.stringify({ managedBy: owner, entries: Object.fromEntries(entries) }) + "\n");
+    writeFileSync(metadata, serializeManifest(entries));
     renameSync(metadata, join(dir, manifestName));
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -358,6 +369,32 @@ function installEntries(result, dryRun, replace, manifestState) {
 }
 
 /**
+ * @param {string} target
+ * @param {string} source
+ * @param {"install" | "uninstall"} action
+ * @returns {void}
+ */
+function validateDirectories(target, source, action) {
+  const targetStat = statSync(target, { throwIfNoEntry: false });
+  if (targetStat !== undefined && !targetStat.isDirectory()) {
+    throw new Error(`Target is not a directory: ${target}`);
+  }
+  if (action !== "install") {
+    return;
+  }
+  const sourceStat = statSync(source, { throwIfNoEntry: false });
+  if (sourceStat === undefined) {
+    throw new Error(`Source directory does not exist: ${source}`);
+  }
+  if (!sourceStat.isDirectory()) {
+    throw new Error(`Source is not a directory: ${source}`);
+  }
+  if (existsSync(target) && realpathSync(target) === realpathSync(source)) {
+    throw new Error("Source and target must be different directories");
+  }
+}
+
+/**
  * Install or refresh the bundle, leaving other skills alone unless selected for backup and replacement.
  * @param {InstallOptions} [options]
  * @returns {InstallResult}
@@ -365,14 +402,13 @@ function installEntries(result, dryRun, replace, manifestState) {
 export function installRoamSkills(options = {}) {
   const target = resolve(options.target ?? join(homedir(), ".config", "pi", "skills"));
   const source = resolve(options.source ?? BUNDLED_SKILLS_DIR);
-  if (existsSync(target) && existsSync(source) && realpathSync(target) === realpathSync(source)) {
-    throw new Error("Source and target must be different directories");
-  }
+  const action = options.uninstall === true ? "uninstall" : "install";
   const mode = options.mode ?? "symlink";
   const dryRun = options.dryRun ?? false;
+  validateDirectories(target, source, action);
   /** @type {InstallResult} */
   const result = {
-    action: options.uninstall === true ? "uninstall" : "install",
+    action,
     mode,
     target,
     source,
@@ -386,6 +422,9 @@ export function installRoamSkills(options = {}) {
   const file = join(target, manifestName);
   const manifest = readManifest(file);
   if (result.action === "uninstall") {
+    if (manifest === undefined) {
+      throw new Error(`Cannot uninstall managed skills with an unreadable or unrecognized manifest: ${file}`);
+    }
     uninstallEntries(result, dryRun, manifest);
     return result;
   }
@@ -404,7 +443,11 @@ const usage = `Usage: node scripts/install-roam-skills.mjs [options]
   --uninstall              Remove only managed skills
   --dry-run                Preview changes without writing
   --json                   Print the result as JSON
-  -h, --help               Show this help`;
+  -h, --help               Show this help
+
+Examples:
+  node scripts/install-roam-skills.mjs
+  node scripts/install-roam-skills.mjs --replace watch-pr,dogfood`;
 
 /** @returns {void} */
 function main() {
@@ -438,14 +481,16 @@ function main() {
     console.log(JSON.stringify(result));
     return;
   }
-  console.log(`${dryRun ? "Dry run: " : ""}${result.action} (${result.mode}) at ${result.target}`);
+  const heading = result.action === "uninstall" ? result.action : `${result.action} (${result.mode})`;
+  console.log(`${dryRun ? "Dry run: " : ""}${heading} at ${result.target}`);
   for (const [key, paths] of Object.entries(result)) {
     if (typeof paths !== "string" && paths.length > 0) {
       console.log(`${key}: ${paths.join(", ")}`);
     }
   }
   if (result.conflicts.length > 0) {
-    console.log("Conflicting skills were preserved. Use --replace <name> to back up and replace a skill.");
+    const names = result.conflicts.map((path) => basename(path)).join(",");
+    console.log(`Conflicting skills were preserved. Re-run with --replace ${names} to back up and replace them.`);
   }
 }
 

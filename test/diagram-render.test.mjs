@@ -100,7 +100,6 @@ function installFastRenderTools(binDir) {
     `#!/bin/sh
 case "$1" in
   --version) printf '0.9.0\\n'; exit 0 ;;
-  validate) exit 0 ;;
 esac
 for last do :; done
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\\n' >"$last"
@@ -271,6 +270,59 @@ await test("renderer rejects unsafe destinations before replacing outputs", { sk
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+await test(
+  "renderer parses trailing options, rejects trailing-slash outputs and invalid zoom, and handles leading-dash inputs",
+  { skip: !toolsAvailable },
+  () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-cli-test-"));
+    try {
+      const bin = path.join(tmp, "bin");
+      mkdirSync(bin);
+      installFastRenderTools(bin);
+      const input = path.join(tmp, "flow.d2");
+      const output = path.join(tmp, "flow");
+      writeFileSync(input, "a -> b\n");
+
+      const ok = render([input, output, "--no-review-images"], { PATH: rendererPath(bin) });
+      assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+      assert.equal(existsSync(`${output}.svg`), true);
+      assert.equal(existsSync(`${output}.png`), true);
+
+      const emptyOutput = render(["--no-review-images", input, ""], { PATH: rendererPath(bin) });
+      assert.equal(emptyOutput.status, 0, `${emptyOutput.stdout}\n${emptyOutput.stderr}`);
+      assert.equal(existsSync(`${output}.svg`), true);
+
+      const trailing = render(["--no-review-images", input, `${path.join(tmp, "base")}/`], {
+        PATH: rendererPath(bin),
+      });
+      assert.equal(trailing.status, 2);
+      assert.match(trailing.stderr, /must not end with a slash/);
+
+      for (const args of [
+        ["--zoom", "0", "--no-review-images", input, output],
+        ["--zoom", "abc", "--no-review-images", input, output],
+        ["--unknown-option", input, output],
+      ]) {
+        const result = render(args, { PATH: rendererPath(bin) });
+        assert.equal(result.status, 2, `${args.join(" ")}: ${result.stderr}`);
+        assert.match(result.stderr, /render_diagram\.sh:/);
+      }
+
+      writeFileSync(path.join(tmp, "-dash.d2"), "a -> b\n");
+      const dash = spawnSync(script, ["--no-review-images", "--", "-dash.d2", "-dash"], {
+        cwd: tmp,
+        encoding: "utf8",
+        env: { ...process.env, BASH_ENV: "/dev/null", PATH: rendererPath(bin) },
+      });
+      assert.equal(dash.status, 0, `${dash.stdout}\n${dash.stderr}`);
+      assert.equal(existsSync(path.join(tmp, "-dash.svg")), true);
+      assert.equal(existsSync(path.join(tmp, "-dash.png")), true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
 
 await test("temporary allocation failures stop cleanly at every site", { skip: !toolsAvailable }, async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-allocation-failure-test-"));

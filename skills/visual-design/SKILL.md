@@ -1,6 +1,6 @@
 ---
 name: visual-design
-description: "Design and build visual pages, web apps, interactive briefs, and documents with art direction, data viz, and motion. Not SVG/D2 diagrams."
+description: "Design, build, visually finish existing artifacts, or run a read-only visual critique of visual pages, web apps, interactive briefs, and HTML documents with art direction, data viz, and motion. Not technical diagrams, including SVG, D2, and HTML diagrams (use diagram-creation)."
 metadata:
   version: "1.0.0"
   owner: "local"
@@ -13,8 +13,8 @@ Design and build truthful, high-craft web pages, web apps, interactive briefs, a
 
 ## Scope and boundaries
 
-- Use this skill when designing, building, or visually elevating web pages, interactive web apps, dashboards, launch pages, interactive briefs/field reports, or visual HTML documents across any web stack (React, Next.js, Vite, Astro, Svelte, or vanilla HTML/CSS/JS).
-- Do not use this skill for standalone static SVG/D2 technical diagrams (`diagram-creation`), read-only usability/recovery audits (`ux-review`), or exploratory bug-hunting QA (`dogfood`).
+- Use this skill when designing, building, visually finishing existing artifacts, or performing a read-only visual critique of web pages, interactive web apps, dashboards, launch pages, interactive briefs/field reports, or visual HTML documents across any web stack (React, Next.js, Vite, Astro, Svelte, or vanilla HTML/CSS/JS).
+- Do not use this skill for technical diagrams in any format, including standalone SVG, D2, and HTML diagrams (`diagram-creation`), read-only usability/recovery audits (`ux-review`), or exploratory bug-hunting QA (`dogfood`).
 - Honor explicit user requirements, brand constraints, and existing project design systems. Make sensible defaults for unspecified visual choices; ask only when an unresolved choice would materially change the audience, scope, or deliverable.
 
 ## Core workflow
@@ -30,14 +30,14 @@ Establish four inputs up front:
 3. **System baseline:** an existing codebase with tokens/components to respect, or a greenfield surface.
 4. **Delivery constraints:** standard app build, standalone single-file HTML, strict-CSP static host, or print/PDF export.
 
-### 2. Write a short Art Direction Contract before building
+### 2. Write a short Art Direction Contract for greenfield work
 
-Commit to four explicit design choices before writing layout code (read [references/art-direction-and-systems.md](references/art-direction-and-systems.md) for palettes, pairings, surface ergonomics, and favicon craft):
+For greenfield surfaces and missing design decisions, commit to four explicit design choices before writing layout code. In an existing project, preserve its brand tokens, typography, and favicon unless the user requests a redesign. Read [references/art-direction-and-systems.md](references/art-direction-and-systems.md) for palettes, pairings, surface ergonomics, and favicon craft:
 
-- **Subject-derived color scheme (no default house palette):** Choose light, dark, or adaptive (`color-scheme`, `light-dark()`, or explicit toggle) to fit the subject and reading duration — warm editorial paper for long-form docs, crisp daylight for daily-driver web apps, atmospheric dark telemetry for incident retrospectives or developer showcases, or a bold studio/brand palette when the subject calls for warmth or energy. Maintain real WCAG AA contrast (at least 4.5:1 for body copy, 3:1 for large display text and UI controls) across default, hover, focus, disabled, and translucent overlay states.
+- **Subject-derived color scheme (no default house palette):** Choose light, dark, or adaptive (`color-scheme`, `light-dark()`, or explicit toggle) to fit the subject and reading duration — warm editorial paper for long-form docs, crisp daylight for daily-driver web apps, atmospheric dark telemetry for incident retrospectives or developer showcases, or a bold studio/brand palette when the subject calls for warmth or energy. Maintain real WCAG AA contrast (at least 4.5:1 for body copy, 3:1 for large display text and UI controls) across default, hover, focus, and translucent overlay states. Disabled controls are exempt from WCAG 1.4.3 and 1.4.11 contrast requirements; keep them legible and pair reduced emphasis with a non-color affordance such as explanatory text, an icon, or a disabled label.
 - **Deliberate typography:** Choose a restrained 2–3 family pairing with real structural contrast (for example, an expressive display serif + crisp sans + monospace for narrative pages, or disciplined sans + tabular monospace for dense apps). Use fluid `clamp()` display sizing, tighter tracking on monumental headlines, a comfortable body measure (`58–70ch`), and `font-variant-numeric: tabular-nums` on every KPI, counter, table, timestamp, and chart axis.
 - **Rhythm over uniform card grids:** Alternate scale, density, and open space — monumental opening thesis, hairline-divided spreads, focused interactive stages, and compact scannable rows. Avoid wrapping every paragraph or metric in identical bordered cards.
-- **Signature visual anchor and mandatory favicon:** Give the artifact one coherent motif tied to its subject, and **always ship a bespoke favicon** derived from that motif and palette. Never leave a blank browser globe, leftover starter framework logo, or `/favicon.ico` 404. Use a clean inline `data:image/svg+xml` `<link rel="icon">` for standalone HTML pages (when `img-src` allows `data:`), or `favicon.svg` plus standard fallbacks (`favicon.ico`, `apple-touch-icon`) for multi-file web apps and same-origin-only CSP hosts.
+- **Signature visual anchor and favicon:** Give the artifact one coherent motif tied to its subject. Ship a bespoke favicon derived from that motif and palette for greenfield surfaces or when a redesign is requested; preserve an existing favicon otherwise. Never leave a blank browser globe, leftover starter framework logo, or `/favicon.ico` 404. Use a clean inline `data:image/svg+xml` `<link rel="icon">` for standalone HTML pages (when `img-src` allows `data:`), or `favicon.svg` plus standard fallbacks (`favicon.ico`, `apple-touch-icon`) for multi-file web apps and same-origin-only CSP hosts.
 
 ### 3. Turn complex ideas into interactive visual explanations
 

@@ -28,9 +28,9 @@ A good Linux Docker validation pass proves, from a clean Linux userspace, that:
 
 Prefer adding a small, reusable harness to each pi extension repo that needs Linux validation:
 
-- `scripts/linux-smoke.mjs` or `scripts/pi-linux-smoke.mjs`
-- `docker/linux-smoke.Dockerfile` or `docker/pi-linux-smoke.Dockerfile`
-- `tmp/linux-smoke/` or another gitignored artifact directory for logs/session JSONL
+- `scripts/linux-smoke.mjs`
+- `docker/linux-smoke.Dockerfile`
+- `tmp/linux-smoke/` (gitignored artifact directory for logs/session JSONL)
 
 Keep this harness project-local because each extension has different binaries, package layout, smoke prompts, and pass/fail gates.
 
@@ -53,12 +53,7 @@ RUN test -n "$PI_VERSION" \
   && npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@$PI_VERSION"
 ```
 
-Add extension-specific runtime dependencies after that. For semantic-code extensions, typical tools are:
-
-```Dockerfile
-# Go + gopls, Rust + rust-analyzer, uv + ty, ast-grep.
-# Prefer official install paths or distro packages that behave like real Linux users would install.
-```
+Add extension-specific runtime dependencies after that, such as Go and `gopls`, Rust and `rust-analyzer`, `uv` and `ty`, or `ast-grep` for semantic-code extensions. Prefer official install paths or distro packages that behave like real Linux users would install.
 
 This npm baseline tests the **official release**. Pass its exact version with `docker build --build-arg PI_VERSION=<official-version> ...`. A fork may report the same `pi --version`; that does not select its code from npm. For a same-fork-build requirement, use the project's verified fork artifact/install path and record its commit/artifact identity separately. Never label an official-version container as fork validation. Pin other tools only when the contract requires it; otherwise log current installer/version identity.
 
@@ -149,14 +144,14 @@ If the local Docker transport needs a variable such as `DOCKER_HOST`, add only t
 "$NODE_BIN" scripts/linux-smoke.mjs --help
 "$NODE_BIN" scripts/linux-smoke.mjs --build
 "$NODE_BIN" scripts/linux-smoke.mjs --no-model
-"$NODE_BIN" scripts/linux-smoke.mjs --model-only --model <verified-model>
+"$NODE_BIN" scripts/linux-smoke.mjs --model-only --model "$MODEL_ID"
 "$NODE_BIN" scripts/linux-smoke.mjs --keep-container
 ```
 
 Responsibilities:
 
 1. Verify Docker and capture the target Pi version plus distribution/commit/artifact identity.
-2. Build a local-only image with the exact official version or verified fork artifact and a deterministic tag such as `<package>-linux-smoke:local`.
+2. Build a local-only image with the exact official version or verified fork artifact and a deterministic tag such as `pi-extension-linux-smoke:local`.
 3. Create a fresh artifact directory and print its path.
 4. Run build, tests, package, and Pi install/resource checks in a credential-free container; persist the prepared image or artifact state needed by runtime smokes.
 5. If live-model proof is requested, start a second model-only container from that prepared state and forward only the required credential names. Run no package manager or lifecycle command there.
@@ -185,7 +180,7 @@ gopls version
 rust-analyzer --version
 
 npm ci
-npm run ci
+npm run check
 npm pack --dry-run --json
 pack_json=/artifacts/npm-pack.json
 npm pack --json --pack-destination /artifacts > "$pack_json"
@@ -268,7 +263,7 @@ artifacts/
   summary.json
   versions.txt
   npm-ci.log
-  npm-run-ci.log
+  npm-run-check.log
   npm-pack.json
   pi-install.log
   doctor.json

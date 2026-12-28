@@ -1,6 +1,6 @@
 # Tool Design Checklist
 
-This checklist targets coding-agent extensions: `withFileMutationQueue()`, `getAgentDir()`, TypeBox `ToolDefinition`, and `createBashTool` session variable injection (`PI_SESSION_*` on both, 300-second default only on the fork). [Durable](runtime-cli-rpc-durable.md#optional-durable-integration) uses JSON Schema `defineTool`; its `createCodingTools()` supplies only `read`, `write`, `edit`, and `bash`, with no default timeout or session injection.
+This checklist targets coding-agent extensions: `withFileMutationQueue()`, package data under `getAgentDir()`, TypeBox `ToolDefinition`, and `createBashTool` session variable injection (`PI_SESSION_*` on both, 300-second default only on the fork). [Durable](runtime-cli-rpc-durable.md#optional-durable-integration) uses JSON Schema `defineTool`; its `createCodingTools()` supplies only `read`, `write`, `edit`, and `bash`, with no default timeout or session injection.
 
 Use when adding/changing custom tools or overriding built-in tools. For Mitch's packages and the fork, [house-conventions-tool-contract.md](house-conventions-tool-contract.md) owns what goes in each text slot, parameter names, exposure, result text, and errors; this checklist keeps the API mechanics.
 
@@ -77,7 +77,7 @@ Sources: fork `src/core/{extensions/types,agent-session,scoped-instructions,tool
 
 - Prefer `create*ToolDefinition()` for extension tool overrides.
 - Prefer `create*Tool()` for SDK custom tools or when adapting an `AgentTool`.
-- Bash overrides that use `createBashToolDefinition`/`createBashTool` inherit session env injection (`PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`) unless `exposeSessionEnvironment: false` disables it or custom operations replace the env entirely; user-entered `!`/`!!` commands never receive these variables. Fork `background_command` bypasses `user_bash` but receives this injection unless `exposeSessionEnvironment: false`.
+- Bash overrides that use `createBashToolDefinition`/`createBashTool` inherit session env injection (`PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`) unless `exposeSessionEnvironment: false` disables it or custom operations replace the env entirely; user-entered `!`/`!!` commands are not injected with these variables. Fork `background_command` bypasses `user_bash` and always injects these session variables itself.
 - Use built-in operation interfaces (`ReadOperations`, `BashOperations`, etc.) or `spawnHook` for remotes, sandboxes, and wrappers.
 - Test custom path probes with a missing and an inaccessible exact spelling. On both hosts, reject with code `ENOENT` for missing `read`/`edit` (`access`) and `grep` (`isDirectory`); return `false` from `exists` for missing `ls`/`find`. A file is a valid `isDirectory: false` answer. Propagate other errors. See [native file paths](runtime-tools-codemode.md#native-file-paths).
 - Use `createLocalBashOperations()` instead of reimplementing local shell/process-tree behavior.

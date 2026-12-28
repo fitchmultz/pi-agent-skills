@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { isRecord, parseJson } from "../test-support/source-files.mjs";
 
 const skillDir = fileURLToPath(new URL("../skills/ssh-unix-ops/", import.meta.url));
 
@@ -34,6 +35,18 @@ exec /bin/sh -c "$4"
         HOME: transportDir,
         PYTHONIOENCODING: "utf-8",
       };
+      const helper = join(skillDir, "scripts/ssh-unix-ops.py");
+      /**
+       * @param {string[]} args
+       * @param {{ input?: string }} [options]
+       */
+      const runHelper = (args, options = {}) =>
+        spawnSync("python3", [helper, ...args], {
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+          ...options,
+        });
       writeFileSync(join(transportDir, ".bash_profile"), "printf 'LOGIN_BANNER\\n'\n");
       await t.test("tree transfers are not corrupted by login-profile output", () => {
         const profile = spawnSync("bash", ["-lc", "true"], { env, encoding: "utf8" });
@@ -97,7 +110,8 @@ source = sys.argv[1]
 payload = runpy.run_path(source, run_name="audit_import")["REMOTE_READ"]
 
 def ref_read(path, encoding, start_line, max_lines):
-    lines = path.read_text(encoding=encoding, errors="replace").splitlines(keepends=True)
+    with path.open("r", encoding=encoding, errors="replace", newline="") as fh:
+        lines = fh.read().splitlines(keepends=True)
     start_index = max(start_line - 1, 0)
     selected = lines[start_index:] if max_lines < 0 else lines[start_index:start_index + max_lines]
     return "".join(selected)
@@ -192,6 +206,212 @@ with tempfile.TemporaryDirectory() as directory:
           { env, encoding: "utf8", timeout: 20_000 },
         );
         assert.equal(probe.status, 0, `${probe.error?.message ?? ""}\n${probe.stdout}\n${probe.stderr}`);
+      });
+      await t.test("CRLF and CR line endings are preserved through write, read, replace, and diff", () => {
+        const dir = mkdtempSync(join(workdir, "crlf-"));
+        const file = join(dir, "app.conf");
+        const content = "port=80\r\nmode=dev\r\n";
+        let result = runHelper(["write", "--host", "fixture.invalid", "--path", file], {
+          input: content,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        result = runHelper(["read", "--host", "fixture.invalid", "--path", file]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, content);
+        result = runHelper(["replace", "--host", "fixture.invalid", "--path", file], {
+          input: JSON.stringify({ edits: [{ old: "port=80\r\n", new: "port=8080\r\n" }] }),
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(file, "utf8"), "port=8080\r\nmode=dev\r\n");
+
+        const crFile = join(dir, "cr.conf");
+        writeFileSync(crFile, "a\rb\r");
+        result = runHelper(["replace", "--host", "fixture.invalid", "--path", crFile], {
+          input: JSON.stringify({ edits: [{ old: "a\r", new: "x\r" }] }),
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(crFile, "utf8"), "x\rb\r");
+
+        const remoteDiff = join(dir, "remote-diff.conf");
+        writeFileSync(remoteDiff, "port=80\r\nmode=dev\r\n");
+        const localDiff = join(dir, "local-diff.conf");
+        writeFileSync(localDiff, "port=80\r\nmode=dev\r\n");
+        const localResult = runHelper([
+          "diff",
+          "--host",
+          "fixture.invalid",
+          "--remote-path",
+          remoteDiff,
+          "--local-path",
+          localDiff,
+        ]);
+        assert.equal(localResult.status, 0, localResult.stderr);
+        const stdinResult = runHelper(["diff", "--host", "fixture.invalid", "--remote-path", remoteDiff, "--stdin"], {
+          input: "port=80\r\nmode=dev\r\n",
+        });
+        assert.equal(stdinResult.status, 0, stdinResult.stderr);
+      });
+      await t.test("download --verify-sha256 leaves the destination untouched on mismatch", () => {
+        const dir = mkdtempSync(join(workdir, "download-verify-"));
+        const binDir = join(dir, "bin");
+        mkdirSync(binDir);
+        writeFileSync(
+          join(binDir, "ssh"),
+          `#!/bin/sh
+set -eu
+test "$#" -eq 4
+test "$1" = "-o"
+test "$2" = "BatchMode=yes"
+test "$3" = "fixture.invalid"
+case "$4" in
+  *read_bytes*)
+    status=0
+    /bin/sh -c "$4" || status=$?
+    printf 'tampered'
+    exit "$status"
+    ;;
+  *)
+    exec /bin/sh -c "$4"
+    ;;
+esac
+`,
+          { mode: 0o755 },
+        );
+        const source = join(dir, "remote.bin");
+        writeFileSync(source, "original-content");
+        const destDir = join(dir, "dest");
+        mkdirSync(destDir);
+        const destination = join(destDir, "artifact.bin");
+        writeFileSync(destination, "keep-me");
+        const mismatchEnv = { ...env, PATH: `${binDir}:${env.PATH}` };
+        /** @param {string} localPath */
+        const downloadArgs = (localPath) => [
+          helper,
+          "download",
+          "--host",
+          "fixture.invalid",
+          "--remote-path",
+          source,
+          "--local-path",
+          localPath,
+          "--verify-sha256",
+        ];
+        const result = spawnSync("python3", downloadArgs(destination), {
+          env: mismatchEnv,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.equal(result.status, 3, result.stderr);
+        assert.match(result.stderr, /sha256 mismatch after download/);
+        assert.equal(readFileSync(destination, "utf8"), "keep-me");
+        assert.deepEqual(readdirSync(destDir), ["artifact.bin"]);
+
+        const absentDestination = join(destDir, "absent.bin");
+        const absentResult = spawnSync("python3", downloadArgs(absentDestination), {
+          env: mismatchEnv,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.equal(absentResult.status, 3, absentResult.stderr);
+        assert.equal(existsSync(absentDestination), false);
+        assert.deepEqual(readdirSync(destDir), ["artifact.bin"]);
+      });
+      await t.test("out-of-range octal modes are rejected before touching the remote path", () => {
+        const dir = mkdtempSync(join(workdir, "mode-"));
+        for (const mode of ["-1", "777777"]) {
+          const target = join(dir, "created.txt");
+          const result = runHelper(["write", "--host", "fixture.invalid", "--path", target, "--mode", mode], {
+            input: "data\n",
+          });
+          assert.equal(result.status, 2, `${mode}\n${result.stderr}`);
+          assert.match(result.stderr, /invalid file mode/);
+          assert.equal(existsSync(target), false);
+        }
+      });
+      await t.test("unified diff separates lines when either side lacks a trailing newline", () => {
+        const dir = mkdtempSync(join(workdir, "diff-eof-"));
+        /** @type {readonly (readonly [string, string])[]} */
+        const cases = [
+          ["port=80", "port=81"],
+          ["port=80", "port=80\n"],
+        ];
+        for (const [index, [remoteContent, localContent]] of cases.entries()) {
+          const remoteFile = join(dir, `remote-${index}.conf`);
+          writeFileSync(remoteFile, remoteContent);
+          const result = runHelper(["diff", "--host", "fixture.invalid", "--remote-path", remoteFile, "--stdin"], {
+            input: localContent,
+          });
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stdout, /-port=80\n/);
+          assert.doesNotMatch(result.stdout, /-port=80\+/);
+        }
+      });
+      await t.test("doctor --json honors whitespace-separated BatchMode ssh options", () => {
+        const dir = mkdtempSync(join(workdir, "batchmode-"));
+        writeFileSync(
+          join(dir, "ssh"),
+          `#!/bin/sh
+set -eu
+test "$#" -eq 4
+test "$1" = "-o"
+case "$2" in
+  "BatchMode no"|"BatchMode=no") ;;
+  *) exit 97 ;;
+esac
+test "$3" = "fixture.invalid"
+exec /bin/sh -c "$4"
+`,
+          { mode: 0o755 },
+        );
+        const batchEnv = { ...env, PATH: `${dir}:${env.PATH}` };
+        for (const option of ["BatchMode no", "BatchMode=no"]) {
+          const result = spawnSync(
+            "python3",
+            [helper, "doctor", "--host", "fixture.invalid", "--json", "--ssh-option", option],
+            { env: batchEnv, encoding: "utf8", timeout: 10_000 },
+          );
+          assert.equal(result.status, 0, `${option}\n${result.stderr}`);
+          const payload = parseJson(result.stdout);
+          assert.ok(isRecord(payload), result.stdout);
+          assert.equal(payload.noninteractive, false);
+          assert.deepEqual(payload.sshOptions, [option]);
+        }
+      });
+      await t.test("download-tree reports remote cd failure even when local tar exits 2 on empty stream", () => {
+        const dir = mkdtempSync(join(workdir, "download-tree-gnu-tar-"));
+        const binDir = join(dir, "bin");
+        mkdirSync(binDir);
+        writeFileSync(
+          join(binDir, "tar"),
+          `#!/bin/sh
+set -eu
+if [ "$(wc -c)" -eq 0 ]; then
+  printf 'tar: This does not look like a tar archive\\n' >&2
+  exit 2
+fi
+exit 0
+`,
+          { mode: 0o755 },
+        );
+        const missingRemote = join(dir, "missing-remote-dir");
+        const localDest = join(dir, "dest");
+        const gnuTarEnv = { ...env, PATH: `${binDir}:${env.PATH}` };
+        const result = spawnSync(
+          "python3",
+          [
+            helper,
+            "download-tree",
+            "--host",
+            "fixture.invalid",
+            "--remote-path",
+            missingRemote,
+            "--local-path",
+            localDest,
+          ],
+          { env: gnuTarEnv, encoding: "utf8", timeout: 10_000 },
+        );
+        assert.equal(result.status, 3, `${result.error?.message ?? ""}\n${result.stderr}`);
+        assert.match(result.stderr, /This does not look like a tar archive/);
       });
     } finally {
       rmSync(workdir, { recursive: true, force: true });

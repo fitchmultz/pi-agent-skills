@@ -24,6 +24,7 @@
 
 const BASE = "https://lrclib.net/api";
 const UA = "pi-agent-skills-lyrics/1.0 (+https://github.com/fitchmultz/pi-agent-skills)";
+const knownFlags = new Set(["--title", "-t", "--artist", "-a", "--q", "--lrc", "--json", "--help", "-h"]);
 
 /**
  * @param {unknown} value
@@ -47,7 +48,7 @@ function toRecord(value) {
     record.id = value.id;
   }
   if (typeof value.trackName === "string") {
-    record.trackName = value.trackName;
+    record.trackName = cleanTrackName(value.trackName);
   }
   if (typeof value.artistName === "string") {
     record.artistName = value.artistName;
@@ -70,24 +71,32 @@ function toRecord(value) {
   return record;
 }
 
-/**
- * @param {number} [code]
- * @returns {never}
- */
-function usage(code = 2) {
-  process.stderr.write(
-    [
-      "usage: lyrics.mjs --title <title> [--artist <artist>] [--q <query>] [--lrc] [--json]",
-      "",
-      "  --title, -t   track title (required unless --q is given)",
-      "  --artist, -a  artist name; enables the exact /api/get lookup",
-      "  --q           free-text search query instead of title/artist",
-      "  --lrc         print synced (timestamped) lyrics instead of plain",
-      "  --json        print the raw matched record as JSON",
-      "",
-    ].join("\n"),
-  );
-  process.exit(code);
+/** @returns {string} */
+function helpText() {
+  return [
+    "usage: lyrics.mjs --title <title> [--artist <artist>] [--lrc | --json]",
+    "       lyrics.mjs --q <query> [--lrc | --json]",
+    "",
+    "  --title, -t   track title (required unless --q is given)",
+    "  --artist, -a  artist name; enables the exact /api/get lookup and requires --title",
+    "  --q           free-text search query instead of title/artist",
+    "  --lrc         print synced (timestamped) lyrics instead of plain",
+    "  --json        print the raw matched record as JSON",
+    "  -h, --help    show this help",
+    "",
+  ].join("\n");
+}
+
+/** @returns {never} */
+function help() {
+  process.stdout.write(helpText());
+  process.exit(0);
+}
+
+/** @returns {never} */
+function usage() {
+  process.stderr.write(helpText());
+  process.exit(2);
 }
 
 /**
@@ -111,7 +120,7 @@ function parseArgs(argv) {
       usage();
     }
     if (arg === "-h" || arg === "--help") {
-      usage(0);
+      help();
     }
     if (arg === "--lrc" || arg === "--json") {
       out.flags.add(arg.slice(2));
@@ -123,10 +132,13 @@ function parseArgs(argv) {
     }
     i += 1;
     const value = argv[i];
-    if (value === undefined) {
+    if (value === undefined || knownFlags.has(value)) {
       usage();
     }
     out.values[key] = value;
+  }
+  if (out.flags.has("lrc") && out.flags.has("json")) {
+    usage();
   }
   return out;
 }
@@ -206,10 +218,31 @@ function norm(text) {
     return "";
   }
   return text
-    .normalize("NFKC")
+    .normalize("NFKD")
+    .replace(/(\p{Script=Latin})\p{M}*/gu, "$1")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/['’]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .normalize("NFC")
     .trim();
+}
+
+/**
+ * Collapse lrclib repeated-title segments such as "Imagine: Imagine" or "Hurt\x1fHurt".
+ * @param {string} trackName
+ * @returns {string}
+ */
+function cleanTrackName(trackName) {
+  const segments = trackName.split(/\s*:\s*|\u001f/);
+  if (segments.length < 2) {
+    return trackName;
+  }
+  const first = segments[0]?.trim() ?? "";
+  const firstNorm = norm(first);
+  if (firstNorm.length === 0) {
+    return trackName;
+  }
+  return segments.slice(1).every((segment) => norm(segment) === firstNorm) ? first : trackName;
 }
 
 /**
@@ -383,6 +416,32 @@ function scoreQueryVariant(want, candidateTrack, isCanonical, gotArtist) {
 }
 
 /**
+ * @param {string[]} wantWords
+ * @param {string[]} trackWords
+ * @param {string[]} artistWords
+ * @returns {Score}
+ */
+function scoreWordCoverage(wantWords, trackWords, artistWords) {
+  const trackWordSet = new Set(trackWords);
+  const artistWordSet = new Set(artistWords);
+  const matchedTrackWords = wantWords.filter((word) => trackWordSet.has(word));
+  const matchedArtistWords = wantWords.filter((word) => artistWordSet.has(word));
+  if (matchedTrackWords.length === 0 && matchedArtistWords.length === 0) {
+    return { trackScore: 0, artistScore: 0, total: 0 };
+  }
+  const coveredWords = wantWords.filter((word) => trackWordSet.has(word) || artistWordSet.has(word));
+  const trackScore =
+    matchedTrackWords.length === 0
+      ? 0
+      : Math.round((50 * coveredWords.length) / Math.max(wantWords.length, trackWords.length, 1));
+  const artistScore =
+    matchedArtistWords.length === 0
+      ? 0
+      : Math.round((25 * matchedArtistWords.length) / Math.max(artistWords.length, 1));
+  return { trackScore, artistScore, total: trackScore + artistScore };
+}
+
+/**
  * @param {LyricRecord} record
  * @param {string} query
  * @returns {Score}
@@ -422,18 +481,7 @@ function scoreQueryCandidate(record, query) {
 
   const trackWords = baseTrack.split(" ").filter((word) => word.length > 0);
   const artistWords = gotArtist.length > 0 ? gotArtist.split(" ").filter((word) => word.length > 0) : [];
-  const trackWordSet = new Set(trackWords);
-  const artistWordSet = new Set(artistWords);
-  const matchedTrackWords = trackWords.filter((w) => wantWords.includes(w));
-  if (matchedTrackWords.length === 0) {
-    return { trackScore: 0, artistScore: 0, total: 0 };
-  }
-
-  const coveredWords = wantWords.filter((w) => trackWordSet.has(w) || artistWordSet.has(w));
-  const matchedArtistWords = artistWords.filter((w) => wantWords.includes(w));
-  const trackScore = Math.round((50 * coveredWords.length) / Math.max(wantWords.length, trackWords.length, 1));
-  const artistScore = matchedArtistWords.length > 0 ? 10 : 0;
-  return { trackScore, artistScore, total: trackScore + artistScore };
+  return scoreWordCoverage(wantWords, trackWords, artistWords);
 }
 
 /**
@@ -471,7 +519,8 @@ function formatLyricsBody(record) {
   }
   const synced = record.syncedLyrics ?? "";
   const fallbackBody = synced.length > 0 ? plainFromSynced(synced) : "";
-  const body = record.plainLyrics ?? fallbackBody;
+  const plain = record.plainLyrics?.trim() ?? "";
+  const body = plain.length > 0 ? plain : fallbackBody;
   return body.length > 0 ? body : "(no plain lyrics available)";
 }
 
@@ -510,9 +559,12 @@ function render(record, rawRecord, { lrc, json }) {
 /**
  * @param {readonly LyricRecord[]} records
  * @param {string} title
+ * @param {boolean} ambiguous
  */
-function listCandidates(records, title) {
-  process.stderr.write(`no confident match for ${JSON.stringify(title)}; candidates:\n`);
+function listCandidates(records, title, ambiguous) {
+  process.stderr.write(
+    `${ambiguous ? "ambiguous match" : "no confident match"} for ${JSON.stringify(title)}; candidates:\n`,
+  );
   for (const r of records.slice(0, 5)) {
     process.stderr.write(`  ${r.artistName ?? ""} — ${r.trackName ?? ""} (${r.albumName ?? "unknown album"})\n`);
   }
@@ -644,25 +696,49 @@ function exitMissingResults(statuses, label) {
 
 /**
  * @param {ScoredRecord[]} scored
+ * @returns {ScoredRecord[]}
+ */
+function dedupeExactTitleCandidates(scored) {
+  const seenArtists = new Set();
+  /** @type {ScoredRecord[]} */
+  const deduped = [];
+  for (const candidate of scored) {
+    if (candidate.trackScore >= 90) {
+      const artist = norm(candidate.record.artistName);
+      if (seenArtists.has(artist)) {
+        continue;
+      }
+      seenArtists.add(artist);
+    }
+    deduped.push(candidate);
+  }
+  return deduped;
+}
+
+/**
+ * @param {ScoredRecord[]} scored
  * @param {{ hasArtist: boolean, label: string, ambiguityLabel: string }} options
  * @returns {ScoredRecord}
  */
 function pickConfidentResult(scored, { hasArtist, label, ambiguityLabel }) {
-  const best = scored[0];
+  const candidates = dedupeExactTitleCandidates(scored);
+  const best = candidates[0];
   if (!best || best.trackScore < 60 || (hasArtist && best.artistScore === 0)) {
     listCandidates(
-      scored.map((s) => s.record),
+      candidates.map((s) => s.record),
       label,
+      false,
     );
     process.exit(1);
   }
   // Two different artists tied at the top is a genuine ambiguity for the caller to settle.
   // A rival only counts inside the top 3: one stray cover deeper in the list must not
   // overturn an artist that dominates the exact-title matches.
-  if (hasAmbiguousRival(scored, hasArtist)) {
+  if (hasAmbiguousRival(candidates, hasArtist)) {
     listCandidates(
-      scored.map((s) => s.record),
+      candidates.map((s) => s.record),
       ambiguityLabel,
+      true,
     );
     process.exit(1);
   }

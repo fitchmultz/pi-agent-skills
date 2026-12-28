@@ -522,6 +522,7 @@ await test("invalid scopes and unsafe evidence paths fail without replacing exis
   }
   assert.equal(readFileSync(stable, "utf8"), "previous evidence");
   assert.equal(readFileSync(path.join(f.root, "src/a.py"), "utf8"), "def a():\n    pass\n");
+  assert.equal(existsSync(path.join(f.root, "evidence.json")), false);
 
   const inside = path.join(f.root, "evidence.json");
   const scoped = f.run(["--scope", "src"], f.root, inside);
@@ -530,6 +531,68 @@ await test("invalid scopes and unsafe evidence paths fail without replacing exis
     parseEvidence(JSON.parse(readFileSync(inside, "utf8"))).files.map(({ path: name }) => name),
     ["src/a.py"],
   );
+});
+
+await test("help runs under plain Python without third-party dependencies", () => {
+  const result = spawnSync("python3", [collector, "--help"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /usage: collect\.py/);
+  assert.equal(result.stderr, "");
+});
+
+await test("Git skip-worktree files are reported as absent from the checkout, not deleted", (t) => {
+  const f = fixture(t, true);
+  f.write("src/kept.py", "def kept():\n    pass\n");
+  f.write("src/sparse.py", "def sparse():\n    pass\n");
+  f.git("add", ".");
+  f.git("update-index", "--skip-worktree", "src/sparse.py");
+  unlinkSync(path.join(f.root, "src/sparse.py"));
+  const evidence = f.collect();
+  const files = new Map(evidence.files.map((file) => [file.path, file]));
+  assert.equal(files.get("src/sparse.py")?.status, "skip_worktree");
+  assert.equal(files.get("src/sparse.py")?.error, undefined);
+  assert.equal(files.get("src/kept.py")?.status, "analyzed");
+  assert.equal(evidence.coverage.inventory_complete, false);
+});
+
+await test("scopes match on-disk casing on case-insensitive filesystems", (t) => {
+  const f = fixture(t, true);
+  f.write("Src/Deep/A.py", "def a():\n    pass\n");
+  f.git("add", ".");
+  const probe = path.join(f.temporary, "CaseProbe");
+  writeFileSync(probe, "");
+  const caseInsensitive = existsSync(path.join(f.temporary, "caseprobe"));
+  unlinkSync(probe);
+  if (!caseInsensitive) {
+    t.skip("filesystem is case-sensitive");
+    return;
+  }
+  const result = f.run(["--scope", "src/deep/a.py"], f.root, path.join(f.temporary, "case.json"));
+  assert.equal(result.status, 0, result.stderr);
+  const evidence = parseEvidence(JSON.parse(readFileSync(result.output, "utf8")));
+  assert.deepEqual(evidence.scopes, ["Src/Deep/A.py"]);
+  assert.deepEqual(
+    evidence.files.map(({ path: name }) => name),
+    ["Src/Deep/A.py"],
+  );
+
+  const absolute = f.run(
+    ["--scope", path.join(f.root.toUpperCase(), "SRC", "DEEP", "A.PY")],
+    f.root,
+    path.join(f.temporary, "absolute-case.json"),
+  );
+  assert.equal(absolute.status, 0, absolute.stderr);
+  const absoluteEvidence = parseEvidence(JSON.parse(readFileSync(absolute.output, "utf8")));
+  assert.deepEqual(absoluteEvidence.scopes, ["Src/Deep/A.py"]);
+  assert.deepEqual(
+    absoluteEvidence.files.map(({ path: name }) => name),
+    ["Src/Deep/A.py"],
+  );
+
+  const insideWrongCase = f.run([], f.root, path.join(f.root.toUpperCase(), "inside.json"));
+  assert.notEqual(insideWrongCase.status, 0);
+  assert.match(insideWrongCase.stderr, /outside the source scopes/);
+  assert.equal(existsSync(path.join(f.root, "inside.json")), false);
 });
 
 await test(

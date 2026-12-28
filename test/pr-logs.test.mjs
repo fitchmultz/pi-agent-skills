@@ -60,6 +60,9 @@ const annotation = {
  *   name?: string | undefined,
  *   status?: string | undefined,
  *   omitted?: string | undefined,
+ *   errorMessage?: string | undefined,
+ *   stepsUnavailable?: boolean | undefined,
+ *   stepsTruncated?: boolean | undefined,
  *   failedSteps: string[],
  *   logTail: string[],
  * }} PrLogsJob
@@ -237,6 +240,9 @@ function parsePrLogsJob(value) {
     name: typeof obj.name === "string" ? obj.name : undefined,
     status: typeof obj.status === "string" ? obj.status : undefined,
     omitted: obj.omitted === undefined ? undefined : requireString(obj.omitted, "omitted"),
+    errorMessage: typeof obj.errorMessage === "string" ? obj.errorMessage : undefined,
+    stepsUnavailable: typeof obj.stepsUnavailable === "boolean" ? obj.stepsUnavailable : undefined,
+    stepsTruncated: typeof obj.stepsTruncated === "boolean" ? obj.stepsTruncated : undefined,
     failedSteps: requireStringArray(obj.failedSteps),
     logTail: requireStringArray(obj.logTail),
   };
@@ -597,7 +603,7 @@ function fixture() {
       stderr: "failed to get workflow: not_found: Workflow not found",
     },
     [depotCommand("run", "show", runId)]: { data: { org_id: org, ...metadata } },
-    [depotCommand("status", runId)]: { data: depotStatus },
+    [depotCommand("status", runId)]: { data: structuredClone(depotStatus) },
   };
   for (const id of [attemptId, attemptId2]) {
     depot[depotCommand("steps", id)] = {
@@ -719,8 +725,14 @@ async function run(
         return { code: 1, stdout: "", stderr: "" };
       }
       const childEnv = isRecord(options?.env) ? options.env : {};
-      if (cli !== "depot" && ("GH_TOKEN" in childEnv || "GITHUB_TOKEN" in childEnv)) {
-        throw new Error("Unexpected ambient GitHub credentials");
+      const blockedEnvTokens = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        ...(cli === "depot" ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : []),
+      ];
+      const leakedTokens = blockedEnvTokens.filter((name) => name in childEnv);
+      if (leakedTokens.length > 0) {
+        throw new Error(`Unexpected ambient GitHub credentials: ${leakedTokens.join(", ")}`);
       }
       const key = cliCallKey(cli, argv);
       const call = { cli, key, argv: [...argv] };
@@ -1560,6 +1572,210 @@ await test("pr-logs reports failed annotation and log reads without double-forma
     report.errors.some((error) => error.includes("undefined")),
     false,
   );
+});
+
+await test("pr-logs diagnoses a Depot workflow URL with --workflow instead of --run", async (t) => {
+  const responses = fixture();
+  const depot = cliMap(responses, "depot");
+  const otherWorkflowId = "0workflow2";
+  const otherAttemptId = "0otherattempt";
+  const otherJob = depotJob("0otherjob", otherAttemptId, "lint");
+  const status = structuredClone(responseData(responses, "depot", depotCommand("status", runId)));
+  status.workflows = [
+    { ...workflow, jobs: [jobs[0]] },
+    { ...workflow, workflow_id: otherWorkflowId, name: "Other CI", jobs: [otherJob] },
+  ];
+  depot[depotCommand("status", runId)] = { data: status };
+  const runDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
+  runDiagnosis.representative_attempts = [
+    {
+      attempt_id: otherAttemptId,
+      run_id: runId,
+      error_message: "other workflow failed",
+      relevant_lines: [{ content: "other failure" }],
+    },
+  ];
+  requireRecord(requireArray(runDiagnosis.failure_groups)[0]).omitted_representative_count = 1;
+  const attemptDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId));
+  depot[depotCommand("diagnose", "--workflow", workflowId)] = {
+    data: {
+      state: "focused_failure",
+      representative_attempts: requireArray(attemptDiagnosis.representative_attempts),
+    },
+  };
+
+  const result = await run(t, "pr-logs.mjs", [depotUrl, "--json"], responses);
+  assert.equal(result.status, 0, result.stdout);
+  const job = prLogsJobAt(reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs, 0);
+  assert.equal(job.omitted, undefined);
+  assert.deepEqual(job.failedSteps, ["Run workspace tests"]);
+  assert.deepEqual(job.logTail, ["start test", "assertion failed", "exit 1"]);
+  assert.deepEqual(
+    result.calls.filter(({ argv }) => argv[1] === "diagnose").map(({ key }) => key),
+    [depotCommand("diagnose", "--workflow", workflowId)],
+  );
+});
+
+await test("pr-logs appends Depot truncation suffixes and exposes unavailable or truncated steps", async (t) => {
+  const responses = fixture();
+  const firstDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId));
+  const firstAttempt = requireRecord(requireArray(firstDiagnosis.representative_attempts)[0]);
+  firstAttempt.relevant_lines = [{ content: "clipped line", content_truncated: true, content_original_length: 5000 }];
+  firstAttempt.error_message = "test failed";
+  firstAttempt.error_message_truncated = true;
+  firstAttempt.error_message_original_length = 4000;
+  const firstSteps = responseData(responses, "depot", depotCommand("steps", attemptId));
+  firstSteps.truncated = true;
+  const secondDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId2));
+  const secondAttempt = requireRecord(requireArray(secondDiagnosis.representative_attempts)[0]);
+  secondAttempt.error_message = "long error";
+  secondAttempt.error_message_truncated = true;
+  secondAttempt.error_message_original_length = 2000;
+  secondAttempt.relevant_lines = [];
+  const secondSteps = responseData(responses, "depot", depotCommand("steps", attemptId2));
+  secondSteps.available = false;
+  secondSteps.steps = [];
+  const args = [`${depotUrl}?job=${jobId}`, `${depotUrl}?job=${jobId2}`];
+
+  const json = await run(t, "pr-logs.mjs", [...args, "--json"], responses);
+  assert.equal(json.status, 0, json.stdout);
+  const results = parsePrLogsPayload(json.stdout).results;
+  const truncated = prLogsJobAt(reportAt(results, 0).jobs, 0);
+  const unavailable = prLogsJobAt(reportAt(results, 1).jobs, 0);
+  assert.deepEqual(truncated.logTail, ["clipped line (truncated from 5000 chars)"]);
+  assert.equal(truncated.errorMessage, "test failed (truncated from 4000 chars)");
+  assert.equal(truncated.stepsTruncated, true);
+  assert.equal(truncated.stepsUnavailable, undefined);
+  assert.deepEqual(unavailable.logTail, ["long error (truncated from 2000 chars)"]);
+  assert.equal(unavailable.errorMessage, undefined);
+  assert.equal(unavailable.stepsUnavailable, true);
+  assert.equal(unavailable.stepsTruncated, undefined);
+
+  const human = await run(t, "pr-logs.mjs", args, responses);
+  assert.equal(human.status, 0, human.stdout);
+  assert.match(human.stdout, /^    clipped line \(truncated from 5000 chars\)$/m);
+  assert.match(human.stdout, /^    Error: test failed \(truncated from 4000 chars\)$/m);
+  assert.match(human.stdout, /^    long error \(truncated from 2000 chars\)$/m);
+  assert.match(human.stdout, /^    Steps truncated: /m);
+  assert.match(human.stdout, /^    Steps unavailable: /m);
+});
+
+await test("pr-logs maps Depot gh/ repositories to GitHub and skips non-GitHub forges", async (t) => {
+  const responses = fixture();
+  const runShow = responseData(responses, "depot", depotCommand("run", "show", runId));
+  runShow.repo = "et/acme/api";
+  const otherForge = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
+  assert.equal(otherForge.status, 0, otherForge.stdout);
+  assert.ok(otherForge.calls.every(({ cli }) => cli === "depot"));
+  assert.equal(reportAt(parsePrLogsPayload(otherForge.stdout).results, 0).jobs.length, 2);
+
+  runShow.repo = "gh/acme/app";
+  const githubForge = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
+  assert.equal(githubForge.status, 0, githubForge.stdout);
+  assert.ok(githubForge.calls.some(({ key }) => key === checkPath));
+  assert.ok(githubForge.calls.some(({ key }) => key === anno(checkId)));
+});
+
+await test("pr-logs accepts GitHub PR tab URLs", async (t) => {
+  for (const suffix of ["/files", "/commits", "/checks"]) {
+    const result = await run(t, "pr-logs.mjs", [`${browser}/pull/221${suffix}`, "--json"], fixture());
+    assert.equal(result.status, 0, `${suffix}: ${result.stdout}`);
+    assert.equal(parsePrLogsPayload(result.stdout).pr, `${browser}/pull/221`);
+  }
+});
+
+await test("pr-logs gives an explicit named check target precedence over its pull checks URL", async (t) => {
+  const result = await run(
+    t,
+    "pr-logs.mjs",
+    [`${browser}/pull/221/checks?check_run_id=${checkId}`, "--json"],
+    fixture(),
+  );
+  assert.equal(result.status, 0, result.stdout);
+  const payload = parsePrLogsPayload(result.stdout);
+  assert.equal(payload.pr, "");
+  assert.equal(payload.results.length, 1);
+  const report = reportAt(payload.results, 0);
+  assert.equal(report.name, "Depot CI / test (6)");
+  assert.deepEqual(
+    report.annotations.map(({ message }) => message),
+    [annotation.message, "Second page"],
+  );
+  assert.ok(result.calls.some(({ key }) => key === `${base}/check-runs/${checkId}`));
+  assert.equal(
+    result.calls.some(
+      ({ key }) =>
+        key === "graphql" || key === checkPath || key.includes(`/commits/${sha}/`) || key.includes("/pulls/"),
+    ),
+    false,
+  );
+});
+
+await test("pr-logs records shared Depot diagnosis and check failures once across failed jobs", async (t) => {
+  const responses = fixture();
+  const depot = cliMap(responses, "depot");
+  const github = cliMap(responses, "gh-work");
+  const thirdAttemptId = "0attempt03";
+  const thirdJob = depotJob("0depotjob3", thirdAttemptId, "lint");
+  const status = structuredClone(responseData(responses, "depot", depotCommand("status", runId)));
+  const workflowRecord = requireRecord(requireArray(status.workflows)[0]);
+  workflowRecord.jobs = [...requireArray(workflowRecord.jobs), thirdJob];
+  depot[depotCommand("status", runId)] = { data: status };
+  depot[depotCommand("steps", thirdAttemptId)] = {
+    data: { attempt_id: thirdAttemptId, attempt_status: "failed", available: true, steps: [] },
+  };
+  depot[depotCommand("diagnose", "--attempt", thirdAttemptId)] = {
+    data: {
+      state: "focused_failure",
+      representative_attempts: [
+        { attempt_id: thirdAttemptId, run_id: runId, error_message: "third failure", relevant_lines: [] },
+      ],
+    },
+  };
+  depot[depotCommand("diagnose", "--run", runId)] = {
+    code: 1,
+    stderr: "failed to diagnose CI target: service unavailable",
+  };
+  github[checkPath] = { code: 1, stderr: "check runs unavailable" };
+
+  const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
+  assert.equal(result.status, 7, result.stdout);
+  const report = reportAt(parsePrLogsPayload(result.stdout).results, 0);
+  assert.equal(report.jobs.length, 3);
+  assert.equal(report.errors.length, 2);
+  assert.equal(report.errors.filter((error) => error.includes("service unavailable")).length, 1);
+  assert.equal(report.errors.filter((error) => error.includes("check runs unavailable")).length, 1);
+});
+
+await test("pr-logs strips ambient GitHub tokens before invoking Depot", async (t) => {
+  const responses = fixture();
+  responseData(responses, "depot", depotCommand("run", "show", runId)).repo = "et/acme/api";
+  const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses, {
+    subprocess: true,
+    env: {
+      GH_ENTERPRISE_TOKEN: "ambient-enterprise",
+      GITHUB_ENTERPRISE_TOKEN: "ambient-enterprise-2",
+    },
+  });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.ok(result.calls.some(({ cli }) => cli === "depot"));
+});
+
+await test("depot status accepts JSON larger than Node's default execFile maxBuffer", async (t) => {
+  const responses = fixture();
+  responseData(responses, "depot", depotCommand("run", "show", runId)).repo = "et/acme/api";
+  responseData(responses, "depot", depotCommand("status", runId)).padding = "x".repeat(1_100_000);
+  const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses, { subprocess: true });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+});
+
+await test("pr-logs renders job annotations indented under the job with its ID and URL", async (t) => {
+  const result = await run(t, "pr-logs.mjs", [depotJobUrl], fixture());
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /^  Job: test \(shard=6\) \(failed\)$/m);
+  assert.match(result.stdout, new RegExp(`^    Job ID: ${jobId}$`, "m"));
+  assert.ok(result.stdout.includes(`    Job URL: ${depotUrl}?job=${jobId}&attempt=${attemptId}`));
+  assert.match(result.stdout, /^    failure: tests\/server\.test\.ts:12 Expected 200, got 500$/m);
 });
 
 await test("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {

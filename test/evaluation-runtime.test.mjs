@@ -183,6 +183,23 @@ await test("selected SDK owns native documentation despite an inherited package 
   assert(!JSON.stringify(context).includes(unrelatedRoot));
 });
 
+await test("native evaluations can inspect the selected SDK's sibling pi-ai package", async (t) => {
+  /** @type {Step[]} */
+  const steps = [];
+  const { host } = await scriptedHost(t, steps);
+  const path = required(findPackageJSON("@earendil-works/pi-ai", pathToFileURL(host.identity.sdk)));
+  steps.push(call("read", { path }), answer("Inspected pi-ai."));
+  const result = await runCase(
+    host,
+    { id: "sdk-sibling", skill: "pi-development", prompt: "Inspect the pi-ai manifest.", check() {} },
+    { skillsDir },
+  );
+  assert.equal(result.passed, true, result.failure);
+  const read = result.events.find((event) => event.type === "result" && event.tool === "read");
+  assert(read?.type === "result");
+  assert.match(read.text, /"@earendil-works\/pi-ai"/);
+});
+
 await test("native evaluation asks, writes and verifies the same real fixture", async (t) => {
   const { host, contexts } = await scriptedHost(t, [
     call("read", { path: "config.json" }),
@@ -511,6 +528,19 @@ await test("routing preserves cancellation diagnostics and rejects failures befo
     assert(failed.diagnostics && failed.diagnostics.length > 0);
     assert(failed.diagnostics.every((diagnostic) => !diagnostic.controlledRoutingStop));
   }
+  const readThenStall = await scriptedHost(t, [
+    call("read", { path: join(skillsDir, "handoff/SKILL.md") }),
+    { waitForAbort: true },
+  ]);
+  const stalled = await runCase(
+    readThenStall.host,
+    { id: "stall", skill: "handoff", mode: "behavior", prompt: "Say hello.", check() {} },
+    { skillsDir, timeoutMs: 100 },
+  );
+  assert.equal(stalled.passed, false);
+  assert.match(required(stalled.failure), /deadline/);
+  assert(stalled.usage !== undefined);
+  assert.deepEqual(stalled.skillsRead, ["handoff"]);
 });
 
 await test("listing skill resources hides graders without recording a violation", async (t) => {

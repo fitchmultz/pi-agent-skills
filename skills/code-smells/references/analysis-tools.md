@@ -10,7 +10,7 @@ queries rather than clipping them to a fixed sample.
 
 Use Node/npm, Python, and uv. The collector's PEP 723 metadata installs its Lizard
 and pathspec dependencies through uv's normal cache. For token-clone analysis,
-install the maintained PMD CLI and a working Java runtime. On macOS:
+install the maintained PMD 7.29+ CLI and a working Java runtime. On macOS:
 
 ```sh
 brew install pmd
@@ -27,11 +27,13 @@ Resolve `SKILL` to this skill's directory and `PROJECT` to the selected project.
 Choose a new artifact directory. If `/tmp` is ephemeral (for example, in a
 containerized Durable workspace), use a persistent workspace temp directory
 outside the source tree for results needed across restarts, or finish collection
-and review in the same session. Reuse literal paths across shell calls or set
-`SKILL`, `PROJECT`, and `REPORT` in each invocation.
+and review in the same session. Each shell call must set or reuse the literal
+`SKILL`, `PROJECT`, and `REPORT` paths it uses.
 
 ```sh
-REPORT=$(mktemp -d)
+SKILL="/absolute/path/to/code-smells"
+PROJECT="/absolute/path/to/project"
+REPORT="$(mktemp -d)"
 uv run --script "$SKILL/scripts/collect.py" --root "$PROJECT" \
   --output "$REPORT/inventory.json"
 ```
@@ -40,12 +42,16 @@ For a narrowed scan, use this collection command instead, with repeated
 root-relative `--scope` arguments:
 
 ```sh
+SKILL="/absolute/path/to/code-smells"
+PROJECT="/absolute/path/to/project"
+REPORT="$(mktemp -d)"
 uv run --script "$SKILL/scripts/collect.py" --root "$PROJECT" \
   --scope packages/auth --scope src/session.ts \
   --output "$REPORT/inventory.json"
 ```
 
-Without `--root`, collection defaults to the current Git root, otherwise cwd.
+Without `--root`, collection defaults to the Git root of the current directory,
+otherwise the current directory.
 Explicit roots are not widened. A missing/outside-root scope is an error, not a
 fallback to scanning everything. The output must be new and outside the selected
 source scopes, preventing overwrites and self-inventory.
@@ -67,6 +73,8 @@ scope. Individual file reads are live snapshots, not an atomic project snapshot.
 ## Dependencies and token clones
 
 ```sh
+SKILL="/absolute/path/to/code-smells"
+REPORT="/absolute/path/to/report"
 node "$SKILL/scripts/structure.mjs" --inventory "$REPORT/inventory.json" \
   --output "$REPORT/structure"
 ```
@@ -76,11 +84,15 @@ and coverage artifacts. Its Node tooling is installed with npm outside project
 source; `--tools-dir` can reuse an existing installation. Select the actual
 project resolver configuration with `--tsconfig` when applicable. For multiple
 workspace resolver contexts, analyze each appropriate group/config and reconcile
-cross-project references; one tsconfig is not a universal resolver.
+cross-project references; one tsconfig is not a universal resolver. Report
+output must be a new directory outside the project root.
 
 Exit **2** means `structure.json` and raw artifacts were saved with coverage
 gaps; inspect them and follow up rather than discarding the run. Exit **1**
 means the invocation failed before a report could be saved.
+Non-source docs and config files such as `README.md`, `package.json`, and YAML
+are excluded from unsupported-language coverage gaps in graph and clone
+analysis.
 
 For JS/TS, inspect the full dependency graph, parser failures, unresolved
 references, and cyclic strongly connected groups. A cycle group's member order

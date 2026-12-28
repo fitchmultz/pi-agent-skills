@@ -2,11 +2,12 @@
 // Collect evidence only: no smell thresholds, ranking, or presentation limits.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import { mkdir, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 /**
@@ -63,19 +64,19 @@ import { parseArgs } from "node:util";
  * }} DuplicateEvidence
  * @typedef {{
  *   precinct: (input: unknown, options: Record<string, unknown>) => unknown,
+ *   moduleType: { fromSource: (ast: unknown) => string },
+ *   ts: typeof import("typescript"),
  *   cabinet: ((options: Record<string, unknown>) => unknown) & {
  *     getLookup: (ext: string) => unknown,
  *     register: (ext: string, fn: unknown) => void,
  *   },
- *   Walker: new () => { parse: (source: string) => unknown },
+ *   Walker: new (options?: Record<string, unknown>) => { parse: (source: string) => unknown },
  *   Graph: new (options: { directed: boolean }) => {
  *     setNode: (name: string) => void,
  *     setEdge: (from: string, to: string) => void,
  *     nodes: () => string[],
  *     successors: (name: string) => string[] | undefined,
- *     edges: () => Array<{ v: string, w: string }>,
  *   },
- *   findCycles: (graph: unknown) => string[][],
  *   XMLParser: new (options: Record<string, unknown>) => { parse: (xml: string) => unknown },
  *   XMLValidator: { validate: (xml: string) => unknown },
  *   iconv: { encodingExists: (encoding: string) => boolean, decode: (data: Buffer, encoding: string) => string },
@@ -90,8 +91,20 @@ const packages = [
   "fast-xml-parser",
   "iconv-lite",
 ];
-const graphExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"]);
-// ponytail: Static PMD 7.29+ extension metadata; refresh from the latest PMD registrations when new formats are needed.
+const graphExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
+const scriptExtensions = new Set([".cjs"]);
+const typescriptExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
+const nonSourceExtensions = new Set(
+  ".adoc .asciidoc .cfg .conf .csv .ini .json .json5 .jsonc .lock .log .markdown .md .properties .rst .toml .tsv .txt .yaml .yml".split(
+    " ",
+  ),
+);
+const nonSourceNames = new Set(
+  ".babelrc .dockerignore .editorconfig .env .eslintignore .eslintrc .gitattributes .gitignore .gitmodules .npmignore .npmrc .nvmrc .prettierignore .prettierrc .python-version .ruby-version .tool-versions .yarnrc authors changelog changes codeowners contributors copying funding licence license notice readme security support".split(
+    " ",
+  ),
+);
+// Static PMD 7.29+ extension metadata; refresh from the latest PMD registrations when new formats are needed.
 // Ambiguous extensions require an explicit choice; JSX/TSX are not JS/TS CPD grammars.
 /** @type {ReadonlyMap<string, readonly string[]>} */
 const cpdExtensions = new Map([
@@ -151,10 +164,28 @@ const isRecord = (value) => typeof value === "object" && value !== null && !Arra
 /** @param {string} value */
 const posix = (value) => value.split(path.sep).join("/");
 /**
+ * @param {string} a
+ * @param {string} b
+ */
+const compareStrings = (a, b) => {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+};
+/**
  * @param {string} child
  * @param {string} parent
  */
 const within = (child, parent) => child === parent || child.startsWith(`${parent}${path.sep}`);
+/** @param {string} filePath */
+function isNonSourcePath(filePath) {
+  const name = path.basename(filePath).toLowerCase();
+  return nonSourceNames.has(name) || nonSourceExtensions.has(path.extname(name));
+}
 /** @param {string | Buffer} data */
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 /**
@@ -179,19 +210,52 @@ const list = (value) => {
 const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
 
 /**
+ * @param {"npm" | "pmd"} command
+ * @param {string[]} args
+ */
+export function windowsInvocation(command, args) {
+  if (command === "npm") {
+    const bundled = path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+    const npmCli = [process.env.npm_execpath, bundled].find(
+      (file) => file !== undefined && path.basename(file) === "npm-cli.js" && existsSync(file),
+    );
+    if (npmCli !== undefined) {
+      return { executable: process.execPath, argv: [npmCli, ...args], options: {} };
+    }
+  }
+  if (args.some((arg) => /["\r\n]/.test(arg))) {
+    throw new Error("Windows batch arguments cannot contain quotes or line breaks");
+  }
+  // cmd expands the variable once, keeping literal %NAME% and (with /v:off) ! in paths.
+  const wrapper = command === "npm" ? "npm.cmd" : "pmd.bat";
+  const quoted = args.map((arg) => `"${arg}"`).join(" ");
+  return {
+    executable: process.env.ComSpec ?? "cmd.exe",
+    argv: ["/d", "/s", "/v:off", "/c", `"${wrapper} %CODE_SMELLS_ARGS%"`],
+    options: { windowsVerbatimArguments: true, env: { ...process.env, CODE_SMELLS_ARGS: quoted } },
+  };
+}
+
+/**
  * Stream subprocess output to disk, without exec's buffer limit or an invented timeout.
- * @param {string} command
+ * @param {"npm" | "pmd"} command
  * @param {string[]} args
  * @param {string} directory
  * @param {string} prefix
  * @returns {Promise<CommandResult>}
  */
 async function run(command, args, directory, prefix) {
+  const { executable, argv, options } =
+    process.platform === "win32" ? windowsInvocation(command, args) : { executable: command, argv: args, options: {} };
   const stdout = await open(`${prefix}.stdout.log`, "wx");
   const stderr = await open(`${prefix}.stderr.log`, "wx");
   try {
     return await new Promise((resolve) => {
-      const child = spawn(command, args, { cwd: directory, stdio: ["ignore", stdout.fd, stderr.fd] });
+      const child = spawn(executable, argv, {
+        cwd: directory,
+        stdio: ["ignore", stdout.fd, stderr.fd],
+        ...options,
+      });
       child.on("error", (error) => resolve({ command, args, error: error.message }));
       child.on("close", (exitCode, signal) => resolve({ command, args, exitCode, signal }));
     });
@@ -229,14 +293,24 @@ function isCabinet(cabinet) {
  * @returns {asserts tools is ToolModules}
  */
 function assertToolModules(tools) {
-  const { precinct, cabinet, Walker, Graph, findCycles, XMLParser, XMLValidator, iconv } = tools;
+  const { precinct, cabinet, moduleType, ts, Walker, Graph, XMLParser, XMLValidator, iconv } = tools;
   if (typeof precinct !== "function" || typeof Walker !== "function") {
     throw new Error("Invalid precinct or node-source-walk module");
   }
   if (!isCabinet(cabinet)) {
     throw new Error("Invalid filing-cabinet module");
   }
-  if (typeof Graph !== "function" || typeof findCycles !== "function") {
+  if (
+    typeof moduleType !== "function" ||
+    !("fromSource" in moduleType) ||
+    typeof moduleType.fromSource !== "function"
+  ) {
+    throw new Error("Invalid module-definition module");
+  }
+  if (!isRecord(ts)) {
+    throw new Error("Invalid TypeScript module");
+  }
+  if (typeof Graph !== "function") {
     throw new Error("Invalid @dagrejs/graphlib module");
   }
   if (typeof XMLParser !== "function" || !isRecord(XMLValidator) || typeof XMLValidator.validate !== "function") {
@@ -253,13 +327,13 @@ function assertToolModules(tools) {
  */
 function validateTools(raw) {
   const graphlib = requireRecord(raw["@dagrejs/graphlib"], "@dagrejs/graphlib");
-  const alg = requireRecord(graphlib.alg, "@dagrejs/graphlib");
   const xml = requireRecord(raw["fast-xml-parser"], "fast-xml-parser");
   const tools = {
     precinct: raw.precinct,
     cabinet: raw["filing-cabinet"],
+    moduleType: raw["module-definition"],
+    ts: raw.typescript,
     Graph: graphlib.Graph,
-    findCycles: alg.findCycles,
     Walker: raw["node-source-walk"],
     XMLParser: xml.XMLParser,
     XMLValidator: xml.XMLValidator,
@@ -321,7 +395,9 @@ async function loadTools(directory, output, root) {
       path.join(output, "npm-install"),
     );
     if (install.exitCode !== 0) {
-      throw new Error(`Tool installation failed: ${JSON.stringify(install)}; see npm-install logs`);
+      const stderr = (await readFile(path.join(output, "npm-install.stderr.log"), "utf8")).trim();
+      const detail = install.error ?? (stderr.length > 0 ? stderr : `exit code ${String(install.exitCode)}`);
+      throw new Error(`Tool installation failed: ${detail}`);
     }
     require = createRequire(path.join(directory, "package.json"));
   }
@@ -332,6 +408,9 @@ async function loadTools(directory, output, root) {
     const imported = require(name);
     loaded[name] = isRecord(imported) && "default" in imported ? imported.default : imported;
   }
+  const cabinetRequire = createRequire(require.resolve("filing-cabinet"));
+  loaded.typescript = cabinetRequire("typescript");
+  loaded["module-definition"] = requireRecord(cabinetRequire("module-definition"), "module-definition").default;
   const modules = validateTools(loaded);
   /** @type {Record<string, string>} */
   const versions = {};
@@ -344,13 +423,38 @@ async function loadTools(directory, output, root) {
 /**
  * @typedef {{
  *   root: string,
- *   tsConfig: string | undefined,
+ *   resolver: { tsConfig?: import("typescript").ParsedCommandLine, tsConfigPath?: string },
  *   modules: ToolModules,
  *   inputs: Set<string>,
  *   graph: InstanceType<ToolModules["Graph"]>,
  *   result: GraphEvidence,
  * }} GraphContext
  */
+
+/**
+ * @param {ToolModules["Walker"]} Walker
+ * @param {string} sourceText
+ * @param {string} extension
+ * @returns {unknown}
+ */
+function parseGraphAst(Walker, sourceText, extension) {
+  const parseScript = () => new Walker({ sourceType: "script", allowReturnOutsideFunction: true }).parse(sourceText);
+  if (scriptExtensions.has(`.${extension}`)) {
+    return parseScript();
+  }
+  try {
+    return new Walker().parse(sourceText);
+  } catch (error) {
+    if (extension === "js") {
+      try {
+        return parseScript();
+      } catch {
+        // Report the original module parse failure.
+      }
+    }
+    throw error;
+  }
+}
 
 /**
  * @param {StructureFile} file
@@ -360,14 +464,21 @@ function analyzeGraphFile(file, context) {
   const filename = path.join(context.root, file.path);
   context.graph.setNode(file.path);
   try {
-    if (!["utf-8", "utf-8-sig", "utf8"].includes(file.encoding.toLowerCase())) {
-      throw new Error("Precinct requires UTF-8 source");
-    }
     const sourceText = file.text ?? "";
     // Parse the verified snapshot once. Precinct swallows JS parse errors on text input.
-    const extension = path.extname(filename).slice(1);
-    const ast = ["ts", "tsx"].includes(extension) ? undefined : new context.modules.Walker().parse(sourceText);
-    const type = ["js", "jsx"].includes(extension) ? undefined : extension;
+    const extension = path.extname(filename).slice(1).toLowerCase();
+    const ast = typescriptExtensions.has(`.${extension}`)
+      ? undefined
+      : parseGraphAst(context.modules.Walker, sourceText, extension);
+    /** @type {string} */
+    let type;
+    if (["js", "jsx"].includes(extension)) {
+      type = context.modules.moduleType.fromSource(ast);
+    } else if (extension === "mts" || extension === "cts") {
+      type = "ts";
+    } else {
+      type = extension;
+    }
     const rawImports = context.modules.precinct(ast ?? sourceText, {
       es6: { mixedImports: true },
       ts: { mixedImports: true },
@@ -376,11 +487,13 @@ function analyzeGraphFile(file, context) {
     });
     const imports = Array.isArray(rawImports) ? rawImports : [];
     context.result.files.push(file.path);
+    // AMD IDs are rooted in the project. Node package names must not match same-named source files.
+    const directory = type === "amd" ? context.root : path.join(context.root, "node_modules");
     for (const specifier of imports) {
-      if (typeof specifier !== "string" || specifier.startsWith("node:") || isBuiltin(specifier)) {
+      if (typeof specifier !== "string" || specifier.startsWith("node:") || (type !== "amd" && isBuiltin(specifier))) {
         continue;
       }
-      resolveGraphEdge(context, file.path, specifier, filename, ast);
+      resolveGraphEdge(context, file.path, specifier, filename, ast, directory);
     }
   } catch (error) {
     context.result.parseErrors.push({ path: file.path, error: errorMessage(error) });
@@ -393,11 +506,12 @@ function analyzeGraphFile(file, context) {
  * @param {string} specifier
  * @param {string} filename
  * @param {unknown} ast
+ * @param {string} directory
  */
-function resolveGraphEdge(context, filePath, specifier, filename, ast) {
-  const { root, tsConfig, modules, inputs, graph, result } = context;
+function resolveGraphEdge(context, filePath, specifier, filename, ast, directory) {
+  const { root, resolver, modules, inputs, graph, result } = context;
   try {
-    const target = modules.cabinet({ partial: specifier, filename, directory: root, ast, tsConfig });
+    const target = modules.cabinet({ partial: specifier, filename, directory, ast, ...resolver });
     if (typeof target !== "string" || target.length === 0) {
       result.unresolvedImports.push({ path: filePath, specifier });
     } else if (!inputs.has(path.resolve(target))) {
@@ -411,6 +525,210 @@ function resolveGraphEdge(context, filePath, specifier, filename, ast) {
 }
 
 /**
+ * @typedef {{
+ *   nextIndex: number,
+ *   index: Map<string, number>,
+ *   lowlink: Map<string, number>,
+ *   onStack: Set<string>,
+ *   stack: string[],
+ *   components: string[][],
+ * }} TarjanState
+ * @typedef {{ node: string, successors: string[], cursor: number }} TarjanFrame
+ */
+
+/**
+ * @param {InstanceType<ToolModules["Graph"]>} graph
+ * @param {string} node
+ * @param {TarjanState} state
+ * @param {TarjanFrame[]} work
+ */
+function openTarjanNode(graph, node, state, work) {
+  state.index.set(node, state.nextIndex);
+  state.lowlink.set(node, state.nextIndex);
+  state.nextIndex += 1;
+  state.stack.push(node);
+  state.onStack.add(node);
+  work.push({ node, successors: graph.successors(node) ?? [], cursor: 0 });
+}
+
+/**
+ * @param {TarjanState} state
+ * @param {TarjanFrame} frame
+ * @param {TarjanFrame[]} work
+ */
+function closeTarjanNode(state, frame, work) {
+  work.pop();
+  const parent = work.at(-1);
+  if (parent !== undefined) {
+    state.lowlink.set(parent.node, Math.min(state.lowlink.get(parent.node) ?? 0, state.lowlink.get(frame.node) ?? 0));
+  }
+  if (state.lowlink.get(frame.node) !== state.index.get(frame.node)) {
+    return;
+  }
+  /** @type {string[]} */
+  const component = [];
+  for (;;) {
+    const member = state.stack.pop();
+    if (member === undefined) {
+      break;
+    }
+    state.onStack.delete(member);
+    component.push(member);
+    if (member === frame.node) {
+      break;
+    }
+  }
+  state.components.push(component);
+}
+
+/**
+ * Iterative Tarjan strongly connected components.
+ * @param {InstanceType<ToolModules["Graph"]>} graph
+ * @returns {string[][]}
+ */
+function stronglyConnectedComponents(graph) {
+  /** @type {TarjanState} */
+  const state = {
+    nextIndex: 0,
+    index: new Map(),
+    lowlink: new Map(),
+    onStack: new Set(),
+    stack: [],
+    components: [],
+  };
+  for (const root of graph.nodes()) {
+    if (state.index.has(root)) {
+      continue;
+    }
+    /** @type {TarjanFrame[]} */
+    const work = [];
+    openTarjanNode(graph, root, state, work);
+    while (work.length > 0) {
+      const frame = work.at(-1);
+      if (frame === undefined) {
+        break;
+      }
+      if (frame.cursor >= frame.successors.length) {
+        closeTarjanNode(state, frame, work);
+        continue;
+      }
+      const next = frame.successors[frame.cursor];
+      frame.cursor += 1;
+      if (next === undefined) {
+        continue;
+      }
+      if (state.index.has(next)) {
+        if (state.onStack.has(next)) {
+          state.lowlink.set(frame.node, Math.min(state.lowlink.get(frame.node) ?? 0, state.index.get(next) ?? 0));
+        }
+        continue;
+      }
+      openTarjanNode(graph, next, state, work);
+    }
+  }
+  return state.components;
+}
+
+/**
+ * @param {InstanceType<ToolModules["Graph"]>} graph
+ * @returns {Array<{ members: string[], edges: Array<{ from: string, to: string }> }>}
+ */
+function buildCyclicComponents(graph) {
+  /** @type {Array<{ members: string[], edges: Array<{ from: string, to: string }> }>} */
+  const cycles = [];
+  for (const members of stronglyConnectedComponents(graph)) {
+    const only = members.length === 1 ? members[0] : undefined;
+    if (only !== undefined && !(graph.successors(only) ?? []).includes(only)) {
+      continue;
+    }
+    const group = new Set(members);
+    /** @type {Array<{ from: string, to: string }>} */
+    const edges = [];
+    for (const member of members) {
+      for (const target of graph.successors(member) ?? []) {
+        if (group.has(target)) {
+          edges.push({ from: member, to: target });
+        }
+      }
+    }
+    edges.sort((a, b) => {
+      const from = compareStrings(a.from, b.from);
+      return from === 0 ? compareStrings(a.to, b.to) : from;
+    });
+    cycles.push({ members: members.sort(compareStrings), edges });
+  }
+  return cycles;
+}
+
+/**
+ * @param {ToolModules["cabinet"]} cabinet
+ * @param {StructureFile[]} eligible
+ */
+function registerGraphLookups(cabinet, eligible) {
+  /** @type {ReadonlyArray<readonly [string, string]>} */
+  const fallbacks = [
+    [".mjs", ".js"],
+    [".cjs", ".js"],
+    [".mts", ".ts"],
+    [".cts", ".ts"],
+  ];
+  for (const [extension, base] of fallbacks) {
+    const lookup = cabinet.getLookup(extension);
+    if (lookup === undefined || lookup === null) {
+      cabinet.register(extension, cabinet.getLookup(base));
+    }
+  }
+  // Cabinet selects its resolver by the literal source extension.
+  for (const file of eligible) {
+    const extension = path.extname(file.path);
+    const lookup = cabinet.getLookup(extension);
+    if (lookup !== undefined && lookup !== null) {
+      continue;
+    }
+    const normalized = cabinet.getLookup(extension.toLowerCase());
+    if (normalized !== undefined && normalized !== null) {
+      cabinet.register(extension, normalized);
+    }
+  }
+}
+
+/**
+ * @param {ToolModules["ts"]} ts
+ * @param {string | undefined} option
+ * @param {GraphEvidence} result
+ * @returns {GraphContext["resolver"]}
+ */
+function readResolverConfig(ts, option, result) {
+  if (option === undefined || option.length === 0) {
+    return {};
+  }
+  const filename = path.resolve(option);
+  const tsConfigPath = ts.sys.realpath?.(filename) ?? filename;
+  /** @param {import("typescript").Diagnostic} diagnostic */
+  function report(diagnostic) {
+    // The inventory supplies our inputs, not the project's files/include patterns.
+    if (diagnostic.code === 18002 || diagnostic.code === 18003) {
+      return;
+    }
+    result.parseErrors.push({
+      path: diagnostic.file?.fileName ?? tsConfigPath,
+      error: `TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`,
+    });
+  }
+  const tsConfig = ts.getParsedCommandLineOfConfigFile(tsConfigPath, undefined, {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: report,
+  });
+  if (tsConfig === undefined) {
+    return {};
+  }
+  for (const diagnostic of ts.getConfigFileParsingDiagnostics(tsConfig)) {
+    report(diagnostic);
+  }
+  return { tsConfig, tsConfigPath };
+}
+
+/**
  * @param {StructureFile[]} files
  * @param {string} root
  * @param {string | undefined} tsConfig
@@ -418,13 +736,8 @@ function resolveGraphEdge(context, filePath, specifier, filename, ast) {
  * @returns {Promise<GraphEvidence>}
  */
 async function graphEvidence(files, root, tsConfig, modules) {
-  const { cabinet, Graph, findCycles } = modules;
+  const { cabinet, Graph } = modules;
   // The generic lookup invents paths without checking that the dependency exists.
-  for (const extension of [".mjs", ".cjs"]) {
-    if (cabinet.getLookup(extension) === undefined || cabinet.getLookup(extension) === null) {
-      cabinet.register(extension, cabinet.getLookup(".js"));
-    }
-  }
   /** @type {GraphEvidence} */
   const result = {
     status: "complete",
@@ -446,35 +759,31 @@ async function graphEvidence(files, root, tsConfig, modules) {
     if (file.status !== "ready") {
       return false;
     }
-    if (!graphExtensions.has(path.extname(file.path))) {
+    if (isNonSourcePath(file.path)) {
+      return false;
+    }
+    if (!graphExtensions.has(path.extname(file.path).toLowerCase())) {
       result.unsupported.push({ path: file.path, reason: "unsupported_graph_language" });
       return false;
     }
     return true;
   });
+  registerGraphLookups(cabinet, eligible);
   const inputs = new Set(eligible.map((file) => path.join(root, file.path)));
   const graph = new Graph({ directed: true });
+  const resolver = readResolverConfig(modules.ts, tsConfig, result);
   /** @type {GraphContext} */
-  const context = { root, tsConfig, modules, inputs, graph, result };
+  const context = { root, resolver, modules, inputs, graph, result };
   for (const file of eligible) {
     analyzeGraphFile(file, context);
   }
   result.graph = Object.fromEntries(
     graph
       .nodes()
-      .sort((a, b) => a.localeCompare(b))
-      .map((file) => [file, (graph.successors(file) ?? []).sort((a, b) => a.localeCompare(b))]),
+      .sort(compareStrings)
+      .map((file) => [file, (graph.successors(file) ?? []).sort(compareStrings)]),
   );
-  result.cyclicComponents = findCycles(graph).map((members) => {
-    const group = new Set(members);
-    return {
-      members: members.sort((a, b) => a.localeCompare(b)),
-      edges: graph
-        .edges()
-        .filter(({ v, w }) => group.has(v) && group.has(w))
-        .map(({ v, w }) => ({ from: v, to: w })),
-    };
-  });
+  result.cyclicComponents = buildCyclicComponents(graph);
   if (
     result.parseErrors.length > 0 ||
     result.unresolvedImports.length > 0 ||
@@ -599,6 +908,54 @@ async function analyzeDuplicateGroup(language, inputs, output, parser, xmlValida
 }
 
 /**
+ * @param {string} output
+ * @returns {Promise<string>}
+ */
+async function readPmdVersion(output) {
+  const raw = await readFile(path.join(output, "pmd-version.stdout.log"), "utf8");
+  const match = /(?:^|\n)\s*PMD\s+([^\s(]+)/.exec(raw);
+  return match?.[1] ?? "";
+}
+
+/**
+ * @param {StructureFile[]} files
+ * @param {Map<string, string>} overrides
+ * @param {DuplicateEvidence} result
+ * @returns {Map<string, Array<StructureFile & { extension: string }>>}
+ */
+function collectCloneGroups(files, overrides, result) {
+  /** @type {Map<string, Array<StructureFile & { extension: string }>>} */
+  const groups = new Map();
+  const ready = files.filter((item) => item.status === "ready" && !isNonSourcePath(item.path));
+  for (const file of ready) {
+    const originalExtension = path.extname(file.path).slice(1).toLowerCase();
+    const extension = aliases.get(originalExtension) ?? originalExtension;
+    const languages = [...cpdExtensions.entries()]
+      .filter(([, extensions]) => extensions.includes(extension))
+      .map(([language]) => language);
+    const overrideLanguage = overrides.get(originalExtension);
+    const language = overrideLanguage ?? (languages.length === 1 ? languages[0] : undefined);
+    if (language === undefined || !languages.includes(language)) {
+      result.unsupported.push({
+        path: file.path,
+        reason: languages.length > 1 ? "ambiguous_cpd_language" : "unsupported_cpd_language",
+        languages,
+      });
+      continue;
+    }
+    for (const [index, line] of (file.text ?? "").split(/\r\n|\n|\r/).entries()) {
+      for (const marker of line.matchAll(/CPD-(?:OFF|ON)/g)) {
+        result.suppressionMarkers.push({ path: file.path, line: index + 1, marker: marker[0] });
+      }
+    }
+    const existing = groups.get(language) ?? [];
+    existing.push({ ...file, extension });
+    groups.set(language, existing);
+  }
+  return groups;
+}
+
+/**
  * @param {StructureFile[]} files
  * @param {string} output
  * @param {ToolModules} modules
@@ -628,33 +985,7 @@ async function duplicateEvidence(files, output, modules, overrides) {
     ],
   };
   const versionPromise = run("pmd", ["--version"], output, path.join(output, "pmd-version"));
-  /** @type {Map<string, Array<StructureFile & { extension: string }>>} */
-  const groups = new Map();
-  for (const file of files.filter((item) => item.status === "ready")) {
-    const originalExtension = path.extname(file.path).slice(1);
-    const extension = aliases.get(originalExtension) ?? originalExtension;
-    const languages = [...cpdExtensions.entries()]
-      .filter(([, extensions]) => extensions.includes(extension))
-      .map(([language]) => language);
-    const overrideLanguage = overrides.get(originalExtension);
-    const language = overrideLanguage ?? (languages.length === 1 ? languages[0] : undefined);
-    if (language === undefined || !languages.includes(language)) {
-      result.unsupported.push({
-        path: file.path,
-        reason: languages.length > 1 ? "ambiguous_cpd_language" : "unsupported_cpd_language",
-        languages,
-      });
-      continue;
-    }
-    for (const [index, line] of (file.text ?? "").split(/\r\n|\n|\r/).entries()) {
-      for (const marker of line.matchAll(/CPD-(?:OFF|ON)/g)) {
-        result.suppressionMarkers.push({ path: file.path, line: index + 1, marker: marker[0] });
-      }
-    }
-    const existing = groups.get(language) ?? [];
-    existing.push({ ...file, extension });
-    groups.set(language, existing);
-  }
+  const groups = collectCloneGroups(files, overrides, result);
   const entries = [...groups.entries()];
   /** @type {DuplicateGroup[]} */
   const groupResults = [];
@@ -676,7 +1007,7 @@ async function duplicateEvidence(files, output, modules, overrides) {
   );
   result.groups.push(...groupResults);
   const version = await versionPromise;
-  result.tool = { ...version, version: await readFile(path.join(output, "pmd-version.stdout.log"), "utf8") };
+  result.tool = { ...version, version: await readPmdVersion(output) };
   if (
     version.exitCode !== 0 ||
     result.unsupported.length > 0 ||
@@ -685,7 +1016,7 @@ async function duplicateEvidence(files, output, modules, overrides) {
     result.status = "partial";
   }
   result.coverage = {
-    requested: files.filter((file) => file.status === "ready").length,
+    requested: files.filter((file) => file.status === "ready" && !isNonSourcePath(file.path)).length,
     analyzed: result.groups.reduce((sum, group) => sum + group.files.length, 0),
     unsupported: result.unsupported.length,
     errors: result.groups.reduce((sum, group) => sum + group.errors.length, 0),
@@ -762,6 +1093,7 @@ function isValidInventoryPath(value) {
     typeof value === "string" &&
     value.length > 0 &&
     !path.isAbsolute(value) &&
+    (process.platform !== "win32" || !value.includes("\\")) &&
     value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..")
   );
 }
@@ -808,7 +1140,9 @@ function parseCpdOverrides(options) {
   /** @type {Map<string, string>} */
   const overrides = new Map();
   for (const option of options ?? []) {
-    const [extension, language, extra] = option.replace(/^\./, "").split("=");
+    const [rawExtension, rawLanguage, extra] = option.replace(/^\./, "").split("=");
+    const extension = rawExtension?.toLowerCase();
+    const language = rawLanguage?.toLowerCase();
     const registered = language === undefined ? undefined : cpdExtensions.get(language);
     if (
       extra !== undefined ||
@@ -848,20 +1182,16 @@ async function detectSourceChanges(files, root) {
  * @param {{ inventoryComplete: boolean, files: Record<string, unknown>[] }} inventory
  * @param {string} root
  * @param {string} output
- * @param {string | undefined} toolsDir
- * @param {string | undefined} tsconfigOption
+ * @param {{ directory: string, modules: ToolModules, versions: Record<string, string> }} tools
+ * @param {string | undefined} tsConfig
  * @param {Map<string, string>} overrides
  */
-async function populateReport(report, inventory, root, output, toolsDir, tsconfigOption, overrides) {
-  const toolsDirectory = path.resolve(toolsDir ?? path.join(output, "tooling"));
-  const { modules, versions } = await loadTools(toolsDirectory, output, root);
-  report.tools = { directory: toolsDirectory, versions };
+async function populateReport(report, inventory, root, output, tools, tsConfig, overrides) {
+  const { directory, modules, versions } = tools;
+  report.tools = { directory, versions };
   for (const input of inventory.files) {
     report.files.push(await readSnapshotFile(input, root, modules.iconv));
   }
-  // Keep aliases rooted in the same physical path as the inventory (e.g. macOS /tmp).
-  const tsConfig =
-    tsconfigOption !== undefined && tsconfigOption.length > 0 ? await realpath(tsconfigOption) : undefined;
   report.graph = await graphEvidence(report.files, root, tsConfig, modules);
   report.duplicates = await duplicateEvidence(report.files, output, modules, overrides);
   // Dependency resolution still consults the live tree. Flag changes since the snapshot.
@@ -877,6 +1207,18 @@ async function populateReport(report, inventory, root, output, toolsDir, tsconfi
   }
 }
 
+/** @param {string} output */
+async function createOutputDirectory(output) {
+  try {
+    await mkdir(output);
+  } catch (error) {
+    if (isRecord(error) && error.code === "EEXIST") {
+      throw new Error(`Report directory already exists: ${output}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 /** @returns {Promise<void>} */
 async function main() {
   const { values } = parseArgs({
@@ -886,12 +1228,12 @@ async function main() {
       "tools-dir": { type: "string" },
       tsconfig: { type: "string" },
       "cpd-language": { type: "string", multiple: true },
-      help: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
     },
   });
   if (values.help === true) {
     console.log(
-      "Usage: node structure.mjs --inventory inventory.json --output NEW_REPORT_DIR [--tools-dir REUSABLE_NPM_TOOLS] [--tsconfig PATH] [--cpd-language h=cpp]\nReport directory must have an existing parent outside the source root. Exit 2 means evidence was saved with coverage gaps.",
+      "Usage: node structure.mjs --inventory inventory.json --output NEW_REPORT_DIR [--tools-dir REUSABLE_NPM_TOOLS] [--tsconfig PATH] [--cpd-language h=cpp]\nReport directory must have an existing parent outside the project root. Exit 2 means evidence was saved with coverage gaps.",
     );
     return;
   }
@@ -906,44 +1248,70 @@ async function main() {
   const root = await realpath(inventory.root);
   const output = path.join(await realpath(path.dirname(path.resolve(outputArg))), path.basename(outputArg));
   if (within(output, root)) {
-    throw new Error("Report directory must be outside the source root");
+    throw new Error("Report directory must be outside the project root");
   }
   const overrides = parseCpdOverrides(values["cpd-language"]);
-  await mkdir(output); // Exclusive: never reuse or replace an existing report.
-  /** @type {Record<string, unknown> & { files: StructureFile[], sourceChanges: string[], status: string, graph?: GraphEvidence, duplicates?: DuplicateEvidence }} */
-  const report = {
-    schema_version: 1,
-    root,
-    scopes: inventory.scopes,
-    inventory: path.resolve(inventoryArg),
-    files: [],
-    sourceChanges: [],
-    tools: {},
-    status: "partial",
-  };
+  const toolsDirectory = path.resolve(values["tools-dir"] ?? path.join(output, "tooling"));
+  await createOutputDirectory(output);
   try {
-    await populateReport(report, inventory, root, output, values["tools-dir"], values.tsconfig, overrides);
+    const tools = await loadTools(toolsDirectory, output, root);
+    /** @type {Record<string, unknown> & { files: StructureFile[], sourceChanges: string[], status: string, graph?: GraphEvidence, duplicates?: DuplicateEvidence }} */
+    const report = {
+      schema_version: 1,
+      root,
+      scopes: inventory.scopes,
+      inventory: path.resolve(inventoryArg),
+      files: [],
+      sourceChanges: [],
+      tools: {},
+      status: "partial",
+    };
+    try {
+      await populateReport(
+        report,
+        inventory,
+        root,
+        output,
+        { directory: toolsDirectory, ...tools },
+        values.tsconfig,
+        overrides,
+      );
+    } catch (error) {
+      report.error = errorMessage(error);
+    }
+    for (const file of report.files) {
+      delete file.text;
+    }
+    report.coverage = {
+      inventoryFiles: inventory.files.length,
+      ready: report.files.filter((file) => file.status === "ready").length,
+      excluded: report.files.filter((file) => file.status === "excluded").length,
+      inputErrors: report.files.filter((file) => file.status === "input_error").length,
+      sourceChanges: report.sourceChanges.length,
+    };
+    await writeJson(path.join(output, "structure.json"), report);
+    console.log(path.join(output, "structure.json"));
+    if (report.status !== "complete") {
+      process.exitCode = 2;
+    }
   } catch (error) {
-    report.error = errorMessage(error);
-  }
-  for (const file of report.files) {
-    delete file.text;
-  }
-  report.coverage = {
-    inventoryFiles: inventory.files.length,
-    ready: report.files.filter((file) => file.status === "ready").length,
-    excluded: report.files.filter((file) => file.status === "excluded").length,
-    inputErrors: report.files.filter((file) => file.status === "input_error").length,
-    sourceChanges: report.sourceChanges.length,
-  };
-  await writeJson(path.join(output, "structure.json"), report);
-  console.log(path.join(output, "structure.json"));
-  if (report.status !== "complete") {
-    process.exitCode = 2;
+    await rm(output, { recursive: true, force: true });
+    throw error;
   }
 }
 
-main().catch((/** @type {unknown} */ error) => {
-  console.error(`structure: ${errorMessage(error)}`);
-  process.exitCode = 1;
-});
+/** @param {string} file */
+function canonicalPath(file) {
+  try {
+    return realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+if (process.argv[1] !== undefined && canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url))) {
+  main().catch((/** @type {unknown} */ error) => {
+    console.error(`structure: ${errorMessage(error)}`);
+    process.exitCode = 1;
+  });
+}

@@ -1,14 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const { PI_SESSION_FILE: source, PI_SESSION_ID: sourceId } = process.env;
 const sourceRequired =
   "Run from a saved Pi coding-agent session with PI_SESSION_FILE and PI_SESSION_ID (not --no-session, Durable, or Roam).";
+const usage = [
+  "Usage: node spin-off.mjs NAME ABSOLUTE_DIRECTORY",
+  "Reads the project directive from stdin (for example, a <<'TASK' heredoc).",
+].join("\n");
 
 /**
  * @param {unknown} value
@@ -18,8 +21,10 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** @returns {Promise<void>} */
+/** @returns {Promise<{ source: string, sourceId: string }>} */
 async function checkSource() {
+  const source = process.env.PI_SESSION_FILE;
+  const sourceId = process.env.PI_SESSION_ID;
   if (
     sourceId === undefined ||
     sourceId.length === 0 ||
@@ -34,7 +39,7 @@ async function checkSource() {
     /** @type {unknown} */
     const header = JSON.parse(line);
     if (isRecord(header) && header.type === "session" && header.id === sourceId) {
-      return;
+      return { source, sourceId };
     }
     break;
   }
@@ -43,29 +48,60 @@ async function checkSource() {
 
 /**
  * @param {string} name
- * @param {string} cwd
- * @param {string} id
- * @param {string} prompt
+ * @returns {string}
  */
-function launch(name, cwd, id, prompt) {
-  if (source === undefined || source.length === 0) {
-    throw new Error(sourceRequired);
+function findExecutable(name) {
+  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+    if (entry.length === 0) {
+      continue;
+    }
+    const candidate = resolve(entry, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Try the next PATH entry.
+    }
   }
+  throw new Error(`Required executable not found on PATH: ${name}`);
+}
+
+/**
+ * @param {{ name: string, cwd: string, id: string, prompt: string, source: string, piPath: string, tmuxPath: string }} options
+ */
+function launch({ name, cwd, id, prompt, source, piPath, tmuxPath }) {
   // A running tmux server can retain a different Pi profile and parent lineage.
   const profile = ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"];
-  const clear = [
-    ...profile,
-    "PI_SESSION_ID",
-    "PI_SESSION_FILE",
-    "PI_INTERCOM_ROOT_SESSION_ID",
-    "PI_INTERCOM_PARENT_SESSION_ID",
-  ];
+  const clear = [...profile, "PI_SESSION_ID", "PI_SESSION_FILE"];
   const settings = profile
     .filter((key) => {
       const value = process.env[key];
       return value !== undefined && value.length > 0;
     })
     .map((key) => `${key}=${process.env[key] ?? ""}`);
+  /** @type {Array<[string, string]>} */
+  const forwardedFlags = [
+    ["PI_PROVIDER", "--provider"],
+    ["PI_MODEL", "--model"],
+    ["PI_REASONING_LEVEL", "--thinking"],
+  ];
+  const forwarded = [];
+  for (const [envKey, flag] of forwardedFlags) {
+    const value = process.env[envKey];
+    if (value !== undefined && value.length > 0) {
+      forwarded.push(flag, value);
+    }
+  }
+  // The tmux server can retain stale runtime variables that are absent from this process.
+  // Clear inherited session/model lineage inside the session without dropping user PI_* settings.
+  const clearLeakedPi = [
+    'for name in $(env | sed -n "s/^\\(PI_[A-Za-z0-9_]*\\)=.*/\\1/p"); do',
+    'case "$name" in PI_SESSION_*|PI_INTERCOM_*|PI_PACKAGE_DIR|PI_MODEL|PI_THINKING|PI_PROVIDER|PI_REASONING_LEVEL|PI_SUBAGENT_*|PI_PARENT_*|PI_CHILD_*|PI_RUN_*) unset "$name" ;; esac;',
+    "done;",
+    'exec "$@"',
+  ].join(" ");
   // tmux expands -s/-c formats and splits argv at trailing semicolons even without a shell.
   /** @param {string} value */
   const literal = (value) => value.replaceAll("#", "##");
@@ -82,18 +118,23 @@ function launch(name, cwd, id, prompt) {
     "env",
     ...clear.flatMap((key) => ["-u", key]),
     ...settings,
-    "pi",
+    "sh",
+    "-c",
+    clearLeakedPi,
+    "sh",
+    piPath,
     "--fork",
     source,
     "--name",
     name,
     "--session-id",
     id,
+    ...forwarded,
     "--",
     prompt,
   ];
   const result = spawnSync(
-    "tmux",
+    tmuxPath,
     argv.map((arg) => arg.replace(/;$/, "\\;")),
     { encoding: "utf8" },
   );
@@ -211,7 +252,7 @@ async function pocketMuxLink(name, cwd, id) {
     }
   }
   if (url === undefined) {
-    const desktopUrl = setting(join(homedir(), ".config/pocketmux/desktop.json"), "serverUrl");
+    const desktopUrl = setting(join(config, "pocketmux/desktop.json"), "serverUrl");
     if (desktopUrl !== undefined && desktopUrl.length > 0) {
       url = desktopUrl;
     }
@@ -238,9 +279,14 @@ async function pocketMuxLink(name, cwd, id) {
 }
 
 try {
-  const [name, directory] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  if (args.includes("-h") || args.includes("--help")) {
+    console.log(usage);
+    process.exit(0);
+  }
+  const [name, directory] = args;
   if (
-    process.argv.length !== 4 ||
+    args.length !== 2 ||
     name === undefined ||
     name.length === 0 ||
     directory === undefined ||
@@ -249,23 +295,36 @@ try {
     /[.:\r\n]/.test(name) ||
     !isAbsolute(directory)
   ) {
-    throw new Error("Usage: node spin-off.mjs NAME ABSOLUTE_DIRECTORY < directive");
+    throw new Error(usage);
   }
-  const cwd = realpathSync(directory);
+  let cwd;
+  try {
+    cwd = realpathSync(directory);
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      throw new Error(`Project directory does not exist: ${directory}`, { cause: error });
+    }
+    throw error;
+  }
   if (!statSync(cwd).isDirectory()) {
     throw new Error("Expected a project directory.");
   }
-  await checkSource();
+  if (process.stdin.isTTY) {
+    throw new Error("Provide the project directive on stdin.");
+  }
+  const { source, sourceId } = await checkSource();
   const directive = readFileSync(0, "utf8").trim();
   if (directive.length === 0) {
     throw new Error("Provide the project directive on stdin.");
   }
-  const prompt = `You are the independent main coordinator for ${name}. This replaces the inherited role. The fork is complete: do not launch another coordinator or take on unrelated work from the source session (${sourceId ?? ""}).
+  const piPath = findExecutable("pi");
+  const tmuxPath = findExecutable("tmux");
+  const prompt = `You are the independent main coordinator for ${name}. This replaces the inherited role. The fork is complete: do not launch another coordinator or take on unrelated work from the source session (${sourceId}).
 Claim the project via Intercom if available, keep your own project note, and begin the next authorized step now.
 
 ${directive}`;
   const id = randomUUID();
-  launch(name, cwd, id, prompt);
+  launch({ name, cwd, id, prompt, source, piPath, tmuxPath });
   const link = await pocketMuxLink(name, cwd, id).catch(() => {
     console.error("PocketMux could not verify the new Pi session. Inspect the existing tmux target.");
     return;

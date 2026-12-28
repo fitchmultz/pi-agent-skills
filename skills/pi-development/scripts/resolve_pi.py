@@ -16,9 +16,11 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 PACKAGE_NAME = "@earendil-works/pi-coding-agent"
-PACKAGE_RELATIVE = Path("@earendil-works") / "pi-coding-agent"
+PACKAGE_RELATIVE = Path(*PACKAGE_NAME.split("/"))
 SKILL_FILE = Path(__file__).resolve().parent.parent / "SKILL.md"
 
 
@@ -28,13 +30,17 @@ def fail(message: str) -> NoReturn:
 
 
 def command_path(value: str | None) -> Path:
-    if value:
+    if value is not None:
+        if not value.strip():
+            fail("--pi requires a non-empty command or path")
         expanded = Path(value).expanduser()
         resolved = shutil.which(value) if len(expanded.parts) == 1 else str(expanded)
+        if not resolved:
+            fail(f"pi command or executable does not exist: {value}")
     else:
         resolved = shutil.which("pi")
-    if not resolved:
-        fail("pi is not on PATH; pass --pi PATH")
+        if not resolved:
+            fail("pi is not on PATH; pass --pi PATH")
     path = Path(resolved).absolute()
     if not path.is_file():
         fail(f"pi executable does not exist: {path}")
@@ -95,6 +101,28 @@ def find_package(executable: Path) -> tuple[Path, dict[str, Any], str]:
         if package:
             return candidate.resolve(), package, "executable-ancestor"
 
+    managed_root = real.parent.parent / "install"
+    try:
+        version = (
+            (managed_root / "current-version")
+            .read_text(encoding="utf-8")
+            .splitlines()[0]
+            .strip()
+        )
+    except (OSError, IndexError):
+        version = ""
+    if (
+        version
+        and version not in (".", "..")
+        and re.fullmatch(r"[0-9A-Za-z._+-]+", version)
+    ):
+        candidate = (
+            managed_root / "releases" / version / "node_modules" / PACKAGE_RELATIVE
+        )
+        package = package_at(candidate)
+        if package:
+            return candidate.resolve(), package, "managed-install"
+
     launcher_dir = executable.parent
     layouts = (
         ("npm-launcher-node_modules", launcher_dir / "node_modules" / PACKAGE_RELATIVE),
@@ -125,10 +153,7 @@ def read_stamp() -> tuple[str, str]:
         match = re.search(rf'^  {key}: "({shape})"$', frontmatter, re.MULTILINE)
         if not match:
             fail(f'{SKILL_FILE} has no `  {key}: "<value>"` line in its frontmatter')
-        group = match.group(1)
-        if not isinstance(group, str):
-            fail(f"{SKILL_FILE} has a non-string {key} value in its frontmatter")
-        values.append(group)
+        values.append(match.group(1))
     return values[0], values[1]
 
 
@@ -205,7 +230,10 @@ def compare_with_stamp(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="PI_PACKAGE_DIR overrides launcher discovery unless --pi is given.",
+    )
     parser.add_argument(
         "--pi", help="pi command or executable path (default: active PATH entry)"
     )
@@ -216,15 +244,21 @@ def main() -> None:
 
     invoked = None
     try:
-        override = os.environ.get("PI_PACKAGE_DIR") if not args.pi else None
+        override = os.environ.get("PI_PACKAGE_DIR") if args.pi is None else None
         if override:
-            candidate = Path(override).expanduser().resolve()
+            normalized = override
+            if normalized.startswith("file://"):
+                parsed = urlparse(normalized)
+                if parsed.netloc not in ("", "localhost"):
+                    fail(f"PI_PACKAGE_DIR has an unsupported file URL host: {override}")
+                normalized = url2pathname(parsed.path)
+            candidate = Path(normalized).expanduser().resolve()
             package = package_at(candidate)
             if not package:
                 fail(
                     f"PI_PACKAGE_DIR does not contain a verified {PACKAGE_NAME}: {candidate}"
                 )
-            root, package, package_resolution = candidate, package, "PI_PACKAGE_DIR"
+            root, package_resolution = candidate, "PI_PACKAGE_DIR"
             real = None
             launcher_resolution = "skipped-PI_PACKAGE_DIR"
         else:
@@ -235,6 +269,7 @@ def main() -> None:
     except OSError as error:
         fail(str(error))
 
+    comparison = compare_with_stamp(root, package["version"], fork_release_commit(root))
     if args.json:
         print(
             json.dumps(
@@ -245,9 +280,7 @@ def main() -> None:
                     "packageRoot": str(root),
                     "packageVersion": package.get("version"),
                     "launcherResolution": launcher_resolution,
-                    **compare_with_stamp(
-                        root, package["version"], fork_release_commit(root)
-                    ),
+                    **comparison,
                 },
                 indent=2,
                 sort_keys=True,
@@ -255,6 +288,8 @@ def main() -> None:
         )
     else:
         print(root)
+        if not comparison["stampMatch"]:
+            print(comparison["stampNote"], file=sys.stderr)
 
 
 if __name__ == "__main__":

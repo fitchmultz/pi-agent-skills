@@ -39,15 +39,38 @@ export function laneFiles(lane) {
   throw new Error(`Unknown test lane "${String(lane)}"; expected "static" or "runtime"`);
 }
 
+const usage = `Usage: node test-support/run-lane.mjs <static|runtime> [node --test options...]
+  static      Run host-independent tests
+  runtime     Run Pi-host-coupled tests
+  -h, --help  Show this help`;
+
 if (import.meta.main) {
   const [lane, ...extraArgs] = process.argv.slice(2);
-  const files = laneFiles(lane);
-  const result = spawnSync(process.execPath, ["--test", ...files, ...extraArgs], {
-    cwd: root,
-    stdio: "inherit",
-  });
-  if (result.error) {
-    throw result.error;
+  if (lane === "-h" || lane === "--help") {
+    console.log(usage);
+  } else if (lane === undefined) {
+    console.error(usage);
+    process.exitCode = 1;
+  } else {
+    /** @type {string[] | undefined} */
+    let files;
+    try {
+      files = laneFiles(lane);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    }
+    if (files !== undefined) {
+      const result = spawnSync(process.execPath, ["--test", ...extraArgs, ...files], {
+        cwd: root,
+        stdio: "inherit",
+      });
+      if (result.error) {
+        console.error(result.error.message);
+        process.exitCode = 1;
+      } else {
+        process.exit(result.status ?? 1);
+      }
+    }
   }
-  process.exit(result.status ?? 1);
 }

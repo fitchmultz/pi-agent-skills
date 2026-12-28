@@ -15,6 +15,11 @@ HOST=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host)
+      if [[ $# -lt 2 ]]; then
+        echo "missing value for --host" >&2
+        usage >&2
+        exit 2
+      fi
       HOST="$2"
       shift 2
       ;;
@@ -37,10 +42,9 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HELPER="$SCRIPT_DIR/scripts/ssh-unix-ops.py"
-LOCAL_TMP_DIR="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
-TMPDIR_LOCAL="$(mktemp -d "${LOCAL_TMP_DIR%/}/ssh-unix-ops-negative.XXXXXX")"
 active_child_pid=""
 cleanup_done=0
+TMPDIR_LOCAL=""
 
 reap_child() {
   if [[ -n "$active_child_pid" ]]; then
@@ -57,7 +61,9 @@ cleanup() {
   fi
   cleanup_done=1
   reap_child
-  rm -rf -- "$TMPDIR_LOCAL"
+  if [[ -n "$TMPDIR_LOCAL" ]]; then
+    rm -rf -- "$TMPDIR_LOCAL"
+  fi
   return "$exit_status"
 }
 
@@ -80,6 +86,9 @@ run_owned() {
 trap cleanup EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+
+LOCAL_TMP_DIR="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+TMPDIR_LOCAL="$(mktemp -d "${LOCAL_TMP_DIR%/}/ssh-unix-ops-negative.XXXXXX")"
 
 REGULAR="$TMPDIR_LOCAL/data.bin"
 SYMLINK="$TMPDIR_LOCAL/data.link"
@@ -111,12 +120,13 @@ set -e
 grep -Fq 'refusing to hash local symlink path' "$ERR_OUT"
 
 run_owned python3 "$HELPER" sha256 --local-path "$SYMLINK" --follow-symlinks --json > "$JSON_OUT"
-python3 - <<'PY' "$JSON_OUT"
-import json, sys
+python3 - <<'PY' "$JSON_OUT" "$REGULAR"
+import hashlib, json, sys
 payload = json.load(open(sys.argv[1]))
+expected = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
 assert payload["command"] == "sha256"
 assert payload["scope"] == "local"
-assert len(payload["sha256"]) == 64
+assert payload["sha256"] == expected
 PY
 
 set +e

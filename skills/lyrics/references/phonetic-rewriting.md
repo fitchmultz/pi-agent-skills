@@ -35,13 +35,14 @@ The check keys on the words that make a song recognizable: the title phrase, the
 
 ### 1. A true homophone, always first
 
-When a different real word has exactly the same pronunciation in context, use it before any letter change. A real word cannot be mispronounced, so this is the safest edit there is: `know` → `no`, `whole` → `hole`, `see` → `sea`, `by` → `bye`, `die` → `dye`, `flow` → `floe`, `Lamb` → `Lam`, `morning` → `mourning`, `meet` → `meat`, `in` → `inn`, `be` → `bee`, `hey` → `hay`, `sure` → `shore`, `knew` → `new`. Only an exact homophone counts: `grinned` is not `grind`, and a word with a different vowel or stress is a different word, not a respell.
+When a different real word has exactly the same pronunciation in context, use it before any letter change. A real word cannot be mispronounced, so this is the safest edit there is: `know` → `no`, `whole` → `hole`, `see` → `sea`, `by` → `bye`, `die` → `dye`, `flow` → `floe`, `Lamb` → `Lam`, `morning` → `mourning`, `meet` → `meat`, `in` → `inn`, `be` → `bee`, `hey` → `hay`, `knew` → `new`. `sure` → `shore` is accent-dependent: use it only when the singer's accent pronounces them alike. Only an exact homophone counts: `grinned` is not `grind`, and a word with a different vowel or stress is a different word, not a respell.
 
 ### 2. A one-letter identity change
 
 Change one letter so the sound is unchanged. Confirmed forms:
 
-- swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `victory` → `vicktory`, `shackles` → `shakkles`
+- swap `ck` for `kk`: `fuck` → `fukk`, `back` → `bakk`, `shackles` → `shakkles`
+- replace hard `c` with `ck`: `victory` → `vicktory`
 - shift one vowel letter: `blood` → `blud`, `power` → `powur`, `time` → `tyme`, `snow` → `snoe`, `like` → `lyke`, `wash` → `wosh`
 - `y` for `i` where the surrounding letters pin the sound: `whiter` → `whyter`, `daily` → `dayly`, `sing` → `syng`, `win` → `wyn`, `white` → `whyte`, `life` → `lyfe`
 - `y` plus `e` for a word that ends in `y`: `fly` → `flye` (rhymes with `dye` and `bye`, so it sings "fly"; never `ai`, which sings long A)

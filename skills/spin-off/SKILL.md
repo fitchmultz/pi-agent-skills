@@ -1,6 +1,6 @@
 ---
 name: spin-off
-description: "Spin a topic out of this conversation into its own project. Launch a named, independent main Pi session to coordinate it and start work. Not a paste-ready handoff, a child assignment, or a discussion about splitting work."
+description: "Spin a topic out of this conversation into its own project. Requires an official Pi or Fitch Pi coding-agent session (a saved JSONL journal with PI_SESSION_FILE and PI_SESSION_ID) plus pi and tmux on PATH; launches a named, independent main Pi session to coordinate it and start work. On hosts without that saved coding-agent journal (Durable, Roam, --no-session), use the host's native fork instead or offer a handoff. Not a paste-ready handoff, a child assignment, or a discussion about splitting work."
 ---
 
 # Spin off a project

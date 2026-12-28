@@ -1,8 +1,8 @@
 [
   {
-    "query": "/handoff continue",
+    "query": "Hand off this debugging work to a fresh session with a continuation prompt.",
     "should_trigger": true,
-    "reason": "Direct continuation handoff command."
+    "reason": "Natural-language continuation handoff phrasing."
   },
   {
     "query": "Write a prompt I can paste into a new session so it can pick up this work.",
@@ -10,9 +10,9 @@
     "reason": "Casual phrasing for a continuation handoff."
   },
   {
-    "query": "/handoff delegate the API-contract review to another agent",
+    "query": "Hand off the API-contract review to another agent as a bounded delegation prompt.",
     "should_trigger": true,
-    "reason": "Direct delegation handoff command with a bounded task."
+    "reason": "Natural-language delegation handoff phrasing."
   },
   {
     "query": "Give me a self-contained prompt for another agent to investigate this flaky test and report back.",
@@ -27,7 +27,7 @@
   {
     "query": "Send these findings to the worker session over intercom.",
     "should_trigger": false,
-    "reason": "Live local session messaging belongs to pi-intercom."
+    "reason": "Live local session messaging belongs to @fitchmultz/pi-subagents (intercom)."
   },
   {
     "query": "Summarize what we did today in this repo.",

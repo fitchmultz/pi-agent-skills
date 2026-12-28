@@ -59,7 +59,7 @@ export { formatRateLimit, rateLimitOf, samlSsoOf };
 
 /** Consecutive failed polls before a watcher gives up. */
 export const MAX_QUERY_FAILURES = 5;
-export const MIN_INTERVAL_SECONDS = 10;
+const MIN_INTERVAL_SECONDS = 10;
 export const POLL_INTERVAL_HELP = `fixed seconds between polls (minimum ${MIN_INTERVAL_SECONDS}); default: 15s for 3 min, 30s until 10 min, then 60s`;
 /**
  * Per-request timeout (30s), shared with `gh` and `depot` subprocesses because
@@ -144,6 +144,8 @@ export class QueryError extends Error {
   sso;
   /** @type {boolean} */
   authError;
+  /** @type {boolean} */
+  notFound;
 
   /**
    * @param {string} message
@@ -153,9 +155,10 @@ export class QueryError extends Error {
    *   status?: number | undefined,
    *   sso?: SamlSsoInfo | undefined,
    *   authError?: boolean | undefined,
+   *   notFound?: boolean | undefined,
    * }} [options]
    */
-  constructor(message, { retryable = true, rateLimit, status, sso, authError = false } = {}) {
+  constructor(message, { retryable = true, rateLimit, status, sso, authError = false, notFound = false } = {}) {
     super(message);
     this.name = "QueryError";
     this.retryable = retryable;
@@ -163,6 +166,7 @@ export class QueryError extends Error {
     this.status = status;
     this.sso = sso;
     this.authError = authError;
+    this.notFound = notFound;
   }
 }
 
@@ -182,8 +186,9 @@ export const login = (value) => (value ?? "").replace(/\[bot\]$/, "").toLowerCas
 
 /**
  * Builds the child environment for invoking a GitHub CLI executable.
- * Strips ambient `GH_TOKEN` and `GITHUB_TOKEN` so account-routing wrappers
- * (`gh-work`, `gh-personal`) always authenticate with their own selected account.
+ * Strips ambient GitHub tokens (`GH_TOKEN`, `GITHUB_TOKEN`) so account-routing
+ * wrappers (`gh-work`, `gh-personal`) always authenticate with their own
+ * selected account. Enterprise tokens stay available for GHES `GH_HOST`.
  *
  * @param {NodeJS.ProcessEnv} [baseEnv]
  * @param {{ host?: string | undefined }} [options]
@@ -280,7 +285,7 @@ function normalizeHeaders(rawHeaders) {
  * @param {string} stdout
  * @returns {Array<{ status: number, headers: Map<string, string>, body: unknown }>}
  */
-export function responsePages(stdout) {
+function responsePages(stdout) {
   const blocks = stdout.split(/^(?=HTTP\/[\d.]+ \d{3}\b)/m);
   return blocks
     .filter((block) => block.length > 0)
@@ -430,15 +435,6 @@ function nextPageLink(headers) {
 }
 
 /**
- * Returns true when a REST response's `Link` header advertises a next page.
- * @param {Map<string, string>} headers
- * @returns {boolean}
- */
-function hasNextPageLink(headers) {
-  return nextPageLink(headers) !== null;
-}
-
-/**
  * GitHub REST `per_page` size for a request path (defaults to GitHub's 30).
  * @param {string} path
  * @returns {number}
@@ -475,7 +471,7 @@ function isCacheableRestResponse(path, paginate, pages) {
   if (!paginate) {
     return true;
   }
-  if (hasNextPageLink(page.headers)) {
+  if (nextPageLink(page.headers) !== null) {
     return false;
   }
   // A bare JSON array at exact page capacity has no `total_count` in page 1, so
@@ -657,6 +653,7 @@ function classifyHttpsFailure(response, label, graphqlErrors = []) {
     retryable,
     rateLimit: retryable || planLimit ? rateLimit : undefined,
     status: response.status,
+    notFound: graphqlErrors.some((error) => error.type === "NOT_FOUND"),
   });
 }
 
@@ -689,15 +686,6 @@ function buildCliAuthFailure(label, detail, code, response, allowAuthRetry) {
   });
 }
 
-/**
- * @param {string} label
- * @param {number} code
- * @param {string} detail
- * @param {{ status: number, headers: Map<string, string>, body: unknown } | undefined} response
- * @param {readonly GraphqlErrorLike[]} graphqlErrors
- * @param {boolean} allowAuthRetry
- * @returns {QueryError}
- */
 /**
  * @param {boolean} planLimit
  * @param {string | undefined} bodyMsg
@@ -738,6 +726,7 @@ function buildCliHttpFailure(label, code, detail, response, graphqlErrors, allow
     retryable,
     rateLimit,
     status: response?.status,
+    notFound: graphqlErrors.some((error) => error.type === "NOT_FOUND"),
   });
 }
 
@@ -759,7 +748,16 @@ function classifyCliFailure(executable, args, code, stderr, pages, allowAuthRetr
   }
   const label = `${executable} ${args.slice(0, 2).join(" ")} exited ${code}`;
   const stderrLine = firstLine(stderr);
-  const detail = stderrLine.length > 0 ? stderrLine : firstLine(bodyMessage(response?.body));
+  const graphqlLine = firstLine(graphqlErrors[0]?.message);
+  let detail = stderrLine;
+  if (stderrLine.length > 0 && graphqlLine.length > 0 && !stderrLine.includes(graphqlLine)) {
+    detail = `${stderrLine} (${graphqlLine})`;
+  } else if (detail.length === 0) {
+    detail = graphqlLine;
+  }
+  if (detail.length === 0) {
+    detail = firstLine(bodyMessage(response?.body));
+  }
   return buildCliHttpFailure(label, code, detail, response, graphqlErrors, allowAuthRetry);
 }
 
@@ -1358,16 +1356,6 @@ export function createGhClient(
    * @param {{ cacheKey?: string | undefined, allowAuthRetry?: boolean | undefined, input?: string | undefined }} [options]
    * @returns {Promise<unknown>}
    */
-  /**
-   * @param {readonly string[]} args
-   * @param {{ cacheKey?: string | undefined, allowAuthRetry?: boolean | undefined, input?: string | undefined }} [options]
-   * @returns {Promise<unknown>}
-   */
-  /**
-   * @param {readonly string[]} args
-   * @param {{ cacheKey?: string | undefined, allowAuthRetry?: boolean | undefined, input?: string | undefined }} [options]
-   * @returns {Promise<unknown>}
-   */
   async function json(args, { cacheKey, allowAuthRetry = true, input } = {}) {
     const cached = cacheKey !== undefined ? etagCache.get(cacheKey) : undefined;
     const etagArgs = cached !== undefined ? ["-H", `If-None-Match: ${cached.etag}`] : [];
@@ -1462,7 +1450,7 @@ export function createGhClient(
    */
   async function graphql(query, variables = {}, { paginate = false, cliOnly = false } = {}) {
     const mutation = cliOnly || isGraphqlMutation(query);
-    if (!mutation && (await ensureTransport()) === "https") {
+    if (!mutation && !plainGh && (await ensureTransport()) === "https") {
       return graphqlHttps(query, variables, { paginate });
     }
     const args = ["api", "graphql", "-f", `query=${query}`];

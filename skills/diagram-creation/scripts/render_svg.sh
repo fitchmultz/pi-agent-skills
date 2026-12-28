@@ -27,6 +27,22 @@ fail() {
   exit 1
 }
 
+fail_usage() {
+  printf 'render_svg.sh: %s\n' "$*" >&2
+  exit 2
+}
+
+missing_tool() {
+  local tool=$1
+  local mac_package=$2
+  local linux_hint=$3
+  case "$(uname -s)" in
+    Darwin) fail "$tool is required; on macOS run: brew install $mac_package" ;;
+    Linux) fail "$tool is required; $linux_hint" ;;
+    *) fail "$tool is required; on macOS run: brew install $mac_package; $linux_hint" ;;
+  esac
+}
+
 positive_integer() {
   [[ "$1" =~ ^[1-9][0-9]*$ ]]
 }
@@ -63,37 +79,59 @@ lexical_absolute_path() {
   printf '%s\n' "${result:-/}"
 }
 
+first_missing_directory() {
+  local candidate
+  local first_missing=""
+  local parent
+  candidate=$(lexical_absolute_path "$1")
+  while [[ ! -e "$candidate" && ! -L "$candidate" ]]; do
+    first_missing=$candidate
+    parent=$(dirname "$candidate")
+    [[ "$parent" != "$candidate" ]] || break
+    candidate=$parent
+  done
+  [[ -n "$first_missing" && -d "$candidate" ]] || return 1
+  printf '%s\n' "$first_missing"
+}
+
+review_conflicts_with_final() {
+  local review=$1
+  local final=$2
+  [[ "$review" == "$final" || "$review" == "$final/"* || "$final" == "$review/"* ]]
+}
+
 zoom=2
 preview_width=980
 crop_size=1900
 crop_overlap=200
 review_dir=""
 review_images=1
+positionals=()
 
 while (($#)); do
   case "$1" in
     --zoom)
-      (($# >= 2)) || fail "--zoom requires a value"
+      (($# >= 2)) || fail_usage "--zoom requires a value"
       zoom=$2
       shift 2
       ;;
     --preview-width)
-      (($# >= 2)) || fail "--preview-width requires a value"
+      (($# >= 2)) || fail_usage "--preview-width requires a value"
       preview_width=$2
       shift 2
       ;;
     --crop-size)
-      (($# >= 2)) || fail "--crop-size requires a value"
+      (($# >= 2)) || fail_usage "--crop-size requires a value"
       crop_size=$2
       shift 2
       ;;
     --crop-overlap)
-      (($# >= 2)) || fail "--crop-overlap requires a value"
+      (($# >= 2)) || fail_usage "--crop-overlap requires a value"
       crop_overlap=$2
       shift 2
       ;;
     --review-dir)
-      (($# >= 2)) || fail "--review-dir requires a value"
+      (($# >= 2)) || fail_usage "--review-dir requires a value"
       review_dir=$2
       shift 2
       ;;
@@ -107,32 +145,62 @@ while (($#)); do
       ;;
     --)
       shift
-      break
+      while (($#)); do
+        positionals+=("$1")
+        shift
+      done
       ;;
-    -*) fail "unknown option: $1" ;;
-    *) break ;;
+    -*) fail_usage "unknown option: $1" ;;
+    *)
+      positionals+=("$1")
+      shift
+      ;;
   esac
 done
 
-(($# >= 1 && $# <= 2)) || {
+((${#positionals[@]} >= 1 && ${#positionals[@]} <= 2)) || {
   usage >&2
   exit 2
 }
 
-positive_number "$zoom" || fail "--zoom must be a positive number"
-positive_integer "$preview_width" || fail "--preview-width must be a positive integer"
-positive_integer "$crop_size" || fail "--crop-size must be a positive integer"
-nonnegative_integer "$crop_overlap" || fail "--crop-overlap must be a non-negative integer"
-((crop_overlap < crop_size)) || fail "--crop-overlap must be smaller than --crop-size"
-((review_images == 1)) || [[ -z "$review_dir" ]] || fail "--review-dir cannot be combined with --no-review-images"
+positive_number "$zoom" || fail_usage "--zoom must be a positive number"
+positive_integer "$preview_width" || fail_usage "--preview-width must be a positive integer"
+positive_integer "$crop_size" || fail_usage "--crop-size must be a positive integer"
+nonnegative_integer "$crop_overlap" || fail_usage "--crop-overlap must be a non-negative integer"
+((crop_overlap < crop_size)) || fail_usage "--crop-overlap must be smaller than --crop-size"
+((review_images == 1)) || [[ -z "$review_dir" ]] || fail_usage "--review-dir cannot be combined with --no-review-images"
 
-input=$1
-output=${2:-${input%.svg}.png}
+input=${positionals[0]}
+output=${positionals[1]:-${input%.svg}.png}
+[[ "$input" == -* ]] && input="./$input"
+[[ "$output" == -* ]] && output="./$output"
+[[ "$input" == *.svg ]] || fail_usage "input must have a .svg suffix: $input"
+[[ "$output" == *.png ]] || fail_usage "output must have a .png suffix: $output"
 [[ -f "$input" && ! -L "$input" ]] || fail "input must be a regular SVG file: $input"
-[[ "$input" == *.svg ]] || fail "input must have a .svg suffix: $input"
-[[ "$output" == *.png ]] || fail "output must have a .png suffix: $output"
-command -v rsvg-convert >/dev/null 2>&1 || fail "rsvg-convert is required; on macOS run: brew install librsvg"
-command -v node >/dev/null 2>&1 || fail "node is required"
+
+grep -Eiqz '<svg([[:space:]]|>)' "$input" || fail "input does not contain an SVG root element"
+svg_flat=$(tr '\r\n' '  ' <"$input")
+external_refs=$(printf '%s' "$svg_flat" \
+  | grep -Eoi "(xlink:href|href)[[:space:]]*=[[:space:]]*[\"'][^\"']+[\"']" \
+  | grep -Eiv "=[[:space:]]*[\"'](#|data:)" || true)
+[[ -z "$external_refs" ]] || fail "SVG contains an external resource or link; embed assets as data URIs"
+if grep -Eiqz '<foreignObject([[:space:]]|>)' "$input"; then
+  fail "foreignObject content is not portable through librsvg; use SVG text elements"
+fi
+if grep -Eiqz '<script([[:space:]>])|javascript:|[[:space:]]on[a-z]+[[:space:]]*=' "$input"; then
+  fail "active SVG content is not allowed"
+elif (( $? > 1 )); then
+  fail "could not scan SVG active content"
+fi
+grep -Eiq '@import' "$input" && fail "SVG contains an external CSS resource"
+external_css_refs=$(printf '%s' "$svg_flat" \
+  | grep -Eoi "url\\([[:space:]]*[\"']?[^)]*" \
+  | grep -Eiv "url\\([[:space:]]*[\"']?(#|data:)" || true)
+[[ -z "$external_css_refs" ]] || fail "SVG contains an external CSS resource"
+
+command -v rsvg-convert >/dev/null 2>&1 \
+  || missing_tool rsvg-convert librsvg "install librsvg with your package manager (Debian/Ubuntu: librsvg2-bin; Fedora: librsvg)"
+command -v node >/dev/null 2>&1 || missing_tool node node "install Node.js with your package manager"
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 png_verifier="$script_dir/verify_png.mjs"
@@ -142,30 +210,14 @@ file_ops="$script_dir/file_ops.mjs"
 
 input_abs=$(lexical_absolute_path "$input")
 output_abs=$(lexical_absolute_path "$output")
-[[ "$input_abs" != "$output_abs" ]] || fail "output must not overwrite the SVG source"
 output_dir=$(dirname "$output")
 mkdir -p "$output_dir" || fail "cannot create output directory: $output_dir"
 if [[ -L "$output" ]] || [[ -e "$output" && ! -f "$output" ]]; then
   fail "output target must be a regular file or absent: $output"
 fi
 
-grep -Eq '<svg([[:space:]>])' "$input" || fail "input does not contain an SVG root element"
-external_refs=$(grep -Eo "(xlink:href|href)[[:space:]]*=[[:space:]]*[\"'][^\"']+[\"']" "$input" \
-  | grep -Ev "=[[:space:]]*[\"'](#|data:)" || true)
-[[ -z "$external_refs" ]] || fail "SVG contains an external resource or link; embed assets as data URIs"
-grep -Eiqz '<foreignObject([[:space:]>])' "$input" \
-  && fail "foreignObject content is not portable through librsvg; use SVG text elements"
-if grep -Eiqz '<script([[:space:]>])|javascript:|[[:space:]]on[a-z]+[[:space:]]*=' "$input"; then
-  fail "active SVG content is not allowed"
-elif (( $? > 1 )); then
-  fail "could not scan SVG active content"
-fi
-grep -Eiq '@import' "$input" && fail "SVG contains an external CSS resource"
-external_css_refs=$(grep -Eo "url\\([[:space:]]*[\"']?[^)]*" "$input" \
-  | grep -Ev "url\\([[:space:]]*[\"']?(#|data:)" || true)
-[[ -z "$external_css_refs" ]] || fail "SVG contains an external CSS resource"
-
 review_reserved=0
+review_cleanup_root=""
 keep_review=0
 tmp_dir=""
 publish_tmp=""
@@ -199,7 +251,8 @@ cleanup() {
   [[ -z "$tmp_dir" ]] || rm -r "$tmp_dir" 2>/dev/null || true
   [[ -z "$publish_tmp" ]] || rm -f "$publish_tmp" 2>/dev/null || true
   if ((review_reserved == 1 && keep_review == 0)); then
-    [[ -z "$review_dir" ]] || rm -r "$review_dir" 2>/dev/null || true
+    local review_cleanup_target=${review_cleanup_root:-$review_dir}
+    [[ -z "$review_cleanup_target" ]] || rm -r "$review_cleanup_target" 2>/dev/null || true
   fi
   return "$exit_status"
 }
@@ -211,27 +264,92 @@ on_signal() {
   exit "$code"
 }
 
-trap cleanup EXIT
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
+install_signal_traps() {
+  trap cleanup EXIT
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
+  trap 'on_signal 129' HUP
+}
+
+mask_allocation_signals() {
+  trap '' HUP INT TERM
+}
+
+restore_allocation_signals() {
+  trap - HUP INT TERM
+  install_signal_traps
+}
+
+reserve_temp_directory() {
+  local target_variable=$1
+  local template=$2
+  local allocated
+  local status
+  mask_allocation_signals
+  if allocated=$(mktemp -d "$template"); then
+    printf -v "$target_variable" '%s' "$allocated"
+    restore_allocation_signals
+    return 0
+  else
+    status=$?
+  fi
+  restore_allocation_signals
+  return "$status"
+}
+
+reserve_temp_file() {
+  local target_variable=$1
+  local template=$2
+  local allocated
+  local status
+  mask_allocation_signals
+  if allocated=$(mktemp "$template"); then
+    printf -v "$target_variable" '%s' "$allocated"
+    restore_allocation_signals
+    return 0
+  else
+    status=$?
+  fi
+  restore_allocation_signals
+  return "$status"
+}
+
+install_signal_traps
 
 if ((review_images == 1)); then
   if [[ -z "$review_dir" ]]; then
-    review_dir=$(mktemp -d "${TMPDIR:-/tmp}/diagram-review.XXXXXX") \
+    review_reserved=1
+    reserve_temp_directory review_dir "${TMPDIR:-/tmp}/diagram-review.XXXXXX" \
       || fail "cannot reserve a temporary review directory"
+    review_cleanup_root=$review_dir
   else
     review_dir=$(lexical_absolute_path "$review_dir")
+    if review_conflicts_with_final "$review_dir" "$input_abs" || review_conflicts_with_final "$review_dir" "$output_abs"; then
+      fail "review directory must not equal, contain, or sit beneath the SVG source or final PNG: $review_dir"
+    fi
     [[ ! -e "$review_dir" && ! -L "$review_dir" ]] || fail "review directory already exists: $review_dir"
-    mkdir -m 0700 "$review_dir" || fail "cannot create review directory: $review_dir"
-  fi
-  review_reserved=1
-  review_abs=$(lexical_absolute_path "$review_dir")
-  if [[ "$input_abs" == "$review_abs"/* || "$output_abs" == "$review_abs"/* ]]; then
-    fail "review directory must not contain the SVG source or final PNG"
+    review_cleanup_root=$(first_missing_directory "$review_dir") \
+      || fail "cannot identify the review directory allocation root: $review_dir"
+    allocation_status=0
+    mask_allocation_signals
+    if mkdir -m 0700 "$review_cleanup_root"; then
+      review_reserved=1
+      if [[ "$review_cleanup_root" != "$review_dir" ]]; then
+        if mkdir -p "$(dirname "$review_dir")"; then
+          mkdir -m 0700 "$review_dir" || allocation_status=$?
+        else
+          allocation_status=$?
+        fi
+      fi
+    else
+      allocation_status=$?
+    fi
+    restore_allocation_signals
+    ((allocation_status == 0)) || fail "cannot create review directory: $review_dir (status $allocation_status)"
   fi
 fi
 
-tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/diagram-svg-render.XXXXXX") \
+reserve_temp_directory tmp_dir "${TMPDIR:-/tmp}/diagram-svg-render.XXXXXX" \
   || fail "cannot reserve a render directory"
 run_owned rsvg-convert --zoom "$zoom" "$input" -o "$tmp_dir/render.png"
 run_owned node "$png_verifier" "$tmp_dir/render.png" >"$tmp_dir/png-verify.out" \
@@ -289,7 +407,7 @@ if ((review_images == 1)); then
     || fail "one or more review images failed full decode verification"
 fi
 
-publish_tmp=$(mktemp "$output_dir/.diagram-svg-publish.XXXXXX") \
+reserve_temp_file publish_tmp "$output_dir/.diagram-svg-publish.XXXXXX" \
   || fail "cannot reserve an output staging file"
 install -m 0644 "$tmp_dir/render.png" "$publish_tmp"
 if ((review_images == 1)); then

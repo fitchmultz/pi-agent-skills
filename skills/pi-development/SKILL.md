@@ -1,9 +1,9 @@
 ---
 name: pi-development
-description: "Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins for official Pi and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
+description: "Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins for official Pi and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, cross-OS platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
 compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.10+ for the bundled resolver."
 metadata:
-  version: "5.0.140"
+  version: "5.0.141"
   last-verified-pi: "1.12.0"
   fork-source: "c4b09d6378d906e72944278c79e47cd2cf6adb46"
 ---
@@ -102,9 +102,6 @@ Before copying APIs, read version hazards and the relevant rows. Check the resol
 | [TUI components](references/tui-components-layout.md)                | Overlays, layout, status (`docs/tui.md`, `docs/themes.md`)                                                                                                                                    |
 | [Rendering](references/tui-rendering-media.md)                       | Images, transcript, selection, renderers                                                                                                                                                      |
 | [Input and mouse](references/tui-input-mouse.md)                     | Editor, shortcuts, hints, scrolling, taps (`docs/keybindings.md`)                                                                                                                             |
-| [House UX](references/house-conventions-ux.md)                       | Human-facing controls and copy                                                                                                                                                                |
-| [House tool contract](references/house-conventions-tool-contract.md) | Model-visible contracts and state                                                                                                                                                             |
-| [House delivery](references/house-conventions-delivery.md)           | Repository, gates, release channel                                                                                                                                                            |
 | [Provider core](references/provider-core-auth.md)                    | Providers, auth, models (`docs/providers.md`, `docs/custom-provider.md`, `docs/models.md`, `docs/models-configuration.md`)                                                                    |
 | [Media and classifiers](references/provider-media-classifiers.md)    | Media, classifiers, decisions, image generation                                                                                                                                               |
 | [Fork streaming](references/provider-fork-streaming.md)              | WebSockets, Interactions, persistent reasoning                                                                                                                                                |

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 import { crc32, inflateSync } from "node:zlib";
 
 const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -235,31 +234,29 @@ export function verifyPng(file) {
   return { width, height };
 }
 
-/** @returns {boolean} */
-function isEntrypoint() {
-  if (process.argv[1] === undefined || process.argv[1].length === 0) {
-    return false;
-  }
-  try {
-    return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
-  } catch {
-    return false;
-  }
-}
+const usage = `Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]
 
-if (isEntrypoint()) {
-  if (process.argv.length < 3) {
-    process.stderr.write("Usage: node verify_png.mjs IMAGE.png [IMAGE.png ...]\n");
+Fully decode PNG files and print "<width> <height>\\t<file>" for each.
+
+  -h, --help  Show this help`;
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args[0] === "-h" || args[0] === "--help") {
+    process.stdout.write(`${usage}\n`);
+  } else if (args.length === 0) {
+    process.stderr.write(`${usage}\n`);
     process.exit(2);
-  }
-  try {
-    for (const file of process.argv.slice(2)) {
-      const { width, height } = verifyPng(file);
-      process.stdout.write(`${width} ${height}\t${file}\n`);
+  } else {
+    try {
+      for (const file of args) {
+        const { width, height } = verifyPng(file);
+        process.stdout.write(`${width} ${height}\t${file}\n`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`verify_png.mjs: ${message}\n`);
+      process.exit(1);
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`verify_png.mjs: ${message}\n`);
-    process.exit(1);
   }
 }

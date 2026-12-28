@@ -4,79 +4,79 @@
     {
       "id": "request-defined-multiple-views",
       "prompt": "Inspect this repository and render one image of the current event architecture and one image of the proposed sequence. I did not specify a visual style.",
-      "expected_output": "Verifies the current behavior and distinguishes it from the proposal. Creates exactly two views with separate compositions, defaulting to standalone editable HTML and 2x PNG for each when Chromium is available. Fully decodes every raster, inspects the complete images, exact-width previews and all native crops, removes review files and rejected candidates, and reports only final artifact paths.",
+      "expected_output": "Verifies the current behavior and distinguishes it from the proposal. Creates exactly two views with separate compositions, defaulting to standalone editable HTML and 2x PNG for each when Chromium is available. Fully decodes every raster, inspects the complete images, exact-width previews and all native crops, removes review files and rejected candidates, and reports final artifact paths, renderer, dimensions, actual decode, source/export alignment and visual inspection results plus any unresolved factual or visual limits.",
       "files": []
     },
     {
       "id": "request-defined-state-diagram",
       "prompt": "Render an editable state-transition diagram from these design facts: admission creates queued; queued starts running; running ends succeeded or failed; cancellation may move queued or running to cancelled; only failed may retry to queued. I have no visual style preference.",
-      "expected_output": "Uses one state-machine view, defaulting to HTML and PNG without unrelated architecture, sequence panels or invented metrics. Shows both cancellation origins, labels only failed as retryable, keeps succeeded and cancelled terminal, and checks the retry lane against every other transition in the rendered images.",
+      "expected_output": "Uses one state-machine view, defaulting to HTML and PNG without unrelated architecture, sequence panels or invented metrics. Shows both cancellation origins, labels only failed as retryable, keeps succeeded and cancelled terminal, checks the retry lane against every other transition in the rendered images, and reports final paths, renderer, dimensions, decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "user-style-override",
-      "prompt": "Create a light monochrome dependency diagram with a hand-drawn feel. Give me editable source and a PNG.",
-      "expected_output": "Honors the light monochrome sketch direction without imposing a preset palette. Distinguishes paths by shape, stroke or labels, keeps text legible at destination width, exports editable source and PNG, fully decodes the rasters and visually inspects the result.",
+      "prompt": "Create a light monochrome dependency diagram with a hand-drawn feel for these dependencies: the CLI reads config, the core loads config and renders SVG, and the exporter writes PNG. Give me editable source and a PNG.",
+      "expected_output": "Honors the light monochrome sketch direction without imposing a preset palette. Shows only the stated dependencies, distinguishes paths by shape, stroke or labels, keeps text legible at destination width, exports editable source and PNG, fully decodes the rasters, visually inspects the result, and reports final paths, renderer, dimensions, decode, source/export alignment and inspection results.",
       "files": []
     },
     {
       "id": "professional-signal-sequence",
       "prompt": "Create a visually striking, presentation-ready sequence diagram for this request lifecycle. I want it to feel like a modern product visual, not a generic engineering render: Client submits; Gateway persists and accepts; Runtime admits; Agent runs and emits activity; Runtime checkpoints; Gateway publishes.",
-      "expected_output": "Defaults to HTML/CSS with four participant lanes, clear event order, dedicated rows and a single focal handoff. Measures SVG endpoints from laid-out elements after fonts load. Runs render_html.mjs with --embed-fonts, resolves overflow and collisions, checks the full PNG, destination preview and every native crop, and delivers a standalone editable .html and 2x .png without external font or script dependencies.",
+      "expected_output": "Defaults to HTML/CSS with four participant lanes, clear event order, dedicated rows and a single focal handoff. Measures SVG endpoints from laid-out elements after fonts load. Runs render_html.mjs with --embed-fonts, resolves overflow and collisions, checks the full PNG, destination preview and every native crop, and delivers a standalone editable .html and 2x .png without external font or script dependencies. Reports final paths, renderer, dimensions, actual decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "professional-storyboard",
-      "prompt": "Turn this six-stage lifecycle into a polished editorial storyboard for a product README. Make it modern and visually memorable, with a light visual direction and clear stage numbers.",
-      "expected_output": "Uses light editorial HTML with six numbered stages in a clear reading order. Makes one mechanism carry more detail than the other stages without inventing facts. Checks legibility in the 980px or requested-width preview, inspects the full image and every native crop, and returns embedded-font HTML plus PNG without a separate font tree.",
+      "prompt": "Turn this six-stage lifecycle into a polished editorial storyboard for a product README: register, upload, validate, process, review, and publish. Make it modern and visually memorable, with a light visual direction and clear stage numbers.",
+      "expected_output": "Uses light editorial HTML with six numbered stages in a clear reading order. Makes one mechanism carry more detail than the other stages without inventing facts. Checks legibility in the 980px or requested-width preview, inspects the full image and every native crop, and returns embedded-font HTML plus PNG without a separate font tree. Reports final paths, renderer, dimensions, actual decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "destination-width-traceability",
-      "prompt": "Create a source-backed runtime topology for a README that displays images at 900px. It must show two entry paths converging on one worker, identity and storage boundaries, and durable publication.",
-      "expected_output": "Traces both entries to publication from inspected source, keeps identity and storage boundaries clear, and uses labeled ports or local lanes. Runs with --preview-width 900, fully decodes the output, inspects the complete image, actual 900px preview and every crop, and reflows to keep meaningful text at least 14px at that width. Delivers aligned editable and rendered artifacts.",
+      "prompt": "Create a source-backed runtime topology for a README that displays images at 900px. Source facts: an API and a webhook are two entry paths that both authenticate through the identity service and converge on one worker; the worker reads and writes the storage service, then publishes completion through a durable outbox.",
+      "expected_output": "Traces both entries to publication from the supplied facts, keeps identity, storage and publication boundaries clear, and uses labeled ports or local lanes. Runs with --preview-width 900, fully decodes the output, inspects the complete image, actual 900px preview and every crop, and reflows to keep meaningful text at least 14px at that width. Delivers aligned editable and rendered artifacts and reports final paths, renderer, dimensions, decode, source/export alignment and inspection results.",
       "files": []
     },
     {
       "id": "independent-effects-and-branch-order",
       "prompt": "Diagram these source-backed facts: a checkpoint gate is followed by independently retried text and file effects; text retries use deterministic request IDs; file retries persist and reconcile externally allocated file IDs; on success delivery precedes terminal state; on failure terminal state precedes notification.",
-      "expected_output": "Verifies ordering, draws text and file effects as separate paths from the gate with no accidental branch-to-branch sequence, draws distinct success and failure orders, labels retry identity per effect, preserves the relationships through each reflow, and confirms by inspecting rendered images that layout does not imply false blocking.",
+      "expected_output": "Verifies ordering, draws text and file effects as separate paths from the gate with no accidental branch-to-branch sequence, draws distinct success and failure orders, labels retry identity per effect, preserves the relationships through each reflow, and confirms by inspecting rendered images that layout does not imply false blocking. Reports final paths, renderer, dimensions, decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "shared-resource-owner-boundaries",
       "prompt": "Render a 900px topology and lifecycle from these facts: an ingress runtime owns a STATE binding; a sandbox runtime owns a SESSION binding; both bindings address one shared external bucket; task traffic uses a separate service binding; success delivery happens before completion while failure state happens before notification.",
-      "expected_output": "Keeps each binding inside its owning runtime and the shared bucket outside both, gives task and state traffic separate lanes, preserves all required relationships, draws success and failure as independent order-sensitive branches, ensures no connector crosses a component, icon, chip, group, or boundary title, fully decodes all rasters, and actually inspects both 900px previews, full images, and every crop.",
+      "expected_output": "Keeps each binding inside its owning runtime and the shared bucket outside both, gives task and state traffic separate lanes, preserves all required relationships, draws success and failure as independent order-sensitive branches, ensures no connector crosses a component, icon, chip, group, or boundary title, fully decodes all rasters, and actually inspects both 900px previews, full images, and every crop. Reports final paths, renderer, dimensions, decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "success-built-in-review-images",
-      "prompt": "Render this architecture diagram and visually verify it. I did not specify an embed width.",
-      "expected_output": "Uses the built-in 980px preview and overlapping native crops, requires full decode for every PNG, opens the complete image and every review image, and fixes visible problems missed by automation. Removes review files, rerenders with --no-review-images, compares with the inspected export and reports only final editable and rendered artifacts.",
+      "prompt": "Render this architecture diagram and visually verify it: a gateway accepts requests, writes jobs to a queue, and a worker consumes them and publishes results. I did not specify an embed width.",
+      "expected_output": "Uses the built-in 980px preview and overlapping native crops, requires full decode for every PNG, opens the complete image and every review image, and fixes visible problems missed by automation. Removes review files, rerenders with --no-review-images, compares with the inspected export, and reports final paths, renderer, dimensions, actual decode, source/export alignment and visual inspection results plus any unresolved limits.",
       "files": []
     },
     {
       "id": "render-tool-failure",
-      "prompt": "Render this editable SVG to PNG using the native SVG helper on a browserless machine where rsvg-convert is missing and package installation is prohibited.",
-      "expected_output": "Validates what it can, does not alter project manifests or bypass package policy, reports the exact missing command and recovery step, and does not claim PNG, full-decode, or visual-inspection success.",
+      "prompt": "Create an editable SVG diagram of client -> API -> worker and render it to PNG using the native SVG helper on a browserless machine where rsvg-convert is missing and package installation is prohibited.",
+      "expected_output": "Validates the SVG source before checking rsvg-convert, does not alter project manifests or bypass package policy, reports the exact missing command and an OS-appropriate recovery step, and does not claim PNG, full-decode, or visual-inspection success.",
       "files": []
     },
     {
       "id": "explicit-svg-source",
       "prompt": "Make a polished editable .svg and a PNG for a 900px README. A client submits to an API which sends a signed receipt back. I have Chrome and librsvg installed.",
-      "expected_output": "Uses pure editable SVG despite Chrome being available. Draws both directions, keeps text editable and legible at 900px with installed font fallbacks, avoids foreignObject and disappearing gradients on horizontal lines, renders via render_svg.sh, and verifies the SVG and PNG without adding HTML.",
+      "expected_output": "Uses pure editable SVG despite Chrome being available. Draws both directions, keeps text editable and legible at 900px with installed font fallbacks, avoids foreignObject and disappearing gradients on horizontal lines, renders via render_svg.sh, verifies the SVG and PNG without adding HTML, and reports final paths, renderer, dimensions, decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "explicit-d2-source",
       "prompt": "Give me editable D2, SVG and PNG for this dependency graph: both the web and batch services read the shared catalog, but only batch writes the index.",
-      "expected_output": "Honors D2 even for a small graph. Draws both reads against one catalog and only one index writer. Validates the D2 and uses render_diagram.sh with an available layout, inspects the rendered relationships and returns .d2, .svg and .png.",
+      "expected_output": "Honors D2 even for a small graph. Draws both reads against one catalog and only one index writer. Validates the D2 and uses render_diagram.sh with an available layout, inspects the rendered relationships, returns .d2, .svg and .png, and reports final paths, renderer, dimensions, decode, source/export alignment and visual inspection results.",
       "files": []
     },
     {
       "id": "async-boundary-and-router-failover",
       "prompt": "Draw this data flow on a machine with Chrome but no librsvg. Checkout commits the order and an outbox row together, then acknowledges the client. A relay later enqueues the event. A worker consumes it and calls a router. If the primary circuit is open, the router skips that pool and uses the standby.",
-      "expected_output": "Uses render_html.mjs without installing librsvg. Shows the atomic write, acknowledgment independent of delivery, and the asynchronous relay, queue and worker path. Draws the open-circuit branch from the router, never from the primary pool. Checks both paths after layout and delivers standalone HTML and 2x PNG.",
+      "expected_output": "Uses render_html.mjs without installing librsvg. Shows the atomic write, acknowledgment independent of delivery, and the asynchronous relay, queue and worker path. Draws the open-circuit branch from the router, never from the primary pool. Checks both paths after layout, delivers standalone HTML and 2x PNG, and reports final paths, renderer, dimensions, actual decode, source/export alignment and visual inspection results.",
       "files": []
     }
   ]

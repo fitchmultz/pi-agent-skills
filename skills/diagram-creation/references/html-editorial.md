@@ -10,7 +10,7 @@ Work in a new HTML file or copy `../assets/html-starter.html` and replace its co
 <link rel="stylesheet" href="./fonts/fonts.css" data-diagram-fonts />
 ```
 
-The link is relative to the starter. On a standalone copy, run `render_html.mjs --embed-fonts` before judging text fit: it replaces the hook in place with bundled font data. Keep the resulting style block. Reopen the HTML away from the skill directory to verify it stands alone.
+The link is relative to the starter. Keep the `data-diagram-fonts` attribute on the stylesheet link: it is the marker `render_html.mjs --embed-fonts` looks for. On a standalone copy, run `render_html.mjs --embed-fonts` before judging text fit. It replaces that marked `<link ... data-diagram-fonts>` tag in place with a `<style data-diagram-fonts>` block containing the bundled font data and license, so reruns are idempotent and only the marked link is rewritten; without the marker the helper exits with guidance. Keep the resulting style block. Reopen the HTML away from the skill directory to verify it stands alone.
 
 - Set a fixed `.canvas` width near the destination width. Use CSS Grid for tracks and Flexbox for rows within a node. Let copy set heights. Give the frame 32–48px margins, cards 16–24px padding and routes their own gutters.
 - Size type in CSS pixels: `target size × canvas width / display width`. A 1200px canvas shown at 900px needs 20px source text for 15px reading size. Aim for 14–16px or larger for meaningful labels, with 1.35–1.5 line height. Reserve microtype for redundant cues.
@@ -40,14 +40,10 @@ Adapt one system to the subject. These are surface and type choices, not page te
   background: white;
   border: 1px solid #dfe6f0;
   border-radius: 14px;
-  box-shadow:
-    0 2px 3px #14213d08,
-    0 8px 18px -6px #14213d1f,
-    inset 0 1px 0 #fff;
 }
 ```
 
-Set Inter 700 display at 38px/1.1 with `-.035em` tracking. Pair 600 node names with mono 500 entries. Keep ordinary nodes flat inside zones; lift the transaction ledger and use blue for the committed value or violet for the publication route. Do not outline every service in accent ink.
+Set Inter 700 display at 38px/1.1 with `-.035em` tracking. Pair 600 node names with mono 500 entries. Keep ordinary nodes flat inside zones and lift only the focus node or transaction ledger; use blue for the committed value or violet for the publication route. Do not outline every service in accent ink.
 
 ### Tailscale warm archival editorial | staged rollouts and state
 
@@ -204,12 +200,12 @@ window.addEventListener("load", async () => {
     }
     Object.assign(label.style, { left: `${mx}px`, top: `${(y1 + y2) / 2}px` });
   }
-  wire(port("relay", 1, 0.5), port("queue", 0, 0.5), document.querySelector(".edge"), "#2563EB", "var(--paper)");
+  wire(port("relay", 1, 0.5), port("queue", 0, 0.5), document.querySelector(".edge"), "var(--accent)", "var(--paper)");
   window.__DIAGRAM_READY = true;
 });
 ```
 
-Clamp corner radii to the available runs (normally 10–12px). For a smooth fan-out replace the elbow path with `M x1,y1 C mx,y1 mx,y2 x2,y2`. Paint the background halo immediately before each foreground stroke so a crossing reads as a gap, not a junction. Match the actual surface under the crossing. Keep the pill clear of turns, tips and unrelated wires. When the canvas can resize, clear generated paths and remeasure on resize.
+Clamp corner radii to the available runs (normally 10–12px). For a smooth fan-out replace the elbow path with `M x1,y1 C mx,y1 mx,y2 x2,y2`. Paint the background halo immediately before each foreground stroke so a crossing reads as a gap, not a junction. Match the actual surface under the crossing. Keep each route's stroke and arrowhead fill on the same CSS variable or color so the marker never disagrees with its line; the starter's `#arrow` marker uses `fill="var(--accent)"`. Keep the pill clear of turns, tips and unrelated wires. When the canvas can resize, clear generated paths and remeasure on resize.
 
 ## Diagnose the rendered image
 

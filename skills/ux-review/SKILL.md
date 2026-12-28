@@ -1,6 +1,6 @@
 ---
 name: ux-review
-description: "Read-only review of user-visible changes, designs, and workflows for usability, recovery, and truthful outcomes. Not live QA."
+description: "Review code, plans, designs, and existing evidence for usability, recovery, and truthful outcomes. Supports review-first fixes when requested. Not live exploratory QA (use dogfood) or visual-polish review (use visual-design)."
 ---
 
 # End-User Experience Review
@@ -17,7 +17,8 @@ For live exploratory QA, load the `dogfood` skill through the host's skill loade
 
 Start with the promised user outcome, not the implementation. Current user scope and output requirements override skill defaults within system and environment policy. Infer routine review choices from the request; ask only when a missing decision would materially change the verdict or scope.
 
-- **PR or branch:** inspect `git diff <base>...HEAD` from the user-stated base or repository integration branch and the full changed files, then follow only the relevant entrypoint, user-visible states, work lifecycle, side effects and receipts when present, and final result. Expand far enough to prove the journey; do not scan the whole repo.
+- **PR or branch:** inspect committed changes with `git diff <base>...HEAD` from the user-stated base or repository integration branch and the committed versions of the full changed files, then follow only the relevant entrypoint, user-visible states, work lifecycle, side effects and receipts when present, and final result. Expand far enough to prove the journey; do not scan the whole repo. In a dirty checkout, read the `HEAD` snapshot (for example `git show HEAD:<path>`) rather than modified working-tree files so local edits cannot mask or pollute PR findings. Include uncommitted working-tree changes only when the user explicitly asks for both, and keep local edits separate in the evidence.
+- **Local or uncommitted changes:** inspect unstaged `git diff`, staged `git diff --cached`, and untracked files plus their full working-tree files, and follow the same journey. When both committed and local changes are in scope, report them separately.
 - **Design or plan:** inspect the stated audience, scope, channel, discoverability, interaction, and applicable happy, working, empty, retry, resumed, awaiting-user, persistent-error, permission, and completed states.
 - **Observed behavior:** separate what was reproduced from what is inferred. Use logs, receipts, screenshots, or traces when available.
 
@@ -149,10 +150,12 @@ Findings:
 
 - [blocker|high|medium] `path:line` or design surface: [user consequence]. Evidence: [fact]. Smallest fix: [change]. Acceptance: [check].
 
+Resolved findings: [pre-fix finding and the check that verifies it now passes; omit when none]
+
 Evidence gaps: [none or specific gaps]
 ```
 
-Omit the Findings section when there are none and say `No material UX findings.` When fixes were requested, label pre-fix findings as resolved and keep only current issues under Findings. Do not dump the rubric, praise the design, or pad the review with cosmetic nits.
+Omit the Findings section when there are none and say `No material UX findings.` When fixes were requested, list resolved pre-fix findings under `Resolved findings` and keep only current issues under Findings. Do not dump the rubric, praise the design, or pad the review with cosmetic nits.
 
 ## Stop rules
 

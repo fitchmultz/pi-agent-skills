@@ -39,7 +39,7 @@ python3 <skill-dir>/scripts/ssh-unix-ops.py --help
 python3 <skill-dir>/scripts/ssh-unix-ops.py <command> --help
 ```
 
-Reference examples use `./scripts/...` relative to this skill directory. Local transfer paths refer to the actual shell working directory; remote paths refer to the SSH host. Prefer absolute paths when that distinction matters.
+Reference examples run from the project working directory and invoke `<skill-dir>/scripts/ssh-unix-ops.py`. Local transfer paths refer to that working directory; remote paths refer to the SSH host. Prefer absolute paths when that distinction matters.
 
 Execution-machine locality: `ssh`, `~/.ssh/config`, SSH keys, and `known_hosts` come from whichever execution machine runs the shell tool (local host, Durable container, or Roam session machine). After an interrupted mutation, inspect remote state before retrying, and always re-supply stdin when rerunning `write`.
 
@@ -55,7 +55,7 @@ Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large
 - Inside a stdin-supplied remote script (`exec` or `ssh host 'bash -s' < script.sh`), commands that read stdin (such as `pi -p` or nested `ssh`) consume the remaining script lines unless redirected from `/dev/null` (`< /dev/null`).
 - The helper has no built-in sudo escalation. For privileged paths, agree on access separately before file primitives.
 - `read` and `diff` are text-oriented; use `download` and `sha256` for binary-sensitive work.
-- Single-file operations are memory-buffered; avoid them for very large artifacts.
+- Whole-file commands (`read` without a line bound, `diff`, `write`, `replace`, `upload`, and `download`) buffer file contents in memory; `sha256`, `backup` copies, and tar streams do not. Avoid whole-file commands for very large artifacts.
 - Single-file primitives refuse final-component symlinks unless a read-style command explicitly uses `--follow-symlinks`; mutation targets must be regular files or absent. These checks do not protect against symlinked parent directories or concurrent path changes. Use trusted directories and coordinate concurrent writers.
 - `backup` is a same-host rollback copy, not durable off-host backup.
 - Tree transfers are merge/extract operations, not atomic exact syncs; they do not inherit the single-file symlink checks. Use trusted source trees and destinations, inspect conflicts first, and do not extract untrusted remote archives into valuable local directories.
@@ -65,7 +65,7 @@ Use `rsync` or a deployment-specific workflow instead of `upload-tree` for large
 
 ## Degraded mode
 
-- No `bash`: use `exec --shell sh`; note that `pipefail` is unavailable.
+- No `bash`: use `exec --shell sh`; note that `pipefail` is unavailable, and `upload-tree`/`download-tree` are unavailable because they require remote `bash`.
 - No remote `python3`: limit work to `exec`/shell-only inspection or stop; helper file primitives require Python.
 - No `tar`: tree transfer commands are unavailable.
 - WSL2: prefer Linux-native paths such as `/home/...`; avoid active work under `/mnt/c/...` unless required.

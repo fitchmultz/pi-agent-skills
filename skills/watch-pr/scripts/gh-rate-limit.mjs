@@ -125,15 +125,19 @@ function isSecondaryRateLimit(status, reset, after, bodyMsg, messages) {
 }
 
 /**
+ * @param {number | undefined} status
  * @param {boolean} secondary
  * @param {number | undefined} reset
  * @returns {"primary" | "secondary" | null}
  */
-function rateLimitKind(secondary, reset) {
+function rateLimitKind(status, secondary, reset) {
   if (secondary) {
     return "secondary";
   }
-  return reset !== undefined ? "primary" : null;
+  if (reset !== undefined) {
+    return "primary";
+  }
+  return status === 429 ? "secondary" : null;
 }
 
 /**
@@ -153,7 +157,7 @@ function hasRateLimitSignal(bodyMsg, status, graphqlErrors, secondary, reset, af
     graphqlErrors.some((e) => e.type === "RATE_LIMITED") ||
     /^API rate limit exceeded\b/i.test(bodyMsg) ||
     status === 429;
-  return quotaError && (reset !== undefined || after !== undefined);
+  return quotaError && (status === 429 || reset !== undefined || after !== undefined);
 }
 
 /**
@@ -175,7 +179,10 @@ export function rateLimitOf({ status, headers, body }, graphqlErrors = [], now =
     return;
   }
   const notBefore = Math.max(reset ?? -Infinity, after ?? -Infinity);
-  return { kind: rateLimitKind(secondary, reset), notBefore: notBefore === -Infinity ? now + 60_000 : notBefore };
+  return {
+    kind: rateLimitKind(status, secondary, reset),
+    notBefore: notBefore === -Infinity ? now + 60_000 : notBefore,
+  };
 }
 
 /**
