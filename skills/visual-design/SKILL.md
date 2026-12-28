@@ -14,7 +14,7 @@ Design and build truthful, high-craft web pages, web apps, interactive briefs, a
 ## Scope and boundaries
 
 - Use this skill when designing, building, visually finishing existing artifacts, or performing a read-only visual critique of web pages, interactive web apps, dashboards, launch pages, interactive briefs/field reports, or visual HTML documents across any web stack (React, Next.js, Vite, Astro, Svelte, or vanilla HTML/CSS/JS).
-- Do not use this skill for technical diagrams in any format, including standalone SVG, D2, and HTML diagrams (`diagram-creation`), read-only usability/recovery audits, or exploratory bug-hunting QA (`dogfood`). For read-only usability or recovery audits, perform that review directly without making the user repeat themselves, or note explicit `ux-review` invocation (`/skill:ux-review` on coding-agent hosts, `@ux-review` on Roam, or `expandBundledSkill("ux-review", ...).text` on Durable) when they want that workflow.
+- Do not use this skill for technical diagrams in any format, including standalone SVG, D2, and HTML diagrams (`diagram-creation`), read-only usability/recovery audits, or exploratory bug-hunting QA (`dogfood`). For read-only usability or recovery audits, perform that review directly (explicit `ux-review` invocation uses `/skill:ux-review` on coding-agent hosts, `@ux-review` on Roam, or `expandBundledSkill("ux-review", ...).text` on Durable).
 - Honor explicit user requirements, brand constraints, and existing project design systems. Make sensible defaults for unspecified visual choices; ask only when an unresolved choice would materially change the audience, scope, or deliverable.
 
 ## Core workflow

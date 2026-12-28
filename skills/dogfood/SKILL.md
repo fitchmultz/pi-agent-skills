@@ -10,7 +10,7 @@ compatibility: "Requires a browser or device tool (agent_browser, macuse on macO
 
 Explore a user-facing product (web app, terminal UI, or native macOS desktop app) like a real user, find meaningful issues, and produce evidence the agent can inspect without asking the user to be its eyes.
 
-This skill is hands-on QA against a running product. For a read-only review of code, designs, plans, or existing evidence, perform that review directly without making the user repeat themselves, or note explicit `ux-review` invocation (`/skill:ux-review` on coding-agent hosts, `@ux-review` on Roam, or `expandBundledSkill("ux-review", ...).text` on Durable) when they want that workflow.
+This skill is hands-on QA against a running product. For a read-only review of code, designs, plans, or existing evidence, perform that review directly (explicit `ux-review` invocation uses `/skill:ux-review` on coding-agent hosts, `@ux-review` on Roam, or `expandBundledSkill("ux-review", ...).text` on Durable).
 
 ## Success criteria
 
