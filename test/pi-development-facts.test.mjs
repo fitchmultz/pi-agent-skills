@@ -602,7 +602,8 @@ function bundledVersions(host, flavor) {
       cited !== null && cited[1] !== undefined,
       `${file}: the Component table needs a "${label}" row that matches ${pattern.source}`,
     );
-    return { at: `${file}:${index + 1}`, cited: cited[1] };
+    // GFM table cells escape pipes even inside inline code.
+    return { at: `${file}:${index + 1}`, cited: cited[1].replaceAll("\\|", "|") };
   };
   const coding = host.packages.get(sdk);
   assert.ok(coding !== undefined, `missing ${sdk} package metadata`);
