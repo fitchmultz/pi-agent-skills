@@ -10,6 +10,7 @@ import {
   compareStrings,
   filesUnder,
   isRecord,
+  MANUAL_ONLY_SKILLS,
   packAndExtract,
   parseJson,
   skillNames,
@@ -161,14 +162,17 @@ await test("native discovery finds all packed skills and retains their scripts a
     const expected = skillNames(skillsDir);
     assert.equal(skills.length, 13);
     assert.deepEqual(
-      skills.filter((skill) => skill.disableModelInvocation).map((skill) => skill.name),
-      ["lyrics"],
+      skills
+        .filter((skill) => skill.disableModelInvocation)
+        .map((skill) => skill.name)
+        .sort(compareStrings),
+      MANUAL_ONLY_SKILLS,
     );
     assert.deepEqual(skills.map(({ name }) => name).sort(compareStrings), expected);
     for (const skill of skills) {
       assert.equal(realpathSync(skill.filePath), realpathSync(join(temp, "package", "skills", skill.name, "SKILL.md")));
       assert.ok(skill.description.length > 0);
-      assert.equal(skill.disableModelInvocation, skill.name === "lyrics");
+      assert.equal(skill.disableModelInvocation, MANUAL_ONLY_SKILLS.includes(skill.name));
       assert.equal(skill.sourceInfo.origin, "package");
     }
     assert.deepEqual(loader.getExtensions().errors, []);

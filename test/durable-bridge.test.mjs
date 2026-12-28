@@ -13,7 +13,7 @@ import {
   expandBundledSkill,
   formatBundledSkillsPrompt,
 } from "@fitchmultz/pi-agent-skills/durable";
-import { skillNames } from "../test-support/source-files.mjs";
+import { MANUAL_ONLY_SKILLS, skillNames } from "../test-support/source-files.mjs";
 
 /**
  * @param {import("node:test").TestContext} t
@@ -48,7 +48,7 @@ await test("the public Durable entry point imports only Node built-ins", () => {
   }
 });
 
-await test("all bundled skills are discoverable, with lyrics available only by explicit request", () => {
+await test("all bundled skills are discoverable, with manual-only skills available only by explicit request", () => {
   assert.ok(isAbsolute(BUNDLED_SKILLS_DIR));
   assert.equal(BUNDLED_SKILLS_DIR, fileURLToPath(new URL("../skills", import.meta.url)));
   const skills = discoverBundledSkills();
@@ -61,12 +61,14 @@ await test("all bundled skills are discoverable, with lyrics available only by e
     assert.equal(skill.baseDir, join(BUNDLED_SKILLS_DIR, skill.name));
     assert.equal(skill.filePath, join(skill.baseDir, "SKILL.md"));
     assert.ok(skill.description.length > 0);
-    assert.equal(skill.disableModelInvocation, skill.name === "lyrics");
+    assert.equal(skill.disableModelInvocation, MANUAL_ONLY_SKILLS.includes(skill.name));
   }
   const prompt = formatBundledSkillsPrompt();
   assert.ok(prompt !== undefined);
-  assert.equal(prompt.match(/<skill>/g)?.length, 12);
-  assert.doesNotMatch(prompt, /<name>lyrics<\/name>/);
+  assert.equal(prompt.match(/<skill>/g)?.length, skills.length - MANUAL_ONLY_SKILLS.length);
+  for (const name of MANUAL_ONLY_SKILLS) {
+    assert.doesNotMatch(prompt, new RegExp(`<name>${name}</name>`));
+  }
   assert.equal(formatBundledSkillsPrompt(skills.filter((skill) => skill.disableModelInvocation)), undefined);
 });
 

@@ -17,11 +17,11 @@ In Pi, try this on a branch you’re reviewing:
 
 > /skill:ux-review Review the checkout changes. Can a customer recover if payment fails?
 
-Pi can also choose a skill from a plain-language request. Use `/skill:name` to choose one yourself. Only `lyrics` requires an explicit command.
+Pi can also choose a skill from a plain-language request. Use `/skill:name` to choose one yourself. Four manual-only skills (`code-smells`, `handoff`, `lyrics`, and `ux-review`) require explicit invocation.
 
 ## Choose your host
 
-The same 13 skills are available across three hosts on both distributions: each host offers 12 skills to the model and keeps `lyrics` available by request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
+The same 13 skills are available across three hosts on both distributions: each host offers 9 skills to the model and keeps `code-smells`, `handoff`, `lyrics`, and `ux-review` available by explicit request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
 
 | Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                                                |
 | ---------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |

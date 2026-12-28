@@ -16,7 +16,13 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { discoverBundledSkills } from "../durable/index.mjs";
-import { assertSkillsCatalog, isRecord, packAndExtract, skillNames } from "../test-support/source-files.mjs";
+import {
+  assertSkillsCatalog,
+  isRecord,
+  MANUAL_ONLY_SKILLS,
+  packAndExtract,
+  skillNames,
+} from "../test-support/source-files.mjs";
 import { hostImports, identifyHost, packageDir } from "../test-support/verify-6cell-matrix.mjs";
 
 const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? packageDir("@earendil-works/pi-roam"));
@@ -354,6 +360,7 @@ async function exercisePlugin(t) {
     );
   };
   await mention("lyrics", pathOf("lyrics"), "plugin");
+  await mention("handoff", pathOf("handoff"), "plugin");
   await mention("watch-pr", pathOf("watch-pr"));
   const script = join(dirname(pathOf("watch-pr")), "scripts/watch-pr.mjs");
   assert.match(
@@ -410,7 +417,7 @@ await test("the packaged installer's default target makes all skills available o
   );
   for (const skill of found.skills) {
     assert.equal(skill.source, "user");
-    assert.equal(skill.disableModelInvocation, skill.name === "lyrics");
+    assert.equal(skill.disableModelInvocation, MANUAL_ONLY_SKILLS.includes(skill.name));
   }
   const both = { user: true, project: true };
   const selected = offered(found.skills, both);

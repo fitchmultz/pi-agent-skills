@@ -1,6 +1,7 @@
 ---
 name: handoff
 description: "Write a paste-ready continuation or bounded delegation prompt. On coding-agent hosts use /skill:handoff continue ... or /skill:handoff delegate ... (continue and delegate are modes, not separate slash commands); on Roam use @handoff; elsewhere request it in plain language. Does not launch another agent."
+disable-model-invocation: true
 ---
 
 # Handoff

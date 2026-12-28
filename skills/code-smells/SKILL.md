@@ -1,6 +1,7 @@
 ---
 name: code-smells
 description: "Code-smell inventory that is read-only by default (duplication, tangled dependencies, low cohesion) for a project or area; reports findings first. Not refactoring or diff-only review."
+disable-model-invocation: true
 compatibility: "Node 24, Python 3.10+, and uv. Clone evidence needs PMD 7.29+ and Java. Independent review needs the Pi CLI with google/gemini-helium configured through Cloudflare AI Gateway."
 ---
 
