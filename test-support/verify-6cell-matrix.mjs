@@ -34,7 +34,9 @@ export function packageDir(name, fromFile) {
 }
 
 /**
- * Resolve the test's direct imports through the selected package's own exports and dependencies.
+ * Resolve the test's direct imports through the selected package's own exports and dependencies,
+ * and fall back to that package's dependency graph when a hoisted peer consumer (such as Chord)
+ * imports an optional peer dependency (such as `ws`) nested inside the selected package.
  * @param {string} dir
  * @param {string} testURL
  * @returns {ReturnType<typeof registerHooks>}
@@ -43,7 +45,23 @@ export function hostImports(dir, testURL) {
   const parentURL = pathToFileURL(join(dir, "package.json")).href;
   return registerHooks({
     resolve(specifier, context, next) {
-      return next(specifier, context.parentURL === testURL ? { ...context, parentURL } : context);
+      if (context.parentURL === testURL) {
+        return next(specifier, { ...context, parentURL });
+      }
+      try {
+        return next(specifier, context);
+      } catch (error) {
+        if (
+          isRecord(error) &&
+          error.code === "ERR_MODULE_NOT_FOUND" &&
+          !specifier.startsWith(".") &&
+          !specifier.startsWith("/") &&
+          !specifier.includes(":")
+        ) {
+          return next(specifier, { ...context, parentURL });
+        }
+        throw error;
+      }
     },
   });
 }

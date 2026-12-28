@@ -32,7 +32,8 @@ const { builtInPlugin, ids, owner, ROOT_CONVERSATION, TEST_MODEL_PROVIDER, testH
   await import("@earendil-works/pi-roam/v1/testing");
 const { envPathsOn, fauxAssistantMessage } = await import("@earendil-works/pi-roam/v1/worker");
 const { Expansion } = await import("@earendil-works/pi-roam/v1/worker/mentions");
-hook.deregister();
+// Keep the Roam resolution fallback registered for lazy plugin/server imports (e.g. Chord's optional peers).
+test.after(() => hook.deregister());
 
 using workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
 const home = join(workspace.path, "home");
