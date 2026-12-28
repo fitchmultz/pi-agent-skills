@@ -81,7 +81,7 @@ export function skillNames(skillsDir) {
 /**
  * Check the model's catalog against the source inventory and the execution machine's paths.
  * @param {string} text
- * @param {string} skillsDir
+ * @param {string | ((name: string) => string)} skillsDir Shared root or individual SKILL.md paths.
  * @returns {void}
  */
 export function assertSkillsCatalog(text, skillsDir) {
@@ -93,7 +93,8 @@ export function assertSkillsCatalog(text, skillsDir) {
   const names = skillNames(join(root, "skills")).filter((name) => name !== "lyrics");
   const listed = catalog.available_skills.skill.map((entry) => {
     assert.ok(isRecord(entry) && typeof entry.name === "string");
-    assert.equal(entry.location, join(skillsDir, entry.name, "SKILL.md"));
+    const expected = typeof skillsDir === "string" ? join(skillsDir, entry.name, "SKILL.md") : skillsDir(entry.name);
+    assert.equal(entry.location, expected);
     return entry.name;
   });
   assert.deepEqual(

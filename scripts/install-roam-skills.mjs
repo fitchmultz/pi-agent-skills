@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { BUNDLED_SKILLS_DIR, discoverBundledSkills } from "../durable/index.mjs";
+import { isRuntimeSkillFile } from "../roam/bundle.mjs";
 
 const owner = "@fitchmultz/pi-agent-skills";
 const marker = ".pi-agent-skills-managed.json";
@@ -177,15 +178,8 @@ function validateCopyTree(
  * @returns {boolean}
  */
 function included(source, file) {
-  const path = relative(source, file).split(sep).join("/");
-  return (
-    basename(file) !== ".DS_Store" &&
-    path !== marker &&
-    path !== "evals" &&
-    path !== "tests" &&
-    !/^(?:assets|scripts)\/tsconfig\.json$/.test(path) &&
-    !/^scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(path)
-  );
+  const path = relative(source, file);
+  return path !== marker && isRuntimeSkillFile(path);
 }
 
 /**

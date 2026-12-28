@@ -24,6 +24,7 @@
   "include": [
     "durable/**/*.mjs",
     "evals/**/*.mjs",
+    "roam/**/*.mjs",
     "scripts/**/*.mjs",
     "skills/**/*.mjs",
     "test-support/**/*.mjs",

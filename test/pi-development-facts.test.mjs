@@ -10,7 +10,7 @@ import { findPackageJSON } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { companionDir, packageDir as installedPackageDir } from "../test-support/verify-6cell-matrix.mjs";
+import { companionDir, identifyHost, packageDir as installedPackageDir } from "../test-support/verify-6cell-matrix.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const skillDir = "skills/pi-development";
@@ -696,11 +696,19 @@ function bundledVersions(host, flavor) {
 
 const host = selectHost();
 const codingFacts = readHost("coding", host.packageDir);
-const durableFacts = readHost("durable", companionDir(durable, path.join(host.packageDir, "package.json")));
+const durableDir = realpathSync(
+  process.env.PI_DURABLE_PACKAGE_DIR ?? companionDir(durable, path.join(host.packageDir, "package.json")),
+);
+const durableFacts = readHost("durable", durableDir);
 const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? installedPackageDir(roam));
 const roamFacts = readHost("roam", roamDir);
-// Even in a fork lane, the selected Roam may be the official development package.
-// Its harness and Chord facts must come from that Roam installation's dependency graph.
+// A fork coding-agent lane can still resolve official companions. Judge each
+// runtime's citations against the distribution that supplied its dependency graph.
+const distributions = {
+  coding: host.flavor,
+  durable: identifyHost(durableDir, "durable").host,
+  roam: identifyHost(roamDir, "roam").host,
+};
 const sources = { coding: codingFacts, durable: durableFacts, roam: roamFacts };
 
 /** @param {RawFact & { scope: Scope }} fact */
@@ -714,7 +722,6 @@ const checked = skill.facts.filter((fact) => {
   return exclusion === undefined || (exclusion.scope !== undefined && exclusion.scope !== fact.scope);
 });
 const forkOnly = checked.filter((fact) => fact.marked.length > 0);
-const shared = checked.filter((fact) => fact.marked.length === 0);
 
 /**
  * One line for each mention of each fact, then where each kind of fact was looked for.
@@ -726,27 +733,31 @@ function list(facts, mentionsOf) {
   const searches = new Set(facts.map(({ scope, kind }) => sources[scope].searched[kind]));
   return [
     ...facts.flatMap((fact) => mentionsOf(fact).map((mention) => `  ${mention} cites ${fact.text}`)),
-    `Looked for in ${host.title}:`,
+    "Looked for in:",
     ...[...searches].map((search) => `  ${search}`),
   ].join("\n");
 }
 
 /**
- * Rules 1 and 2 are one comparison: the host has every fact in `facts`, and the bundled versions match.
+ * Rules 1 and 2 are one comparison: the selected runtime has every applicable fact.
+ * @param {Scope} scope
  * @param {SkillFact[]} facts
  */
-function assertHostHas(facts) {
+function assertHostHas(scope, facts) {
   const missing = facts.filter((fact) => heldInScope(fact) === undefined);
   assert.equal(
     missing.length,
     0,
-    `The skill cites facts that ${host.title} does not have (${missing.length}):\n${list(missing, (fact) => fact.mentions)}\n` +
+    `The skill cites facts that ${distributions[scope]} ${scope} does not have (${missing.length}):\n${list(missing, (fact) => fact.mentions)}\n` +
       "For each fact: if the host removed or renamed it, correct or remove the skill line. " +
-      (host.flavor === "official"
+      (distributions[scope] === "official"
         ? `If only the fork has it, write ${forkOnlyMark} directly after one code span that cites it. `
         : "") +
       `If no Pi package ever holds the name, add it to notHostNames in ${self} with the reason. See ${procedure}.`,
   );
+}
+
+await test("the coding agent's bundled versions match the skill", () => {
   const wrong = bundledVersions(codingFacts, host.flavor).filter(({ cited, actual }) => cited !== actual);
   assert.equal(
     wrong.length,
@@ -760,16 +771,7 @@ function assertHostHas(facts) {
         .join("\n") +
       `\nSee ${procedure}.`,
   );
-}
-
-/**
- * @param {"official" | "fork"} flavor
- * @returns {false | string}
- */
-const skipUnless = (flavor) =>
-  host.flavor === flavor
-    ? false
-    : `not checked: this run has ${host.title}, selected by ${host.selectedBy}. The "${flavor}" CI job checks this rule.`;
+});
 
 await test("the fact check reads the selected host and the skill's marks", (t) => {
   // The qualifier states which package and version it selected.
@@ -798,7 +800,8 @@ await test("the fact check reads the selected host and the skill's marks", (t) =
       version: host.version,
       selectedBy: host.selectedBy,
       packageDir: host.packageDir,
-      durableDir: durableFacts.packages.get(durable)?.dir,
+      distributions,
+      durableDir,
       roamDir,
       roamDurableDir: roamFacts.packages.get(durable)?.dir,
       skillFiles: skill.files.length,
@@ -839,28 +842,27 @@ await test("a dependency in another runtime cannot satisfy a citation", () => {
   assert.ok(!has("coding", worker));
 });
 
-await test("rule 1: the fork has every fact that the skill cites", { skip: skipUnless("fork") }, () => {
-  assertHostHas(checked);
-});
-
-await test(
-  "rule 2: official Pi has every fact that the skill cites without the fork-only mark",
-  { skip: skipUnless("official") },
-  () => {
-    assertHostHas(shared);
-  },
-);
-
-await test(
-  "rule 3: official Pi has no fact that the skill marks as fork-only",
-  { skip: skipUnless("official") },
-  () => {
-    const shipped = forkOnly.filter((fact) => heldInScope(fact) !== undefined);
+for (const scope of /** @type {const} */ (["coding", "durable", "roam"])) {
+  const facts = checked.filter((fact) => fact.scope === scope);
+  if (distributions[scope] === "fork") {
+    await test(`rule 1: fork ${scope} has every cited fact`, () => {
+      assertHostHas(scope, facts);
+    });
+    continue;
+  }
+  await test(`rule 2: official ${scope} has every shared fact`, () => {
+    assertHostHas(
+      scope,
+      facts.filter((fact) => fact.marked.length === 0),
+    );
+  });
+  await test(`rule 3: official ${scope} has no fact marked fork-only`, () => {
+    const shipped = forkOnly.filter((fact) => fact.scope === scope && heldInScope(fact) !== undefined);
     assert.equal(
       shipped.length,
       0,
-      `The skill marks facts as fork-only that ${host.title} has (${shipped.length}):\n${list(shipped, (fact) => fact.marked)}\n` +
+      `The skill marks facts as fork-only that official ${scope} has (${shipped.length}):\n${list(shipped, (fact) => fact.marked)}\n` +
         `Remove ${forkOnlyMark} from each of these lines and move its statement to the shared contracts. See ${procedure}.`,
     );
-  },
-);
+  });
+}

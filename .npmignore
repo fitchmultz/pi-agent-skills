@@ -1,4 +1,5 @@
 .github/
+.pi/
 .oxfmtrc.json
 .oxlintrc.json
 .python-version
@@ -6,6 +7,7 @@ ruff.toml
 ty.toml
 tsconfig.json
 tsconfig.browser.json
+roam/tsconfig.json
 skills/diagram-creation/scripts/tsconfig.json
 skills/dogfood/assets/tsconfig.json
 docs/

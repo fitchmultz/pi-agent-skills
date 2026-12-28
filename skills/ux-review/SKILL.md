@@ -11,7 +11,7 @@ Review the whole path from a user's request or action to its truthful outcome. R
 
 Default to a read-only review. If the user also requests fixes, finish the review first so remediation does not erase the evidence, then rerun affected journeys and acceptance checks before issuing the current verdict.
 
-For live exploratory QA, load the `dogfood` skill via the host's skill loader (or sibling [dogfood](../dogfood/SKILL.md) when installed together); this review of code, plans, or existing evidence does not require browser tools. Do not expand a maintainability/security-only or visual-polish request into a UX audit.
+For live exploratory QA, load the `dogfood` skill through the host's skill loader rather than assuming a sibling `../dogfood/SKILL.md` path exists on disk (materialized plugin skills live in isolated per-skill directories); this review of code, plans, or existing evidence does not require browser tools. Do not expand a maintainability/security-only or visual-polish request into a UX audit.
 
 ## Scope contract
 

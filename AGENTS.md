@@ -2,7 +2,7 @@
 
 ## Overview
 
-Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 each support three paths: coding-agent discovery, the optional Durable bridge, and Roam's machine-local skills. The standalone `fitchmultz/pi-durable` Cloudflare app (`pi-durable-cloudflare`) has its own text-only skill bundle contract, distinct from the `@earendil-works/pi-durable` libraries tested here.
+Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 each support three paths: coding-agent discovery, the optional Durable bridge, and Roam (the bundled `fitchmultz.skills` plugin via `PluginSkills` on Fitch Pi Roam, and machine-local skills on official Pi Roam 1.12.0). The standalone `fitchmultz/pi-durable` Cloudflare app (`pi-durable-cloudflare`) has its own text-only skill bundle contract, distinct from the `@earendil-works/pi-durable` libraries tested here.
 
 - Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 
@@ -10,7 +10,8 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 
 
 - `package.json#pi.skills` → `skills/<name>/SKILL.md`. Pi uses frontmatter for discovery; `disable-model-invocation: true` leaves explicit `/skill:<name>` invocation available.
 - `durable/index.mjs` exports the prompt extension and explicit expansion for `@earendil-works/pi-durable`. Bare Durable has no skill loader.
-- `scripts/install-roam-skills.mjs` installs links or copies on Roam's execution machine for `@name` mentions. Preserve unmanaged skills and the installer's `.pi-agent-skills-manifest.json` ownership records.
+- `roam/` is the standalone Roam plugin (`package.json#chord.plugins: ["roam"]`, plugin `fitchmultz.skills`, checked by `roam/tsconfig.json`). `roam/server.ts` and `roam/worker.ts` feature-detect `PluginSkills` on `@earendil-works/pi-roam/v1/prompt` and contribute all 13 skills and 93 runtime companion files on Fitch Pi Roam while degrading to a clean no-op on official Pi Roam 1.12.0. `roam/index.mjs` (`./roam` export) exposes `loadBundledPluginSkills()`, `loadPluginSkillsFromDir()`, `isRuntimeSkillFile()`, and `BUNDLED_SKILLS_DIR`.
+- `scripts/install-roam-skills.mjs` installs links or copies on Roam's execution machine for `@name` mentions (the required path on official Pi Roam 1.12.0 and an optional local override on Fitch Pi Roam). Preserve unmanaged skills and the installer's `.pi-agent-skills-manifest.json` ownership records.
 - Load a skill's `references/`, `scripts/`, `assets/`, and `templates/` only as directed. Keep task state in the calling session, not in the installed package.
 - `test/discovery.test.mjs`, `test/durable-compat.test.mjs`, and `test/roam-compat.test.mjs` exercise packed installs on the three hosts. `test-support/verify-6cell-matrix.mjs` qualifies all three on both distributions.
 - `evals/run.mjs` runs model evaluations against skill fixtures; it is separate from offline tests.

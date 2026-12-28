@@ -59,7 +59,7 @@ The refreshed text keeps two rules from the owner:
 
 - **Coding agent:** the default scope checks the selected SDK, its core dependencies, and TypeBox. A transitive dependency on Durable or Chord does not make its APIs coding-agent APIs.
 - **Durable and Chord:** the “Optional Durable integration” section of `references/runtime-cli-rpc-durable.md` uses `@earendil-works/pi-durable` and its own `@earendil-works` dependencies, including Chord. The check resolves Durable beside the selected SDK first, then from the development dependencies.
-- **Roam:** `references/runtime-roam-plugins.md` uses `@earendil-works/pi-roam` and its own dependency graph, including its own Durable and Chord. Set `PI_ROAM_PACKAGE_DIR` to select a built Roam package instead of the development dependency.
+- **Roam:** Only `references/runtime-roam-plugins.md` is evaluated in the `roam` scope, which checks `@earendil-works/pi-roam` and its own dependency graph (including its own Durable and Chord). Keep Roam API code spans (`PluginSkills`, `PluginSkill`, `/v1/prompt`, etc.) inside `references/runtime-roam-plugins.md`; refer to them in plain prose and link there from `SKILL.md`, `references/current-version-hazards.md`, and `references/runtime-cli-rpc-durable.md`. Set `PI_ROAM_PACKAGE_DIR` to select a built Roam package (for example, built Fitch Pi Roam) instead of the pinned official development dependency.
 
 An upstream API missing from the coding agent may belong to one of those companions. Check the owning package before marking it `<!-- fork-only -->`. The [six-host matrix](maintaining-skills.md#six-host-compatibility-matrix) exercises each distribution separately.
 
@@ -67,19 +67,19 @@ An upstream API missing from the coding agent may belong to one of those compani
 | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A fully qualified package subpath                                                                       | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-durable/tools` | The owning package exports the exact subpath with a non-null target, or its wildcard export resolves to a concrete file.                                                                  |
 | A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1`                          | Within the relevant scope, a declaration file (`*.d.ts`) contains the identifier, JavaScript contains a whole quoted string or upper-case identifier, or a schema lists it as a property. |
-| A documentation file, with or without a heading                                                         | `docs/extensions.md`, `docs/extensions.md#background-tool-runs`                | `docs/` in the coding-agent package has the file, and the file has the heading.                                                                                                           |
+| A documentation file, with or without a heading                                                         | `docs/extensions.md`, `docs/extensions.md#background-tool-runs`                | `docs/` in the scope's package (`coding`, `durable`, or `roam`) has the file, and the file has the heading.                                                                               |
 | A schema file                                                                                           | `schemas/settings.schema.json`                                                 | `schemas/` in the coding-agent package has the file.                                                                                                                                      |
 | The bundled TypeBox pin and the Node requirement in the Component table                                 | `dependencies.typebox`, `engines.node`                                         | The selected coding-agent package pins the exact TypeBox version it resolves. Its Node requirement matches the value in the row for that host.                                            |
 
 The check does not read a plain lowercase word such as `read`, an acronym, fenced code, or a statement about behavior. Step 4 covers those.
 
-Each run has one host:
+Each scope (`coding`, `durable`, and `roam`) is judged against the distribution (`official` or `fork`) that supplied its package (`PI_HOST_INDEX`, `PI_DURABLE_PACKAGE_DIR`, `PI_ROAM_PACKAGE_DIR`):
 
-| Run                                                     | Host                                                          | What must be true                                                                         |
-| ------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `npm test` in your clone                                | The development SDK: the official release in `package.json`   | The same as the `official` qualification lane. The output shows the fork rule as skipped. |
-| `official` lane (under `compatibility / compatibility`) | The latest official release                                   | The host has every fact that has no fork-only mark, and has no fact that has the mark.    |
-| `fork` lane (under `compatibility / compatibility`)     | The `main` commit of `fitchmultz/pi` at the time of the check | The host has every fact.                                                                  |
+| Run                                                     | Host                                                          | What must be true                                                                                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test` in your clone                                | The development SDK: the official release in `package.json`   | The same as the `official` qualification lane. Each scope checks the official rules.                                               |
+| `official` lane (under `compatibility / compatibility`) | The latest official release                                   | Each official scope has every fact that has no fork-only mark, and has no fact that has the mark.                                  |
+| `fork` lane (under `compatibility / compatibility`)     | The `main` commit of `fitchmultz/pi` at the time of the check | Each fork scope has every fact; any companion still resolved from an official package checks the official rules for its own scope. |
 
 ### The fork-only mark
 
@@ -97,24 +97,24 @@ Write the mark directly after the closing backtick of a code span, with no space
 
 - The mark states that official Pi does not have the fact. It applies to the last part of the span: the last name of a dotted path, or the heading of a documentation link. In `` `AgentSession.getBackgroundWork()`<!-- fork-only --> ``, the mark covers `getBackgroundWork`, not `AgentSession`.
 - Mark a fact once in its scope, in the sentence that states that only the fork has it. Other mentions in that scope then count as fork-only.
-- Mark only a fact from the first table. A mark fails the check after a span such as `` `pi restart` ``, and after a path whose last part is a plain word, such as `` `pi.runtime` ``.
+- Mark only a fact from the first table. A mark fails the check after a span such as `` `pi restart` ``, and after a path whose last part is a plain lowercase word, such as `` `pi.runtime` `` or `` `PluginSkill.files` ``. For a fork-only type with a plain lowercase property name, mark the distinctive type span (`` `PluginSkill`<!-- fork-only --> ``) and describe the property in prose or unmarked code.
 
 ### Answer a failure of the check
 
 The message gives each skill line, the fact, and the place in the host package where the check looked. Find the fact in the fork clone from step 3 before you change a line:
 
 ```bash
-git -C "$fork_dir" grep -n 'someName' "$fork" -- packages          # the fork
-git -C "$fork_dir" grep -n 'someName' "v$official" -- packages     # official Pi
+git -C "$fork_dir" grep -n 'someName' "$fork" -- packages apps/roam          # the fork
+git -C "$fork_dir" grep -n 'someName' "v$official" -- packages apps/roam     # official Pi
 ```
 
 | Message                                                                                           | Cause                                                                                                                                                          | Action                                                                                                                                                                                                     |
 | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `The skill cites facts that the fork X.Y.Z does not have`                                         | The fork removed or renamed the fact, or the skill line was wrong.                                                                                             | Correct the line, or remove the statement. Do not add the mark.                                                                                                                                            |
-| `The skill cites facts that official Pi X.Y.Z does not have`                                      | The fork has the fact and official Pi does not.                                                                                                                | Add the mark to one mention, and make sure that the statement says that only the fork has the fact.                                                                                                        |
+| `The skill cites facts that fork <scope> does not have`                                           | The fork removed or renamed the fact, or the skill line was wrong.                                                                                             | Correct the line, or remove the statement. Do not add the mark.                                                                                                                                            |
+| `The skill cites facts that official <scope> does not have`                                       | The fork has the fact and official Pi does not.                                                                                                                | Add the mark to one mention, and make sure that the statement says that only the fork has the fact.                                                                                                        |
 | The same message                                                                                  | No host has the fact.                                                                                                                                          | Correct the line, or remove the statement.                                                                                                                                                                 |
 | The same message                                                                                  | The name does not belong to Pi: a tool of another package, a field of `package.json`, a shell variable of a recipe, or a name that the skill says no host has. | Add the name to `notHostNames` in the test file. Use the group whose reason fits, or add a group with its reason.                                                                                          |
-| `The skill marks facts as fork-only that official Pi X.Y.Z has`                                   | Official Pi released the fact.                                                                                                                                 | Remove every mark from the fact, and move its statement to the shared contracts.                                                                                                                           |
+| `The skill marks facts as fork-only that official <scope> has`                                    | Official Pi released the fact.                                                                                                                                 | Remove every mark from the fact, and move its statement to the shared contracts.                                                                                                                           |
 | `The skill states bundled versions that differ from` the host                                     | The Node row is stale, or the installed TypeBox differs from the coding agent's pin.                                                                           | For Node, correct the host's value in the row. For TypeBox, check the selected SDK and its install against the host manifest and lockfile. Keep the row tied to the host's manifest, not a release number. |
 | `a mark does not directly follow a code span`, or `the mark covers no fact that this check reads` | The mark is in the wrong place.                                                                                                                                | Move the mark to a code span that holds a fact from the first table, or remove the mark.                                                                                                                   |
 
@@ -124,7 +124,7 @@ The `official` and `fork` checks resolve their hosts when they run. A check can 
 
 ```bash
 git -C "$fork_dir" fetch --quiet --filter=blob:none origin main    # for a newer official release, fetch its tag as in step 3
-git -C "$fork_dir" grep -n 'someName' FETCH_HEAD -- packages
+git -C "$fork_dir" grep -n 'someName' FETCH_HEAD -- packages apps/roam
 ```
 
 ## Procedure
@@ -214,11 +214,11 @@ Repeat for each split package. Use Git's unchanged blocks to confirm which compl
 Check for changes to extension APIs or behavior even when the release notes are empty. Inspect the affected source, including package exports, in the same clone:
 
 ```bash
-git -C "$fork_dir" diff --name-only "$from_fork" "$fork" -- packages
-git -C "$fork_dir" diff --name-only "v$from_official" "v$official" -- packages
+git -C "$fork_dir" diff --name-only "$from_fork" "$fork" -- packages apps/roam
+git -C "$fork_dir" diff --name-only "v$from_official" "v$official" -- packages apps/roam
 git -C "$fork_dir" show "$fork:packages/coding-agent/docs/extensions.md"       # a file on fork main
-git -C "$fork_dir" grep -n 'someName' "$fork" -- packages                    # a name on fork main
-git -C "$fork_dir" grep -n 'someName' "v$official" -- packages               # the same name in the official release
+git -C "$fork_dir" grep -n 'someName' "$fork" -- packages apps/roam          # a name on fork main
+git -C "$fork_dir" grep -n 'someName' "v$official" -- packages apps/roam     # the same name in the official release
 ```
 
 ### 4. Decide whether to refresh
