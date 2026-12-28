@@ -1,5 +1,7 @@
 # Tool Design Checklist
 
+This checklist targets coding-agent extensions: `withFileMutationQueue()`, `getAgentDir()`, TypeBox `ToolDefinition`, and `createBashTool` session variable injection (`PI_SESSION_*` on both, 300-second default only on the fork). [Durable](runtime-cli-rpc-durable.md#optional-durable-integration) uses JSON Schema `defineTool`; its `createCodingTools()` supplies only `read`, `write`, `edit`, and `bash`, with no default timeout or session injection.
+
 Use when adding/changing custom tools or overriding built-in tools. For Mitch's packages and the fork, [house-conventions-tool-contract.md](house-conventions-tool-contract.md) owns what goes in each text slot, parameter names, exposure, result text, and errors; this checklist keeps the API mechanics.
 
 ## Decision

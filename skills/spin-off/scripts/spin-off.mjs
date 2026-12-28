@@ -7,6 +7,8 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const { PI_SESSION_FILE: source, PI_SESSION_ID: sourceId } = process.env;
+const sourceRequired =
+  "Run from a saved Pi coding-agent session with PI_SESSION_FILE and PI_SESSION_ID (not --no-session, Durable, or Roam).";
 
 /**
  * @param {unknown} value
@@ -25,7 +27,7 @@ async function checkSource() {
     source.length === 0 ||
     !isAbsolute(source)
   ) {
-    throw new Error("Run from a saved Pi session with PI_SESSION_FILE and PI_SESSION_ID.");
+    throw new Error(sourceRequired);
   }
   await using file = await open(source);
   for await (const line of file.readLines()) {
@@ -47,7 +49,7 @@ async function checkSource() {
  */
 function launch(name, cwd, id, prompt) {
   if (source === undefined || source.length === 0) {
-    throw new Error("Run from a saved Pi session with PI_SESSION_FILE and PI_SESSION_ID.");
+    throw new Error(sourceRequired);
   }
   // A running tmux server can retain a different Pi profile and parent lineage.
   const profile = ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"];

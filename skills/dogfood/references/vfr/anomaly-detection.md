@@ -108,6 +108,8 @@ Use project masks for dynamic regions when repeat runs produce too many false po
 
 ## Useful local commands
 
+Substitute literal absolute paths for `$VIDEO` and `$RUN` in each tool call, or set `VIDEO` and `RUN` in the same shell invocation as the command. Shell variables do not persist between calls.
+
 Extract overview frames:
 
 ```bash

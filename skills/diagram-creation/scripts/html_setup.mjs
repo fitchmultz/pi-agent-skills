@@ -83,6 +83,26 @@ export function findChrome(
   return;
 }
 
+/**
+ * @param {URL} dir
+ * @param {string} filename
+ * @param {BufferEncoding} encoding
+ * @returns {string}
+ */
+function readBundledFontAsset(dir, filename, encoding) {
+  try {
+    return readFileSync(new URL(filename, dir), encoding);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error(
+        `Missing bundled font asset "${filename}" (for example in a text-only skill bundle). Remove the <link ... data-diagram-fonts> tag and render without --embed-fonts using installed system fonts, or switch to SVG-native.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 /** @param {string} input */
 export function embedFonts(input) {
   const html = readFileSync(input, "utf8");
@@ -94,10 +114,10 @@ export function embedFonts(input) {
     throw new Error('--embed-fonts requires a <link rel="stylesheet" data-diagram-fonts> in the input HTML');
   }
   const dir = new URL("../assets/fonts/", import.meta.url);
-  const license = readFileSync(new URL("OFL.txt", dir), "utf8");
-  const css = readFileSync(new URL("fonts.css", dir), "utf8").replace(
+  const license = readBundledFontAsset(dir, "OFL.txt", "utf8");
+  const css = readBundledFontAsset(dir, "fonts.css", "utf8").replace(
     /url\("\.\/([\w-]+\.woff2)"\)/g,
-    (_, /** @type {string} */ name) => `url("data:font/woff2;base64,${readFileSync(new URL(name, dir), "base64")}")`,
+    (_, /** @type {string} */ name) => `url("data:font/woff2;base64,${readBundledFontAsset(dir, name, "base64")}")`,
   );
   writeFileSync(
     input,

@@ -2,15 +2,18 @@
 
 ## Overview
 
-Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 own discovery and execution. This repo supplies instructions and helpers, not extension tools or standalone slash commands.
+Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 each support three paths: coding-agent discovery, the optional Durable bridge, and Roam's machine-local skills. The standalone `fitchmultz/pi-durable` Cloudflare app (`pi-durable-cloudflare`) has its own text-only skill bundle contract, distinct from the `@earendil-works/pi-durable` libraries tested here.
 
 - Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 
 ## Architecture and code map
 
 - `package.json#pi.skills` → `skills/<name>/SKILL.md`. Pi uses frontmatter for discovery; `disable-model-invocation: true` leaves explicit `/skill:<name>` invocation available.
+- `durable/index.mjs` exports the prompt extension and explicit expansion for `@earendil-works/pi-durable`. Bare Durable has no skill loader.
+- `scripts/install-roam-skills.mjs` installs links or copies on Roam's execution machine for `@name` mentions. Preserve unmanaged skills and the installer's `.pi-agent-skills-manifest.json` ownership records.
 - Load a skill's `references/`, `scripts/`, `assets/`, and `templates/` only as directed. Keep task state in the calling session, not in the installed package.
-- `test/discovery.test.mjs` exercises host discovery. `evals/run.mjs` runs model evaluations against skill fixtures; it is separate from offline tests.
+- `test/discovery.test.mjs`, `test/durable-compat.test.mjs`, and `test/roam-compat.test.mjs` exercise packed installs on the three hosts. `test-support/verify-6cell-matrix.mjs` qualifies all three on both distributions.
+- `evals/run.mjs` runs model evaluations against skill fixtures; it is separate from offline tests.
 
 ## Documentation map
 

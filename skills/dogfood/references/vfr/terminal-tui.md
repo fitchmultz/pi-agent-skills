@@ -4,7 +4,7 @@ Use this reference for cursor jumps, redraw flicker, streaming output, focus/inp
 
 ## Contract
 
-The terminal path requires `ttyd` on PATH and the separately installed `agent_browser` tool. It wraps the target command in localhost-only ttyd, then uses the same browser lifecycle as ordinary VFR:
+The terminal path requires `ttyd` on PATH and a browser tool supporting video recording and file/stdin capture. The examples use `agent_browser`; adapt them to the live tool schema. The helper wraps the target command in localhost-only ttyd, then uses the same browser lifecycle as ordinary VFR:
 
 ```text
 terminal-start -> render-check -> record -> interact -> record stop -> close run-owned browser -> terminal-stop -> contact sheets -> agent image review
@@ -17,7 +17,7 @@ Read `workflow.md` first. Its ffmpeg preflight, absolute paths, artifact verific
 Resolve helper paths against the dogfood skill directory, then run:
 
 ```bash
-python3 <dogfood-skill-dir>/scripts/vfr.py doctor
+python3 <dogfood-skill-dir>/scripts/vfr.py doctor --run-dir <absolute-run>
 python3 <dogfood-skill-dir>/scripts/vfr.py init \
   <absolute-run> \
   --viewport 1600x1000
@@ -37,7 +37,7 @@ Do not hand-build ttyd commands unless debugging the helper. Do not expose ttyd 
 { "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
 ```
 
-Open `render-check.png` with `read` immediately. Close the run-owned browser and stop ttyd if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen, an empty terminal after unexpected command exit, or unreadable layout:
+Open `render-check.png` with `read` or the host's image-capable equivalent immediately. Close the run-owned browser and stop ttyd if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen, an empty terminal after unexpected command exit, or unreadable layout:
 
 ```bash
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-stop <absolute-run>
@@ -51,7 +51,7 @@ Fix setup before attempting a long capture.
 { "sessionMode": "fresh", "args": ["record", "start", "<absolute-run>/video.webm"] }
 ```
 
-Check start as described in `workflow.md`. Keep `sessionMode: "fresh"` on every call so input and recording stay in the same browser.
+Check start as described in `workflow.md`. With `agent_browser`, keep `sessionMode: "fresh"` on every call so input and recording stay in the same browser.
 
 Use the current `Terminal input` textbox ref from `snapshot -i` in place of `@e1`. For human-paced typing:
 
@@ -73,7 +73,7 @@ Print the capture script:
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-capture-js
 ```
 
-Pass that output through the installed `agent_browser` tool's `eval --stdin` and save it:
+Pass that output through `agent_browser`'s `eval --stdin` or its host equivalent and save the result:
 
 ```json
 {
@@ -107,7 +107,7 @@ python3 <dogfood-skill-dir>/scripts/vfr.py contact-sheet <absolute-run>
 python3 <dogfood-skill-dir>/scripts/vfr.py validate <absolute-run>
 ```
 
-Open, in order, with `read`:
+Open, in order, with `read` or the host's image-capable equivalent:
 
 1. `frames/render-check.png`
 2. `frames/final.png`

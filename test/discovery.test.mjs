@@ -5,29 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { filesUnder, skillNames } from "../test-support/source-files.mjs";
+import { filesUnder, isRecord, packAndExtract, parseJson, skillNames } from "../test-support/source-files.mjs";
 
 /**
  * @typedef {typeof import("@earendil-works/pi-coding-agent")} PiSdk
  */
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {string} text
- * @returns {unknown}
- */
-function parseJson(text) {
-  /** @type {unknown} */
-  const value = JSON.parse(text);
-  return value;
-}
 
 /**
  * @param {string} a
@@ -65,41 +47,6 @@ const rawHostModule = await import(hostIndex);
 assertHostExports(rawHostModule);
 const { DefaultResourceLoader, SettingsManager } = rawHostModule;
 const root = fileURLToPath(new URL("..", import.meta.url));
-
-/**
- * @param {string} temp
- * @returns {Set<string>}
- */
-function packAndExtract(temp) {
-  // Real consumer-shaped pack, no host devDependencies inside it.
-  // npm 11 returns an array; npm 12 keys the same records by package name.
-  const npmCli = process.env.npm_execpath;
-  const hasNpmCli = npmCli !== undefined && npmCli.length > 0;
-  if (process.platform === "win32" && !hasNpmCli) {
-    throw new Error("Run discovery tests through npm (for example, npm test) on Windows so npm_execpath is set.");
-  }
-  const args = ["pack", "--ignore-scripts", "--json", "--pack-destination", temp];
-  const [npm, npmArgs] = hasNpmCli ? [process.execPath, [npmCli, ...args]] : ["npm", args];
-  const rawPack = parseJson(execFileSync(npm, npmArgs, { cwd: root, encoding: "utf8", windowsHide: true }));
-  /** @type {unknown} */
-  let packed;
-  if (Array.isArray(rawPack)) {
-    packed = rawPack[0];
-  } else if (isRecord(rawPack)) {
-    packed = Object.values(rawPack)[0];
-  }
-  assert.ok(
-    isRecord(packed) && typeof packed.filename === "string" && Array.isArray(packed.files),
-    "npm pack --json entry must include filename and files",
-  );
-  execFileSync("tar", ["-xzf", join(temp, packed.filename), "-C", temp]);
-  return new Set(
-    packed.files.map((entry) => {
-      assert.ok(isRecord(entry) && typeof entry.path === "string", "packed file entry must include string path");
-      return entry.path;
-    }),
-  );
-}
 
 /**
  * @param {string} packageDir
@@ -182,6 +129,8 @@ await test("native discovery finds all packed skills and retains their scripts a
   mkdirSync(agentDir);
   try {
     const packedPaths = packAndExtract(temp);
+    assert.ok(packedPaths.has("durable/index.mjs"));
+    assert.ok(packedPaths.has("scripts/install-roam-skills.mjs"));
     assert.ok(![...packedPaths].some((file) => file.split("/").at(-1) === ".DS_Store"), "Finder metadata in package");
     const skillsDir = join(root, "skills");
     for (const source of filesUnder(skillsDir)) {
@@ -201,10 +150,16 @@ await test("native discovery finds all packed skills and retains their scripts a
     const { skills, diagnostics } = loader.getSkills();
     assert.deepEqual(diagnostics, []);
     const expected = skillNames(skillsDir);
+    assert.equal(skills.length, 13);
+    assert.deepEqual(
+      skills.filter((skill) => skill.disableModelInvocation).map((skill) => skill.name),
+      ["lyrics"],
+    );
     assert.deepEqual(skills.map(({ name }) => name).sort(compareStrings), expected);
     for (const skill of skills) {
       assert.equal(realpathSync(skill.filePath), realpathSync(join(temp, "package", "skills", skill.name, "SKILL.md")));
       assert.ok(skill.description.length > 0);
+      assert.equal(skill.disableModelInvocation, skill.name === "lyrics");
       assert.equal(skill.sourceInfo.origin, "package");
     }
     assert.deepEqual(loader.getExtensions().errors, []);

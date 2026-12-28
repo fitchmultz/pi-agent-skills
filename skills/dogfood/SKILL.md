@@ -1,7 +1,7 @@
 ---
 name: dogfood
 description: "Explore web apps, native macOS apps and terminal UIs for bugs and visual jank, or independently verify a changed user journey on the running product. Not code review, routine tests or fixes."
-compatibility: "Requires separately installed agent_browser tools (or optional macuse tools on macOS for signed-in browser tabs and native .app windows) and an image-capable read tool. Cloudflare work uses configured cloudflare_api_docs/search/execute. Motion capture needs Python 3.9+ and FFmpeg 5.1+ on Pi's PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.fork and os.killpg). Optional deep analysis uses uv."
+compatibility: "Requires a browser or device tool (agent_browser, macuse on macOS, or a host equivalent) and image inspection. Cloudflare work uses configured cloudflare_api_docs/search/execute. VFR needs a browser tool supporting video recording and file/stdin capture (such as agent_browser), Python 3.9+, and FFmpeg 5.1+ on PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.fork and os.killpg). Optional deep analysis uses uv."
 ---
 
 # Dogfood
@@ -15,7 +15,7 @@ Explore a user-facing product (web app, terminal UI, or native macOS desktop app
 - Requested flows and high-risk paths within scope were exercised through the UI.
 - Findings are user-impactful, severity-ranked, and reproducible.
 - Every finding has steps, expected vs actual behavior, environment, and evidence paths.
-- The agent opened representative screenshots itself with an image-capable tool before making visual claims.
+- The agent opened representative screenshots itself with `read` or the host's image-capable equivalent before making visual claims.
 - Motion claims are backed by a verified video plus agent-inspected contact sheets or focused frames, not final screenshots alone (report motion-only jank or flicker as unverified when continuous video capture is unavailable).
 - Console, page errors, failed requests, accessibility basics, responsive behavior, and important state changes were checked when relevant.
 - No recording, browser session, terminal helper, or app process started by the run was left active.
@@ -27,34 +27,36 @@ Only the target URL/app is required. Current user instructions control scope, ev
 
 Honor requested evidence paths. Otherwise use a unique project-root `.dogfood/` run when that directory is ignored or the task permits updating `.gitignore`. If artifacts are permitted but tracked-file edits are not, use a unique directory outside the checkout and report its path. Never delete or overwrite evidence from an earlier run unless explicitly authorized.
 
+Resolve `<dogfood-skill-dir>` from the host's path to this `SKILL.md`. If the host stores skills outside the workspace filesystem, materialize this skill with its helpers and assets first, use the returned on-disk directory, and rematerialize after a workspace restart. When `/tmp` is ephemeral, keep evidence in persistent workspace storage. On Roam, identify the execution machine alongside remote artifact paths.
+
 ## Independent journey checks
 
-When verifying a consequential change you built or supervised, use a fresh perspective for any user outcome still unproven. In a main session with native `delegate` available, assign that check to a child with `context: "fresh"` and `readOnly: true` instead of running it twice. Continue other work while it runs. For direct QA, routine changes, child sessions or hosts without delegation, run the workflow below yourself. Reuse valid evidence for paths already covered.
+When verifying a consequential change you built or supervised, use a fresh perspective for any user outcome still unproven. If a fresh read-only delegation tool is available (for example, `delegate` from `pi-subagents` or a host's subagent tool), assign that check from the main session instead of running it twice. For `delegate`, set `context: "fresh"` and `readOnly: true`. Continue other work while it runs. For direct QA, routine changes, child sessions or hosts without delegation, run the workflow below yourself. Reuse valid evidence for paths already covered.
 
 Tell the child to read this `SKILL.md` by its absolute path. Give it the user's request and latest corrections, the running URL or installed app and build, starting state, permissions, limits and observable end result. Leave out implementation details, the builder's verdict and suggested steps. Keep caller-owned sessions and work intact; a fresh conversation does not isolate a shared browser or desktop. The main session owns any requested report and follow-through.
 
 ## Tool routing
 
-Choose the surface that fits the target and host OS (Linux, macOS, or Windows):
+Check active tools and the host's discovery mechanisms first, including configured MCP tools. `agent_browser` and `macuse` are separate extensions, not bundled with bare Durable or Roam. If deferred, load tools with `tool_search` or call them through `codemode` where provided. Roam exposes plugin tools through `codemode` without model-facing `tool_search`. Discovery does not install a tool or grant access. For image inspection, use `read` or the host's image-capable equivalent.
 
 - **Default (`agent_browser` across Linux, macOS, and Windows):** Use `agent_browser` as the primary tool for web app QA, localhost dev servers, responsive viewport testing, console/network/error inspection, and Visual Flight Recorder (VFR) video or terminal/TUI capture.
-- **macOS (`macuse`):** Use `macuse` for native `.app` windows. For signed-in web apps, switch to `macuse` when `agent_browser` hits an SSO, Okta, Google, or passkey prompt and you need neither VFR video nor synthetic viewport emulation. If deferred, use `tool_search({ query: "macuse" })`. Follow the `macuse` skill and live tool schema for tab pinning, authorized sign-in and passkeys, app launches, AX, OCR, screenshots, and when to use background actions or brief native focus. `macuse` never bypasses the Cloudflare product guard below.
+- **macOS (`macuse`):** Use `macuse` for native `.app` windows. For signed-in web apps, switch to `macuse` when `agent_browser` hits an SSO, Okta, Google, or passkey prompt and you need neither VFR video nor synthetic viewport emulation. Follow the `macuse` skill and live tool schema for tab pinning, authorized sign-in and passkeys, app launches, AX, OCR, screenshots, and when to use background actions or brief native focus.
+- **Host equivalents:** For permitted QA, use the available surface (for example, standalone `pi-durable`'s `browser`, `mcp`, or `local_device`) according to its live schema. Report missing capabilities precisely: no browser, no `record` for video, or no `stdin` or `outputPath` for scripted captures. Continue supported checks, but do not claim VFR coverage without the verified recording and inspection below. Never shell out to `agent-browser` or launch raw GUI binaries in `bash` as a substitute.
 
 ## Tool and safety rules
 
-- Never use `agent_browser` (or `macuse` as a browser fallback) for Cloudflare's control plane, dashboard, documentation, APIs, or product properties. Use `cloudflare_api_docs` for documentation, `cloudflare_api_search` for endpoint discovery, and `cloudflare_api_execute` for authorized authenticated operations. Keep exploratory QA read-only; use a mutating API operation only with explicit user authorization and when broader production-control policy permits it. Discover configured MCP tools before declaring them unavailable. If they remain unavailable, or the request needs dashboard-only visual QA, report the Cloudflare work as unavailable instead of falling back to a browser.
+- Never use a browser or device tool (including `agent_browser` and `macuse`) for Cloudflare's control plane, dashboard, documentation, APIs, or product properties. Use `cloudflare_api_docs` for documentation, `cloudflare_api_search` for endpoint discovery, and `cloudflare_api_execute` for authorized authenticated operations. Keep exploratory QA read-only; use a mutating API operation only with explicit user authorization and when broader production-control policy permits it. Discover configured MCP tools before declaring them unavailable. If they remain unavailable, or the request needs dashboard-only visual QA, report the Cloudflare work as unavailable instead of falling back to a browser.
 - This guard does not apply when the target is customer code merely hosted by Cloudflare, including a customer app on its own domain or a `*.pages.dev` or `*.workers.dev` preview. Use the normal browser workflow directly against that app. Treat any flow that requires completing a Cloudflare Access, managed or bot challenge, or Turnstile interaction as a Cloudflare product property regardless of its domain. If the app redirects to one, stop and report that path as unavailable unless a caller-owned authenticated session (including an already-signed-in linked browser tab via `macuse` on macOS) opens directly to the app. An embedded Turnstile widget does not by itself block QA of the surrounding customer app, but do not interact with it; if it blocks the requested flow, report that path as unavailable unless a caller-owned authenticated session opens directly to the customer app after the challenge.
-- Use the separately installed `agent_browser` tool for permitted default browser actions (and separately installed `macuse` tools on macOS when routed there above). Host `toolExposure` may defer `agent_browser` or `macuse`: if a needed tool is not active, load it with `tool_search` (and use the schema exposed on the next model request) or call it from `codemode` before reporting it unavailable. Searching does not install an extension or grant access; both tools remain extension-provided on official Pi and forks. If the required tool remains unavailable after checking, report that prerequisite; never shell out to `agent-browser` or launch raw GUI binaries in `bash` as a substitute.
 - For `agent_browser`, use `open` → `snapshot -i` → visible refs or semantic actions → fresh snapshot after navigation, scrolling, or rerender.
 - Use absolute paths at the evidence location selected above.
-- Check command success and the file at the requested absolute path. For `agent_browser` screenshots, compare `screenshotPath` (or `details.screenshotPaths` when available) with the requested path; for `macuse` screenshots, verify the saved path against the request. Open the saved file with `read`.
-- The agent is the visual reviewer. Open generated screenshots, contact sheets, and anomaly frames with `read`; do not ask the user to interpret them.
+- Check command success and the file at the requested absolute path. For `agent_browser` screenshots, compare `screenshotPath` (or `details.screenshotPaths` when available) with the requested path; for `macuse` screenshots, verify the saved path against the request.
+- The agent is the visual reviewer. Open generated screenshots, contact sheets, and anomaly frames with `read` or the host's image-capable equivalent; do not ask the user to interpret them.
 - Do not use target source code as evidence for a UI finding.
 - Do not cross irreversible purchase, order, delete, post, or submit boundaries without applicable explicit permission. Honor existing standing authorization and explicit holds; a skill supplies neither new permission nor an exception.
 
 ## Session ownership
 
-Use a fresh managed browser session for a capture run unless the user supplied an authenticated session that must be reused. Pass `sessionMode: "fresh"` on **every** call in a fresh session, including `record stop` and `close`; omitting it routes to the default browser. Only close sessions created by this run. If reusing a caller-owned session, stop the recording and leave the session open.
+Use a fresh managed browser session for a capture run unless the user supplied an authenticated session that must be reused. With `agent_browser`, pass `sessionMode: "fresh"` on **every** call in a fresh session, including `record stop` and `close`; omitting it routes to the default browser. Only close sessions created by this run. If reusing a caller-owned session, stop the recording and leave the session open.
 
 For each recording you start, attempt `record stop` exactly once before cleanup. Even if stop fails, close the run-owned browser and leave caller-owned sessions open. A failed stop rules out using the video as evidence; preserve screenshots and report the failure. Never start again while recording or use `record restart` as recovery. A recording dependency warning blocks capture.
 
@@ -68,7 +70,7 @@ Follow the `macuse` skill's focus and session rules. Preserve the user's browser
    - Start the app only with its normal command and a cleanup-safe process handle.
 
 2. **Orient**
-   - Open the target, capture an initial screenshot, and inspect it.
+   - Open the target, capture an initial screenshot, and inspect it with `read` or the host's image-capable equivalent.
    - Identify primary journeys, risky forms/actions, loading/error/empty states, settings/account areas, and responsive breakpoints.
    - Read `references/issue-taxonomy.md` only when severity calibration is unclear.
 
@@ -84,7 +86,7 @@ Follow the `macuse` skill's focus and session rules. Preserve the user's browser
 4. **Capture findings immediately**
    - Retry a possible issue once when safe.
    - One inspected screenshot is enough for a static issue. Reuse existing screenshots and motion evidence only when the build, session state, viewport, and tested flow still match; do not rerun unaffected flows merely to refresh timestamps.
-   - Use Visual Flight Recorder mode for transient behavior on `agent_browser` web and `ttyd` terminal/TUI targets. On native macOS apps or `macuse` browser tabs without continuous video, inspect sequential screenshots, OCR results, or app-provided frames and report motion-only jank or flicker as unverified.
+   - Use Visual Flight Recorder mode for transient behavior on web and `ttyd` terminal/TUI targets when recording is supported. Otherwise follow the screenshot fallback below.
 
 5. **Report and clean up**
    - If writing a report file, use the user's requested path without relocating it under the screenshot/video run directory.
@@ -94,11 +96,11 @@ Follow the `macuse` skill's focus and session rules. Preserve the user's browser
 
 ## Visual Flight Recorder mode
 
-VFR mode applies to `agent_browser` web targets and `ttyd`-wrapped terminal/TUI targets. Use it when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
+VFR mode applies to web and `ttyd`-wrapped terminal/TUI targets when the browser tool supports video recording and file/stdin capture. Use it when the user asks about jank, flicker, streaming, animation, loading, first paint, terminal/TUI redraw, or when a static screenshot cannot prove the behavior.
 
-When continuous video is unavailable for a native macOS app or `macuse` browser tab, inspect sequential screenshots, OCR results, or app-provided frame captures for discrete state changes. Report motion-only jank or flicker as unverified (low motion confidence).
+When continuous video is unavailable, inspect sequential screenshots or app-provided frames with `read` or the host's image-capable equivalent. Use OCR results for discrete state changes. Report motion-only jank or flicker as unverified (low motion confidence).
 
-Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` (running `analyze-video.py` only for suspected transient defects or explicit requests).
+Before recording, read [references/vfr/workflow.md](references/vfr/workflow.md) and follow its mandatory lifecycle: pass `vfr.py doctor` preflight before `record start`, record one focused flow to an absolute path, attempt stop once, verify the video on disk if stop succeeded, and close any run-owned browser even on failure. For a verified recording, generate contact sheets and inspect every sheet plus `render-check.png` and `final.png` with `read` or the host's image-capable equivalent. Run `analyze-video.py` only for suspected transient defects or explicit requests.
 
 Read `references/vfr/terminal-tui.md` before terminal/TUI capture. The same verification and self-inspection contract applies.
 

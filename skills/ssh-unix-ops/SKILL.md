@@ -2,7 +2,7 @@
 name: ssh-unix-ops
 description: "Run commands, inspect, edit, transfer, back up, and diff files on Linux, macOS, or WSL2 hosts over SSH. Not local-only or Windows work."
 license: MIT
-compatibility: "Local: OpenSSH, Python 3, and tar. Remote: SSH access to a Linux, macOS, or WSL2 host. bash, python3, and tar unlock the full workflow; sh-only fallback is supported for basic command execution."
+compatibility: "Local: OpenSSH, Python 3.11+, and tar. Remote: SSH access to a Linux, macOS, or WSL2 host. bash, python3, and tar unlock the full workflow; sh-only fallback is supported for basic command execution."
 metadata:
   version: "0.3.1"
   release-stage: public-beta
@@ -32,7 +32,7 @@ Do not use for local-only work, browser/UI flows, cloud-provider APIs, remote Wi
 
 ## Helper command map
 
-Resolve `<skill-dir>` from the loaded `SKILL.md` location, not the project's working directory. Invoke through the host's available shell tool; no fork-only API is required:
+Resolve `<skill-dir>` from the loaded `SKILL.md` location, not the project's working directory. On hosts storing skill bundles outside the workspace filesystem (for example standalone `pi-durable`), materialize the skill first and use the returned on-disk path before running Python (rematerializing after a workspace restart). Invoke through the host's available shell tool; no fork-only API is required:
 
 ```bash
 python3 <skill-dir>/scripts/ssh-unix-ops.py --help
@@ -40,6 +40,8 @@ python3 <skill-dir>/scripts/ssh-unix-ops.py <command> --help
 ```
 
 Reference examples use `./scripts/...` relative to this skill directory. Local transfer paths refer to the actual shell working directory; remote paths refer to the SSH host. Prefer absolute paths when that distinction matters.
+
+Execution-machine locality: `ssh`, `~/.ssh/config`, SSH keys, and `known_hosts` come from whichever execution machine runs the shell tool (local host, Durable container, or Roam session machine). After an interrupted mutation, inspect remote state before retrying, and always re-supply stdin when rerunning `write`.
 
 Subcommands: `doctor`, `exec`, `read`, `diff`, `backup`, `restore`, `write`, `replace`, `upload`, `download`, `sha256`, `upload-tree`, `download-tree`, `tree-diff` (see [references/command-reference.md](references/command-reference.md) for exit codes and JSON/mutation matrix).
 

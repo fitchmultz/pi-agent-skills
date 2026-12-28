@@ -21,7 +21,7 @@ No other place records the pair. These places repeat a stamp value, and `npm tes
 | Place                                                                                                                                                          | Value                         |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
 | `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table                 | Official release, fork commit |
-| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent`                                                                  | Official release              |
+| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`, and `@earendil-works/pi-roam`     | Official release              |
 | Mentions of `Pi X.Y.Z` in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below | Official release              |
 
 `CHANGELOG.md`, `docs/evaluation-results.md`, and the prompts in `skills/pi-development/evals/*.json` keep the versions that they describe. The tests do not read them.
@@ -55,15 +55,21 @@ The refreshed text keeps two rules from the owner:
 
 ## Facts that `npm test` checks
 
-`test/pi-development-facts.test.mjs` reads every code span in the Markdown files under `skills/pi-development/`, outside fenced code. It looks up each fact in the Pi package of one host:
+`test/pi-development-facts.test.mjs` reads code spans outside fenced code under `skills/pi-development/`. It checks each fact against the packages that own the documented API:
 
-| Fact in a code span                                                                                     | Examples                                                                        | The host has the fact when                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A fully qualified coding-agent or TUI subpath                                                           | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-tui/primitives` | The selected package's `package.json` lists that exact subpath in `exports` with a non-null target.                                                                                                                                                                                                                                                                      |
-| A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1`                           | A declaration file (`*.d.ts`) contains the name as an identifier, or a JavaScript file contains it as a whole quoted string or as an upper-case identifier, or a file in `schemas/` has it as a property name. The files are those of the coding agent and of the `@earendil-works` packages that it depends on. The TypeBox that Pi bundles adds its declaration files. |
-| A documentation file, with or without a heading                                                         | `docs/extensions.md`, `docs/extensions.md#background-tool-runs`                 | `docs/` in the coding-agent package has the file, and the file has the heading.                                                                                                                                                                                                                                                                                          |
-| A schema file                                                                                           | `schemas/settings.schema.json`                                                  | `schemas/` in the coding-agent package has the file.                                                                                                                                                                                                                                                                                                                     |
-| The bundled TypeBox pin and the Node requirement in the Component table                                 | `dependencies.typebox`, `engines.node`                                          | The selected coding-agent package pins the exact TypeBox version it resolves. Its Node requirement matches the value in the row for that host.                                                                                                                                                                                                                           |
+- **Coding agent:** the default scope checks the selected SDK, its core dependencies, and TypeBox. A transitive dependency on Durable or Chord does not make its APIs coding-agent APIs.
+- **Durable and Chord:** the “Optional Durable integration” section of `references/runtime-cli-rpc-durable.md` uses `@earendil-works/pi-durable` and its own `@earendil-works` dependencies, including Chord. The check resolves Durable beside the selected SDK first, then from the development dependencies.
+- **Roam:** `references/runtime-roam-plugins.md` uses `@earendil-works/pi-roam` and its own dependency graph, including its own Durable and Chord. Set `PI_ROAM_PACKAGE_DIR` to select a built Roam package instead of the development dependency.
+
+An upstream API missing from the coding agent may belong to one of those companions. Check the owning package before marking it `<!-- fork-only -->`. The [six-host matrix](maintaining-skills.md#six-host-compatibility-matrix) exercises each distribution separately.
+
+| Fact in a code span                                                                                     | Examples                                                                       | The host has the fact when                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A fully qualified package subpath                                                                       | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-durable/tools` | The owning package exports the exact subpath with a non-null target, or its wildcard export resolves to a concrete file.                                                                  |
+| A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1`                          | Within the relevant scope, a declaration file (`*.d.ts`) contains the identifier, JavaScript contains a whole quoted string or upper-case identifier, or a schema lists it as a property. |
+| A documentation file, with or without a heading                                                         | `docs/extensions.md`, `docs/extensions.md#background-tool-runs`                | `docs/` in the coding-agent package has the file, and the file has the heading.                                                                                                           |
+| A schema file                                                                                           | `schemas/settings.schema.json`                                                 | `schemas/` in the coding-agent package has the file.                                                                                                                                      |
+| The bundled TypeBox pin and the Node requirement in the Component table                                 | `dependencies.typebox`, `engines.node`                                         | The selected coding-agent package pins the exact TypeBox version it resolves. Its Node requirement matches the value in the row for that host.                                            |
 
 The check does not read a plain lowercase word such as `read`, an acronym, fenced code, or a statement about behavior. Step 4 covers those.
 
@@ -90,7 +96,7 @@ Write the mark directly after the closing backtick of a code span, with no space
 ```
 
 - The mark states that official Pi does not have the fact. It applies to the last part of the span: the last name of a dotted path, or the heading of a documentation link. In `` `AgentSession.getBackgroundWork()`<!-- fork-only --> ``, the mark covers `getBackgroundWork`, not `AgentSession`.
-- Mark a fact one time, in the sentence that states that only the fork has it. All other mentions of the fact in the skill then count as fork-only.
+- Mark a fact once in its scope, in the sentence that states that only the fork has it. Other mentions in that scope then count as fork-only.
 - Mark only a fact from the first table. A mark fails the check after a span such as `` `pi restart` ``, and after a path whose last part is a plain word, such as `` `pi.runtime` ``.
 
 ### Answer a failure of the check
@@ -258,7 +264,10 @@ Record the change:
 4. For that official floor change, update the "After" heading, text, table header and link in "Targets and floors" to the new floor. Keep only rows still missing from official Pi. If no row remains, remove the section and link. Set `new_floor` to the verified official minimum and update the development SDK and the other repeats:
 
    ```bash
-   npm install --ignore-scripts --save-dev --save-exact "@earendil-works/pi-coding-agent@$new_floor"
+   npm install --ignore-scripts --save-dev --save-exact \
+     "@earendil-works/pi-coding-agent@$new_floor" \
+     "@earendil-works/pi-durable@$new_floor" \
+     "@earendil-works/pi-roam@$new_floor"
    node --test test/pi-development.test.mjs
    ```
 
@@ -276,7 +285,7 @@ Every command must exit with status 0 (`npm test` already runs `test/discovery.t
 - The list of reference files and evaluation IDs in `test/pi-development.test.mjs` follows a file or an ID that you added or renamed.
 - `notHostNames` in `test/pi-development-facts.test.mjs` follows a name that does not belong to Pi.
 
-`npm test` looks up the facts that the skill cites in the development SDK, which is official Pi. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Only the `fork` lane under `compatibility / compatibility` in step 7 looks up the facts in the fork.
+`npm test` checks the pinned official SDK and companion packages by default. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Use the local matrix to check the fork as well as the `fork` lane in step 7.
 
 `npm test` also runs the helper tests of other skills. Those tests need Python 3, `uv`, and PMD with Java. [Maintaining the skills](maintaining-skills.md#validation) lists the tools. Install a missing tool when you can. If you cannot, you may accept a failure only in `test/code-smells-collect.test.mjs` or `test/code-smells-structure.test.mjs`, and only when the error names the missing tool. Name those files in the pull request body. The `compatibility / compatibility` workflow runs them on Linux.
 

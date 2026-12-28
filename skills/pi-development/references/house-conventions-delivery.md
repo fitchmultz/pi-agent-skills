@@ -1,5 +1,7 @@
 # House conventions: repository delivery
 
+These rules apply to coding-agent extensions on official Pi and Fitch Pi. For other runtimes follow [Durable integration](runtime-cli-rpc-durable.md#optional-durable-integration) or [Roam plugins](runtime-roam-plugins.md).
+
 Read this before you add a package, change its manifest, scripts, CI, or documents, raise its Pi floor, write a changelog note or a pull request title, or release one of Mitch's Pi packages or the `fitchmultz/pi` fork.
 
 - These rules are binding there. A rule about packages applies to a `fitchmultz` repository whose `package.json` has a `pi` key.

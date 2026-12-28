@@ -17,13 +17,18 @@ brew install pmd
 pmd --version
 ```
 
-For other hosts, follow [PMD's installation guide](https://pmd.github.io/pmd/pmd_userdocs_installation.html).
+Elsewhere, unpack the [official PMD binary distribution](https://docs.pmd-code.org/latest/pmd_userdocs_installation.html),
+add its `bin` directory to `PATH`, and check `pmd --version`.
 Complete ordinary tool installation yourself when authorized; do not skip an
 analysis pass just because its tool was not preinstalled. Preserve existing
 project-native analyzer configuration and useful results.
 
 Resolve `SKILL` to this skill's directory and `PROJECT` to the selected project.
-Choose a new artifact directory:
+Choose a new artifact directory. If `/tmp` is ephemeral (for example, in a
+containerized Durable workspace), use a persistent workspace temp directory
+outside the source tree for results needed across restarts, or finish collection
+and review in the same session. Reuse literal paths across shell calls or set
+`SKILL`, `PROJECT`, and `REPORT` in each invocation.
 
 ```sh
 REPORT=$(mktemp -d)

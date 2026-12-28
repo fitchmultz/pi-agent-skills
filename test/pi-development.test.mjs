@@ -102,6 +102,7 @@ await test("Pi guidance links its shipped resolver and conditional references", 
     "references/runtime-tools-codemode.md",
     "references/runtime-events-sdk.md",
     "references/runtime-cli-rpc-durable.md",
+    "references/runtime-roam-plugins.md",
     "references/lifecycle-sessions-replacement.md",
     "references/lifecycle-compaction-restart.md",
     "references/tool-design-checklist.md",
@@ -190,6 +191,10 @@ await test("Pi contract scenarios remain available to behavioral evaluation", ()
     "house-switch-command-and-status",
     "codemode-late-namespace",
     "durable-script-replay-boundary",
+    "durable-extension-and-compaction",
+    "roam-plugin-packaging-contract",
+    "roam-skill-discovery-and-mentions",
+    "standalone-pi-durable-disambiguation",
     "model-switch-prompt-identity",
     "fork-codemode-lookups-and-read-values",
     "nested-tool-outcomes",
@@ -515,11 +520,12 @@ await test("official versions and fork commits written in the skill equal the st
 
 await test("the development SDK pin and the Pi floors outside the skill equal the stamp", () => {
   const stamp = readStamp();
-  const sdk = "@earendil-works/pi-coding-agent";
   const manifest = parsePackageManifest(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")));
   const lock = parsePackageLock(JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8")));
-  assert.equal(manifest.devDependencies[sdk], stamp.official, "package.json development SDK pin");
-  assert.equal(lock.packages[`node_modules/${sdk}`]?.version, stamp.official, "package-lock.json development SDK");
+  for (const pkg of ["@earendil-works/pi-coding-agent", "@earendil-works/pi-durable", "@earendil-works/pi-roam"]) {
+    assert.equal(manifest.devDependencies[pkg], stamp.official, `package.json ${pkg} pin`);
+    assert.equal(lock.packages[`node_modules/${pkg}`]?.version, stamp.official, `package-lock.json ${pkg}`);
+  }
   // Release history, evaluation reports and evaluation prompts keep the versions they describe.
   const files = ["README.md", "AGENTS.md", ...markdownUnder("docs"), ...markdownUnder("skills")].filter(
     (file) =>

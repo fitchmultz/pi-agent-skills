@@ -1,6 +1,6 @@
 ---
 name: dogfood-vfr-workflow
-description: Recording, verification, and inspection with the separately installed agent_browser tool.
+description: Recording, verification, and inspection with a recording-capable browser tool.
 ---
 
 # Dogfood Visual Flight Recorder Workflow
@@ -12,11 +12,11 @@ Do not start this workflow for the Cloudflare targets guarded by the main dogfoo
 ## Non-negotiable contract
 
 1. Preflight ffmpeg before starting any recording.
-2. Use the installed `agent_browser` extension tool, one focused flow, one absolute output path, and a run-owned managed session.
+2. Use a browser tool supporting video recording and file/stdin capture, one focused flow, one absolute output path, and a run-owned managed session.
 3. Treat `record start` as pending. Treat any recording dependency warning as a blocker.
 4. Attempt `record stop` exactly once for each recording you start. Only accept the video after a successful stop and file verification.
 5. Close the run-owned browser after the attempt, even on failure. Leave caller-owned sessions open.
-6. For a verified recording, generate contact sheets and open them with `read`.
+6. For a verified recording, generate contact sheets and open them with `read` or the host's image-capable equivalent.
 
 Do not add HAR, observer telemetry, trace, profiler, or live stream capture unless the suspected defect needs that signal.
 
@@ -27,7 +27,7 @@ Resolve relative helper paths against the directory containing the dogfood `SKIL
 Select the evidence location under the main skill's rules, then run:
 
 ```bash
-python3 <dogfood-skill-dir>/scripts/vfr.py doctor
+python3 <dogfood-skill-dir>/scripts/vfr.py doctor --run-dir <absolute-run>
 python3 <dogfood-skill-dir>/scripts/vfr.py init \
   <absolute-run> \
   --target-url <target-url> \
@@ -42,7 +42,7 @@ Use the app’s normal startup command with a PID or other deterministic cleanup
 
 ## 2. Orient before recording
 
-These examples use a run-owned browser. Repeat `sessionMode: "fresh"` on every call, including interactions and cleanup. For a caller-owned session, use its routing throughout and skip `close`.
+These examples use `agent_browser` with a run-owned browser. For equivalent tools, follow the live schema and preserve the same session throughout. For `agent_browser`, repeat `sessionMode: "fresh"` on every call, including interactions and cleanup. For a caller-owned session, use its routing throughout and skip `close`.
 
 ```json
 { "sessionMode": "fresh", "args": ["open", "<target-url>"] }
@@ -51,7 +51,7 @@ These examples use a run-owned browser. Repeat `sessionMode: "fresh"` on every c
 { "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
 ```
 
-Open `frames/render-check.png` with `read`. Fix the test setup before continuing if the page is blank, clipped, incorrectly sized, unauthenticated, or on the wrong tab.
+Open `frames/render-check.png` with `read` or the host's image-capable equivalent. Fix the test setup before continuing if the page is blank, clipped, incorrectly sized, unauthenticated, or on the wrong tab.
 
 For first-paint work, begin on `about:blank`, start recording, set the viewport again, then navigate to the target. For ordinary interaction work, orient on the target first so setup noise is not part of the evidence.
 
@@ -113,7 +113,7 @@ python3 <dogfood-skill-dir>/scripts/vfr.py contact-sheet <absolute-run>
 python3 <dogfood-skill-dir>/scripts/vfr.py validate <absolute-run>
 ```
 
-`contact-sheet` samples at 2 FPS and emits one or more `reports/contact_ffmpeg_*.jpg` files. Open these with `read`, in order:
+`contact-sheet` samples at 2 FPS and emits one or more `reports/contact_ffmpeg_*.jpg` files. Open these with `read` or the host's image-capable equivalent, in order:
 
 1. `frames/render-check.png`
 2. `frames/final.png`
@@ -121,7 +121,7 @@ python3 <dogfood-skill-dir>/scripts/vfr.py validate <absolute-run>
 
 Inspect the whole sheet, not only the first tile. Solid pink cells at the end of the last sheet are unused helper padding, not video frames. Look for blank frames, A-B-A flicker, layout jumps, clipped or unreadable intermediate states, lost focus/input, broken loading states, and visual changes that do not match the recorded action.
 
-Do not ask the user to inspect the images. If `read` cannot render them, report that tooling blocker and lower motion confidence.
+Do not ask the user to inspect the images. If no available image tool can render them, report that tooling blocker and lower motion confidence.
 
 ### Deep anomaly analysis
 
@@ -136,7 +136,7 @@ uv run <dogfood-skill-dir>/scripts/analyze-video.py \
   --max-anomalies 20
 ```
 
-Read `reports/review.md`, then open all analyzer contact sheets and the before/during/after images for every top anomaly. Treat mechanical scores as triage hints, not findings. Expected route changes, scrolls, viewport changes, and theme switches are not defects unless frames show blanking, flicker, layout loss, lost input, or unreadable state.
+Read `reports/review.md`, then open all analyzer contact sheets and the before/during/after images for every top anomaly with `read` or the host's image-capable equivalent. Treat mechanical scores as triage hints, not findings. Expected route changes, scrolls, viewport changes, and theme switches are not defects unless frames show blanking, flicker, layout loss, lost input, or unreadable state.
 
 Extract individual timestamps with ffmpeg only after a sheet or anomaly points to a narrow window. Do not create dozens of arbitrary frames before reviewing the generated sheets.
 

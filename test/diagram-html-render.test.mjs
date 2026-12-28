@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -131,6 +132,38 @@ await test("embedding the eight bundled fonts makes a standalone, idempotent HTM
   );
   embedFonts(input);
   assert.ok(readFileSync(input, "utf8") === html);
+});
+
+await test("embedFonts throws actionable guidance when bundled font assets are missing", (t) => {
+  const dir = workspace(t);
+  const isolatedScripts = path.join(dir, "scripts");
+  const isolatedFonts = path.join(dir, "assets/fonts");
+  mkdirSync(isolatedScripts, { recursive: true });
+  mkdirSync(isolatedFonts, { recursive: true });
+  const isolatedSetup = path.join(isolatedScripts, "html_setup.mjs");
+  copyFileSync(path.join(skill, "scripts/html_setup.mjs"), isolatedSetup);
+  const input = path.join(dir, "copy.html");
+  copyFileSync(starter, input);
+
+  const runEmbed = () =>
+    spawnSync(process.execPath, ["--input-type=module", "-"], {
+      input: `import { embedFonts } from ${JSON.stringify(pathToFileURL(isolatedSetup).href)}; embedFonts(${JSON.stringify(input)});\n`,
+      encoding: "utf8",
+    });
+
+  const missingLicense = runEmbed();
+  assert.notEqual(missingLicense.status, 0);
+  assert.match(missingLicense.stderr, /OFL\.txt/);
+  assert.match(missingLicense.stderr, /--embed-fonts/);
+  assert.match(missingLicense.stderr, /SVG-native/);
+
+  copyFileSync(path.join(skill, "assets/fonts/OFL.txt"), path.join(isolatedFonts, "OFL.txt"));
+  copyFileSync(path.join(skill, "assets/fonts/fonts.css"), path.join(isolatedFonts, "fonts.css"));
+  const missingWoff2 = runEmbed();
+  assert.notEqual(missingWoff2.status, 0);
+  assert.match(missingWoff2.stderr, /\.woff2/);
+  assert.match(missingWoff2.stderr, /--embed-fonts/);
+  assert.match(missingWoff2.stderr, /SVG-native/);
 });
 
 await test(

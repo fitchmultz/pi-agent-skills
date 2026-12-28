@@ -1,5 +1,7 @@
 # House conventions: the tool contract
 
+These rules apply to coding-agent extensions on official Pi and Fitch Pi. For other runtimes follow [Durable integration](runtime-cli-rpc-durable.md#optional-durable-integration) or [Roam plugins](runtime-roam-plugins.md).
+
 Read this before you add or change what the model sees or what the runtime must hold in one of Mitch's Pi packages or in a built-in tool of the `fitchmultz/pi` fork: a tool, a prompt contribution, a hook that changes the message list, a message that is not a tool result, or a stored record.
 
 - These rules are binding there. Every rule works on official Pi and on the fork.

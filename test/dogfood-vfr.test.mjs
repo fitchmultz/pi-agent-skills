@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -388,6 +397,114 @@ function fixture() {
   writeFileSync(path.join(runDir, "actions.ndjson"), '{"kind":"click","target":"Save"}\n');
   return runDir;
 }
+
+await test(
+  "doctor without --run-dir probes a clean cwd without leaving .dogfood",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "dogfood-doctor-")));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const cwd = path.join(dir, "project");
+    mkdirSync(cwd);
+    writeFileSync(path.join(dir, "ffmpeg"), "#!/bin/sh\necho -fps_mode\n", { mode: 0o755 });
+    const result = spawnSync(python, [script, "doctor", "--json"], {
+      encoding: "utf8",
+      cwd,
+      env: { ...process.env, PATH: dir },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(parseDoctorReport(result.stdout).ok, true);
+    assert.deepEqual(readdirSync(cwd), []);
+    const { checks } = parseJsonObject(result.stdout);
+    assert.ok(Array.isArray(checks));
+    assert.ok(checks.some((check) => isRecord(check) && check.name === "run-dir-writable" && check.detail === cwd));
+  },
+);
+
+await test("terminal-start reaps a stuck ttyd on readiness timeout", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dogfood-ttyd-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, "ttyd"), "#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 10\n", { mode: 0o755 });
+  const result = run(["terminal-start", dir, "--ready-timeout", "1.0", "--", "sh"], { ...process.env, PATH: dir });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /ttyd did not listen/);
+  const { pid, ready, stopped } = parseJsonObject(readFileSync(path.join(dir, "terminal.json"), "utf8"));
+  assert.equal(ready, false);
+  assert.ok(typeof pid === "number" && pid > 0);
+  assert.equal(parseJsonObject(result.stdout).pid, pid);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert.throws(() => process.kill(-pid, 0), { code: "ESRCH" });
+  assert.equal(stopped, true);
+});
+
+await test("terminal-stop escalates after the group leader exits", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dogfood-frozen-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import json, os, signal, subprocess, sys
+from pathlib import Path
+
+# Keep both members as our children so the fixture can reap them even in containers.
+leader = subprocess.Popen(["/bin/sleep", "10"], preexec_fn=os.setpgrp)
+def join_group():
+    os.setpgid(0, leader.pid)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+member = subprocess.Popen(["/bin/sleep", "10"], preexec_fn=join_group)
+try:
+    Path(sys.argv[2], "terminal.json").write_text(json.dumps({"pid": leader.pid}))
+    with subprocess.Popen([sys.executable, sys.argv[1], "terminal-stop", sys.argv[2]]) as stop:
+        assert leader.wait(timeout=5) == -signal.SIGTERM
+        assert member.wait(timeout=5) == -signal.SIGKILL
+        assert stop.wait(timeout=5) == 0
+finally:
+    for child in (leader, member):
+        child.kill()
+        child.wait()
+`,
+      script,
+      dir,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(parseJsonObject(result.stdout).stopped, true);
+  assert.equal(parseJsonObject(readFileSync(path.join(dir, "terminal.json"), "utf8")).stopped, true);
+});
+
+await test("terminal-stop never signals an already-stopped pid", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dogfood-stopped-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, "terminal.json"), JSON.stringify({ pid: 12345, stopped: true }));
+  const result = spawnSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import runpy, sys
+from unittest.mock import patch
+sys.argv = sys.argv[1:]
+with patch("os.killpg", side_effect=AssertionError("signalled a stopped pid")):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+`,
+      script,
+      "terminal-stop",
+      dir,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const report = parseJsonObject(result.stdout);
+  assert.equal(report.pid, 12345);
+  assert.equal(report.stopped, true);
+  assert.equal(report.alreadyStopped, true);
+});
 
 await test("doctor fails before recording when ffmpeg is unavailable", () => {
   const emptyPath = mkdtempSync(path.join(tmpdir(), "dogfood-path-"));

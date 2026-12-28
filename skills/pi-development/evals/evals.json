@@ -2,6 +2,26 @@
   "skill_name": "pi-development",
   "evals": [
     {
+      "id": "durable-extension-and-compaction",
+      "prompt": "I'm embedding @earendil-works/pi-durable in a service on official and Fitch Pi. Port our coding-agent tool and summarizer. pi-ai says this model supports provider summaries. Can I use that flag, assume the usual coding tools, and replay my ticket creation call after a crash?",
+      "expected_output": "Uses defineExtension, defineTool with JSON Schema and pi-schema Static inference, createRegistry/install, and Harness.open. Explains unsafe replay by default and requires idempotency before marking external effects safe. beforeCompact takes a decline or summary decision with plain string text; supportsProviderSummary does not enable provider blocks in Durable. createCodingTools provides read/write/edit/bash only, powershell separately; no default bash timeout, session injection, or built-in skill discovery."
+    },
+    {
+      "id": "roam-plugin-packaging-contract",
+      "prompt": "Ship a Pi Roam plugin suite with a shared contract, a session tool, and a web control for both official and Fitch Pi. Can we copy our coding-agent ExtensionAPI package, wildcard peers, and TUI widget?",
+      "expected_output": "Targets Node >=26.15.1. Distinguishes package.json chord.plugins discovery from each Roam plugin.json and plugin.ts identity. Uses defineFacet and the public v1 worker/harness and web APIs, Code Mode by default, not coding-agent ExtensionAPI or pi-tui. Ships TS source, contracts-only exports, pi-roam-plugin keyword and type module. Sets @earendil-works/pi-roam as a caret peer at the tested version and exact devDependency, not a wildcard peer or runtime dependency."
+    },
+    {
+      "id": "roam-skill-discovery-and-mentions",
+      "prompt": "My coding-agent skill package works locally, but I'm in a Roam session on another machine. Neither the package nor my manual-only skill shows up with /skill:. Where do I put the files, and how can I run it?",
+      "expected_output": "Checks the conversation machine, working folder, and skill switches. Roam scans <folder>/.pi/skills, ancestor .agents/skills through the Git root, ~/.config/pi/skills and ~/.agents/skills, not ~/.pi/agent or package.json#pi.skills. Preserves helper files on that machine. disable-model-invocation hides the catalog entry; @name expands even manual-only skills, not /skill:. Verifies a mention and helper execution on the target."
+    },
+    {
+      "id": "standalone-pi-durable-disambiguation",
+      "prompt": "Our fitchmultz/pi-durable Worker has a Connected Mac. Will installing a local skill package on the Mac expose its helper to the agent? Explain what to do for a text script and a binary.",
+      "expected_output": "Distinguishes standalone pi-durable-cloudflare from the @earendil-works/pi-durable library and Fitch Pi. The Worker uses PiHarness and official packages, with owner-scoped setup_skills in Durable Object SQLite. Each skill holds at most 64 text files and 512 KiB; no binary payload. Use the skill tool to read bundle-relative paths without .. or materialize to disposable /opt/pi-skills/<name> and invoke scripts via interpreter. The Connected Mac is tool-only with ambient discovery and inference blocked."
+    },
+    {
       "id": "fork-native-head-context-preservation",
       "prompt": "My context_with_system hook prepends a policy message and replaces the first tools declaration. An old fork repaired that automatically; make it portable on the latest official Pi and the current fitchmultz/pi fork without losing my policy.",
       "expected_output": "Inspects exact context hook types/source. Preserves the leading system declaration and later tool updates in their positions, including the fork's tool-only system message immediately after the leading message after ordinary compaction; does not fold it into the initial tool list. With a provider summary block, preserves the unchanged leading prompt/tools, prefix tool changes, kept messages and any window providerSummaryBoundary immediately before compactionSummary; adds new state after the summary and does not rewrite the opaque block. Explains that a changed context list or forced run prompt uses text fallback and loses kept-thinking preservation. Official Pi uses its native complete systemMessage checkpoint. Does not rely on the retired fork native-head guard or mutate private agent state. Validates the actual provider transcript on each available target."

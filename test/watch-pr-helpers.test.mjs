@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,6 +18,7 @@ import { createGitHub } from "../skills/watch-pr/scripts/github.mjs";
 import {
   ConfigError,
   DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
+  configPath,
   loadConfig,
   resolveGitHubCli,
   settingsFor,
@@ -125,6 +126,39 @@ await test("watch-run and pr-threads reject missing arguments through a symlinke
     assert.equal(result.status, 64, `${name}: ${result.stderr}`);
     assert.ok(result.stderr.includes(`Usage: ${name}.mjs`));
   }
+});
+
+await test("configPath prefers explicit settings and the coding-agent profile over Roam", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "watch-pr-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, USERPROFILE: home };
+  const agent = join(home, ".pi", "agent");
+  const roam = join(home, ".config", "pi");
+  const xdg = join(home, "custom");
+  const standard = join(agent, "watch-pr.json");
+  assert.equal(configPath(env), standard);
+
+  mkdirSync(roam, { recursive: true });
+  writeFileSync(join(roam, "watch-pr.json"), "{}");
+  assert.equal(configPath(env), join(roam, "watch-pr.json"));
+  assert.equal(
+    configPath({ ...env, WATCH_PR_CONFIG: "", PI_CODING_AGENT_DIR: "", XDG_CONFIG_HOME: "" }),
+    join(roam, "watch-pr.json"),
+  );
+  const relocated = { ...env, XDG_CONFIG_HOME: xdg };
+  assert.equal(configPath(relocated), standard);
+  mkdirSync(join(xdg, "pi"), { recursive: true });
+  writeFileSync(join(xdg, "pi", "watch-pr.json"), "{}");
+  assert.equal(configPath(relocated), join(xdg, "pi", "watch-pr.json"));
+
+  mkdirSync(agent, { recursive: true });
+  writeFileSync(standard, "{}");
+  assert.equal(configPath(env), standard);
+  assert.equal(configPath(relocated), standard);
+  const profile = { ...env, PI_CODING_AGENT_DIR: "~/profile" };
+  assert.equal(configPath(profile), join(home, "profile", "watch-pr.json"));
+  const override = join(home, "override.json");
+  assert.equal(configPath({ ...profile, WATCH_PR_CONFIG: override }), override);
 });
 
 await test("repo-config resolves gh/approval precedence, merges reviewers/optionalChecks, validates timeoutSeconds, and rejects invalid keys", () => {

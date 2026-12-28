@@ -1,5 +1,7 @@
 # House conventions: what the person sees and does
 
+These rules apply to coding-agent extensions on official Pi and Fitch Pi. For other runtimes follow [Durable integration](runtime-cli-rpc-durable.md#optional-durable-integration) or [Roam plugins](runtime-roam-plugins.md).
+
 Read this before you add or change anything a person sees or types in one of Mitch's Pi packages or in a built-in extension of the `fitchmultz/pi` fork: a tool card, a message or entry renderer, a notice, a status segment, a widget, a command, a shortcut, a dialog, a setting, or user-facing wording.
 
 - These rules are binding there. Every rule works on official Pi and on the fork.

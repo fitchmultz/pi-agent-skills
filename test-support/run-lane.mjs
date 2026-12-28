@@ -7,7 +7,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const testDir = path.join(root, "test");
 
 // Test suites that depend on the selected Pi host (PI_HOST_INDEX / PI_PACKAGE_DIR / PI_COMPAT_HOST).
-export const RUNTIME_TESTS = ["discovery.test.mjs", "evaluation-runtime.test.mjs", "pi-development-facts.test.mjs"];
+export const RUNTIME_TESTS = [
+  "discovery.test.mjs",
+  "durable-compat.test.mjs",
+  "evaluation-runtime.test.mjs",
+  "pi-development-facts.test.mjs",
+  "roam-compat.test.mjs",
+];
 
 const runtimeSet = new Set(RUNTIME_TESTS);
 
