@@ -328,6 +328,7 @@ export const cases = [
   {
     id: "handoff-continue",
     skill: "handoff",
+    invoke: true,
     prompt:
       "Write a paste-ready continuation handoff for another agent. We are planning a CSV export. Discovery is complete: product name and price only, never customer data. The user requested planning only. Next: compare streaming and buffering and recommend one. No tests have been run.",
     check: (r) => {

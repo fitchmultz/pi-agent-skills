@@ -53,7 +53,7 @@ The default profile has no ambient instructions, extensions, or skills. Add `--p
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `behavior` | Twelve task cases across seven skills: explicit invocation, natural selection, spin-off ownership, read-only scope, actual code edits, review findings, image inspection and whether saved changes persist. |
 | `routing`  | Existing `skills/*/evals/trigger-evals.json` prompts through native discovery. This measures initial skill selection after inspection and before task execution.                                            |
-| `held-out` | Six independently written routing prompts, kept separate from the existing trigger examples.                                                                                                                |
+| `held-out` | Four independently written routing prompts, kept separate from the existing trigger examples.                                                                                                               |
 
 `pi-house-conventions` asks for item 4's delivery fix as a structural owner object (`version`, `tag`, and `publish`, each `developer` or `automation`) and checks `prePush` directly for manual release commands. Its results are not comparable with historical prose-answer runs of that case.
 

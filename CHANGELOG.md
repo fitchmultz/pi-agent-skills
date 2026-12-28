@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mark `code-smells`, `handoff`, and `ux-review` as manual-only (`disable-model-invocation: true`) so they are invoked explicitly with `/skill:<name>`, `@<name>`, or the Durable bridge alongside `lyrics`. Remove their description-routing prompts (`trigger-evals.json` and the held-out `handoff` and `ux-review` prompts), and run the `handoff-continue` behavior case through explicit invocation.
+
 - Remove the standalone `thermo-nuclear-code-quality-review` skill (PAS-263).
 
 - `pi-development`: split four oversized guides into 13 surface-specific references that each fit in one read. Removed duplicate guidance and kept the daily refresh and host fact checks intact (PAS-262).
