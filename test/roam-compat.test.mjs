@@ -10,6 +10,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -20,6 +21,27 @@ import { hostImports, identifyHost, packageDir } from "../test-support/verify-6c
 
 const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? packageDir("@earendil-works/pi-roam"));
 const { host, version: roamVersion } = identifyHost(roamDir, "roam");
+const roamPkgUrl = pathToFileURL(join(roamDir, "package.json")).href;
+const chordPrefix = `${pathToFileURL(packageDir("@earendil-works/chord", join(roamDir, "package.json"))).href}/`;
+// Chord declares `ws` as an optional peer; npm can nest `ws` under pi-roam when top-level `ws` is pruned.
+const chordWsHook = registerHooks({
+  resolve(specifier, context, next) {
+    try {
+      return next(specifier, context);
+    } catch (error) {
+      if (
+        specifier === "ws" &&
+        context.parentURL?.startsWith(chordPrefix) === true &&
+        isRecord(error) &&
+        error.code === "ERR_MODULE_NOT_FOUND"
+      ) {
+        return next(specifier, { ...context, parentURL: roamPkgUrl });
+      }
+      throw error;
+    }
+  },
+});
+test.after(() => chordWsHook.deregister());
 const hook = hostImports(roamDir, import.meta.url);
 await import("@earendil-works/pi-roam/v1/testing/register");
 const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
@@ -32,8 +54,7 @@ const { builtInPlugin, ids, owner, ROOT_CONVERSATION, TEST_MODEL_PROVIDER, testH
   await import("@earendil-works/pi-roam/v1/testing");
 const { envPathsOn, fauxAssistantMessage } = await import("@earendil-works/pi-roam/v1/worker");
 const { Expansion } = await import("@earendil-works/pi-roam/v1/worker/mentions");
-// Keep the Roam resolution fallback registered for lazy plugin/server imports (e.g. Chord's optional peers).
-test.after(() => hook.deregister());
+hook.deregister();
 
 using workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
 const home = join(workspace.path, "home");
