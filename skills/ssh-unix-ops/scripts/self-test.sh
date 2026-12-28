@@ -46,10 +46,98 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$SCRIPT_DIR/ssh-unix-ops.py"
 REMOTE_TMP_ROOT="/tmp"
-WORKDIR="${WORKDIR:-/tmp/ssh-unix-ops-self-test-$$}"
+REMOTE_WORKDIR_CREATED=0
+REMOTE_CLEANED=0
+LOCAL_TMP_BASE=""
+ALLOC_OUT=""
+SETUP_LOG=""
+active_child_pid=""
+cleanup_done=0
+
+reap_child() {
+  if [[ -n "$active_child_pid" ]]; then
+    kill "$active_child_pid" 2>/dev/null || true
+    wait "$active_child_pid" 2>/dev/null || true
+    active_child_pid=""
+  fi
+}
+
+run_owned() {
+  local status=0
+  exec 3<&0
+  "$@" <&3 &
+  active_child_pid=$!
+  exec 3<&-
+  wait "$active_child_pid" || status=$?
+  active_child_pid=""
+  return "$status"
+}
+
+cleanup() {
+  local exit_status=$?
+  if ((cleanup_done == 1)); then
+    return "$exit_status"
+  fi
+  cleanup_done=1
+  reap_child
+  if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 0)) && [[ -n "$ALLOC_OUT" && -f "$ALLOC_OUT" ]]; then
+    created_from_alloc="$(tr -d '\r' <"$ALLOC_OUT" | tail -n 1 || true)"
+    if [[ "$created_from_alloc" =~ ^/[A-Za-z0-9._/+-]+/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]]; then
+      WORKDIR="$created_from_alloc"
+      REMOTE_WORKDIR_CREATED=1
+    fi
+  fi
+  if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 0)) && [[ -n "$SETUP_LOG" && -f "$SETUP_LOG" ]]; then
+    created_from_log="$(awk -F= '/^workdir=/{sub(/^workdir=/,""); print; exit}' "$SETUP_LOG" || true)"
+    if [[ -n "$created_from_log" ]]; then
+      WORKDIR="$created_from_log"
+      REMOTE_WORKDIR_CREATED=1
+    fi
+  fi
+  if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 1)) && [[ -n "$WORKDIR" ]]; then
+    python3 "$HELPER" exec --host "$HOST" --cwd / --command "rm -rf -- $(printf '%q' "$WORKDIR")" >/dev/null 2>&1 || true
+    REMOTE_CLEANED=1
+  fi
+  if [[ -n "$LOCAL_TMP_BASE" ]]; then
+    rm -rf -- "$LOCAL_TMP_BASE"
+  fi
+  return "$exit_status"
+}
+
+on_signal() {
+  local code=$1
+  trap - EXIT
+  cleanup || true
+  exit "$code"
+}
+
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+LOCAL_TMP_DIR="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+LOCAL_TMP_BASE="$(mktemp -d "${LOCAL_TMP_DIR%/}/ssh-unix-ops-self-test.XXXXXX")"
+ALLOC_SCRIPT="$LOCAL_TMP_BASE/alloc.sh"
+ALLOC_OUT="$LOCAL_TMP_BASE/alloc.out"
+PROBE_SCRIPT="$LOCAL_TMP_BASE/probe.sh"
+PROBE_OUT="$LOCAL_TMP_BASE/probe.out"
+
+if [[ -z "$WORKDIR" ]]; then
+  cat >"$ALLOC_SCRIPT" <<'REMOTE'
+candidate="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+candidate="${candidate%/}"
+if [ -z "$candidate" ] || [ ! -d "$candidate" ] || [ ! -w "$candidate" ]; then
+  candidate="/tmp"
+fi
+mktemp -d "${candidate}/ssh-unix-ops-self-test-XXXXXX"
+REMOTE
+  run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$ALLOC_SCRIPT" >"$ALLOC_OUT"
+  WORKDIR="$(tr -d '\r' <"$ALLOC_OUT" | tail -n 1)"
+  REMOTE_WORKDIR_CREATED=1
+fi
 if [[ ! "$WORKDIR" =~ ^/tmp/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]]; then
   if [[ "$WORKDIR" =~ ^/[A-Za-z0-9._/+-]+/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ && "$WORKDIR" != *".."* && "$WORKDIR" != *"//"* ]]; then
-    PROBED_TMP_ROOT="$(python3 "$HELPER" exec --host "$HOST" --cwd / <<'REMOTE' 2>/dev/null | tr -d '\r' | tail -n 1 || true
+    cat >"$PROBE_SCRIPT" <<'REMOTE'
 candidate="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
 candidate="${candidate%/}"
 if [ -n "$candidate" ] && [ -d "$candidate" ] && [ -w "$candidate" ]; then
@@ -58,7 +146,10 @@ else
   printf '/tmp\n'
 fi
 REMOTE
-)"
+    PROBED_TMP_ROOT=""
+    if run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$PROBE_SCRIPT" >"$PROBE_OUT" 2>/dev/null; then
+      PROBED_TMP_ROOT="$(tr -d '\r' <"$PROBE_OUT" | tail -n 1)"
+    fi
     if [[ "$PROBED_TMP_ROOT" =~ ^/[A-Za-z0-9._/+-]+$ && "$PROBED_TMP_ROOT" != "/" && "$PROBED_TMP_ROOT" != *".."* && "$PROBED_TMP_ROOT" != *"//"* ]]; then
       REMOTE_TMP_ROOT="$PROBED_TMP_ROOT"
     fi
@@ -82,8 +173,6 @@ TREE_REMOTE_VERBOSE="$WORKDIR/tree-verbose"
 BIN_REMOTE="$WORKDIR/payload.bin"
 BIN_LINK_REMOTE="$WORKDIR/payload-link.bin"
 BACKUP_PATH=""
-LOCAL_TMP_DIR="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
-LOCAL_TMP_BASE="$(mktemp -d "${LOCAL_TMP_DIR%/}/ssh-unix-ops-self-test.XXXXXX")"
 BIN_LOCAL="$LOCAL_TMP_BASE/payload.bin"
 BIN_LOCAL_LINK="$LOCAL_TMP_BASE/payload.link"
 BIN_DOWNLOADED="$LOCAL_TMP_BASE/payload-downloaded.bin"
@@ -100,11 +189,8 @@ DOCTOR_VERBOSE_ERR="$LOCAL_TMP_BASE/doctor-verbose.err"
 UPLOAD_TREE_VERBOSE_ERR="$LOCAL_TMP_BASE/upload-tree-verbose.err"
 DOWNLOAD_TREE_VERBOSE_ERR="$LOCAL_TMP_BASE/download-tree-verbose.err"
 ERR_OUT="$LOCAL_TMP_BASE/err.out"
-
-cleanup() {
-  rm -rf -- "$LOCAL_TMP_BASE"
-}
-trap cleanup EXIT
+SETUP_SCRIPT="$LOCAL_TMP_BASE/setup.sh"
+SETUP_LOG="$LOCAL_TMP_BASE/setup.out"
 
 printf 'self-test host=%s workdir=%s\n' "$HOST" "$WORKDIR"
 
@@ -122,17 +208,47 @@ PY
 python3 "$HELPER" --verbose doctor --host "$HOST" >/dev/null 2>"$DOCTOR_VERBOSE_ERR"
 grep -Fq 'BatchMode=yes' "$DOCTOR_VERBOSE_ERR"
 
-python3 "$HELPER" exec --host "$HOST" --cwd / <<REMOTE
-mkdir -p "$WORKDIR"
-cat > "$CFG" <<'EOF'
+{
+  printf 'target=%q\n' "$WORKDIR"
+  printf 'precreated=%d\n' "$REMOTE_WORKDIR_CREATED"
+  cat <<'REMOTE'
+if [ "$precreated" -eq 0 ]; then
+  mkdir -p "$(dirname "$target")"
+  if ! mkdir "$target" 2>/dev/null; then
+    if [ ! -d "$target" ]; then
+      exit 1
+    fi
+    target="$(mktemp -d "$target/run.XXXXXX")"
+  fi
+elif [ ! -d "$target" ]; then
+  exit 1
+fi
+printf 'workdir=%s\n' "$target"
+cat > "$target/config.env" <<'EOF'
 PORT=3000
 LOG_LEVEL=info
 EOF
-printf 'remote-real\n' > "$REAL_REMOTE"
-rm -f -- "$LINK_REMOTE" "$FIFO_REMOTE" "$BIN_LINK_REMOTE"
-ln -s "$(basename "$REAL_REMOTE")" "$LINK_REMOTE"
-mkfifo "$FIFO_REMOTE"
+printf 'remote-real\n' > "$target/real.txt"
+rm -f -- "$target/real-link.txt" "$target/pipe.fifo" "$target/payload-link.bin"
+ln -s "real.txt" "$target/real-link.txt"
+mkfifo "$target/pipe.fifo"
 REMOTE
+} >"$SETUP_SCRIPT"
+run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$SETUP_SCRIPT" >"$SETUP_LOG"
+created_workdir="$(awk -F= '/^workdir=/{sub(/^workdir=/,""); print; exit}' "$SETUP_LOG" || true)"
+if [[ -n "$created_workdir" ]]; then
+  WORKDIR="$created_workdir"
+  REMOTE_WORKDIR_CREATED=1
+  QPATH="$WORKDIR/quote 'check'.txt"
+  CFG="$WORKDIR/config.env"
+  REAL_REMOTE="$WORKDIR/real.txt"
+  LINK_REMOTE="$WORKDIR/real-link.txt"
+  FIFO_REMOTE="$WORKDIR/pipe.fifo"
+  TREE_REMOTE="$WORKDIR/tree"
+  TREE_REMOTE_VERBOSE="$WORKDIR/tree-verbose"
+  BIN_REMOTE="$WORKDIR/payload.bin"
+  BIN_LINK_REMOTE="$WORKDIR/payload-link.bin"
+fi
 
 set +e
 python3 "$HELPER" read --host "$HOST" --path "$LINK_REMOTE" >/dev/null 2>"$ERR_OUT"
@@ -339,8 +455,10 @@ set -e
 [[ "$TREE_DIFF_STATUS" -eq 1 ]]
 grep -Fq 'sha256' "$TREE_DIFF_OUTPUT"
 
-python3 "$HELPER" exec --host "$HOST" --cwd / <<REMOTE
+run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <<REMOTE
 rm -rf -- "$WORKDIR"
 REMOTE
+REMOTE_WORKDIR_CREATED=0
+REMOTE_CLEANED=1
 
 printf 'self-test: ok\n'

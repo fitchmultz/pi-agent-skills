@@ -32,8 +32,11 @@ Use Node 24 (at least 24.22.3) and install the development dependencies before r
 ```bash
 npm ci --ignore-scripts
 npm run lint
+npm run typecheck
 npm run format:check
 npm run lint:shell
+npm run lint:python
+npm run lint:workflows
 npm test
 ```
 
@@ -41,7 +44,7 @@ The code-smell helper tests also require [uv](https://docs.astral.sh/uv/getting-
 
 `npm run check:compat` runs `npm test` (which already packs and inspects the consumer skill bundle in `test/discovery.test.mjs`). `npm run check:static` runs the host-independent suites once, `npm run check:runtime` runs the Pi-host-coupled suites (`test/discovery.test.mjs`, `test/pi-development-facts.test.mjs`, and `test/evaluation-runtime.test.mjs`), `npm run smoke` runs `test/discovery.test.mjs` alone, and `npm run pack:check` runs `npm pack --dry-run` manually.
 
-`check:static` runs all three checks before the host-independent tests. Oxlint treats warnings as errors and Oxfmt checks JavaScript formatting. Use [ShellCheck 0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) or newer locally to catch [pipeline races](https://www.shellcheck.net/wiki/SC2337). CI verifies the upstream archive against a pinned SHA-256 checksum.
+`check:static` runs lint, typecheck, format, shell, Python, and workflow checks before the host-independent tests. Oxlint runs type-aware checks with warnings denied and Oxfmt checks JavaScript formatting. See [`docs/code-quality.md`](code-quality.md) for pinned standards, toolchain versions, and configuration boundaries. Use [ShellCheck 0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) or newer locally to catch [pipeline races](https://www.shellcheck.net/wiki/SC2337). CI verifies upstream tool archives against pinned SHA-256 checksums for both `x86_64` and `aarch64` Linux runners.
 
 The discovery check packs the real skills, verifies that every bundled helper, reference, and asset survives, and loads the skills through the selected Pi SDK and bundled CLI in an isolated profile. Offline evaluation tests also exercise native Pi sessions with a scripted model stream. These checks do not establish model-backed skill quality, and normal tests need no model credentials. CI installs D2 and librsvg and uses Chrome or Chromium from the [Ubuntu runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md). The live HTML rendering tests require a browser in CI and skip locally when none is found. Set `DIAGRAM_CHROME` to select an executable.
 

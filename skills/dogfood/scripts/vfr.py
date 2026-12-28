@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Small helpers for Visual Flight Recorder runs.
 
 The helpers are intentionally browser-tool agnostic. They make the fragile parts
 of VFR deterministic: action logging, sync markers, and bundle validation.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -17,11 +22,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 
-class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
+class HelpFormatter(
+    argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter
+):
     pass
 
 
@@ -86,7 +94,7 @@ def file_info(path: Path) -> dict[str, Any]:
 def read_json(path: Path, follow_agent_browser_artifact: bool = True) -> Any | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     if follow_agent_browser_artifact and isinstance(data, dict):
         full_output = data.get("fullOutputPath")
@@ -97,7 +105,9 @@ def read_json(path: Path, follow_agent_browser_artifact: bool = True) -> Any | N
         if isinstance(full_output, str):
             nested_path = Path(full_output).expanduser()
             if nested_path.exists() and nested_path.resolve() != path.resolve():
-                nested_data = read_json(nested_path, follow_agent_browser_artifact=False)
+                nested_data = read_json(
+                    nested_path, follow_agent_browser_artifact=False
+                )
                 if nested_data is not None:
                     return nested_data
     return data
@@ -106,7 +116,11 @@ def read_json(path: Path, follow_agent_browser_artifact: bool = True) -> Any | N
 def count_ndjson(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(1 for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
+    return sum(
+        1
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if line.strip()
+    )
 
 
 def summarize_console(path: Path) -> dict[str, Any]:
@@ -138,13 +152,12 @@ def summarize_console(path: Path) -> dict[str, Any]:
         if mtype == "warning":
             summary["warnings"] += 1
         if text.startswith("__QA_EVENT__"):
-            try:
+            with suppress(ValueError, AttributeError, RecursionError):
                 event = json.loads(text[len("__QA_EVENT__") :])
-                kind = str(event.get("kind") or "unknown")
-                summary["qa_events"][kind] = summary["qa_events"].get(kind, 0) + 1
-            except Exception:
-                pass
-        elif mtype not in {"debug"} and len(non_qa) < 10:
+                if isinstance(event, dict):
+                    kind = str(event.get("kind") or "unknown")
+                    summary["qa_events"][kind] = summary["qa_events"].get(kind, 0) + 1
+        elif mtype != "debug" and len(non_qa) < 10:
             non_qa.append({"type": mtype, "text": text[:240]})
     summary["non_qa_preview"] = non_qa
     return summary
@@ -160,7 +173,11 @@ def summarize_har(path: Path) -> dict[str, Any]:
     data = read_json(path)
     if not isinstance(data, dict):
         return summary
-    entries = data.get("log", {}).get("entries", []) if isinstance(data.get("log"), dict) else []
+    entries = (
+        data.get("log", {}).get("entries", [])
+        if isinstance(data.get("log"), dict)
+        else []
+    )
     if not isinstance(entries, list):
         return summary
     summary["entries"] = len(entries)
@@ -168,17 +185,21 @@ def summarize_har(path: Path) -> dict[str, Any]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        response = entry.get("response") if isinstance(entry.get("response"), dict) else {}
+        response = (
+            entry.get("response") if isinstance(entry.get("response"), dict) else {}
+        )
         request = entry.get("request") if isinstance(entry.get("request"), dict) else {}
         status = response.get("status")
         key = str(status)
         summary["statuses"][key] = summary["statuses"].get(key, 0) + 1
         if isinstance(status, int) and status >= 400 and len(failed) < 20:
-            failed.append({
-                "status": status,
-                "method": request.get("method"),
-                "url": request.get("url"),
-            })
+            failed.append(
+                {
+                    "status": status,
+                    "method": request.get("method"),
+                    "url": request.get("url"),
+                }
+            )
     summary["failed"] = failed
     return summary
 
@@ -206,11 +227,21 @@ def ffmpeg_status() -> tuple[bool, str]:
     if not path:
         return False, "missing"
     try:
-        result = subprocess.run([path, "-hide_banner", "-h", "full"], capture_output=True, text=True, timeout=5)
+        result = subprocess.run(
+            [path, "-hide_banner", "-h", "full"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"{path}: {exc}"
     if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+        detail = (
+            result.stderr.strip()
+            or result.stdout.strip()
+            or f"exit {result.returncode}"
+        )
         return False, f"{path}: {detail[:240]}"
     if "-fps_mode" not in result.stdout:
         return False, f"{path}: missing required -fps_mode support (FFmpeg 5.1+)"
@@ -227,12 +258,14 @@ def command_doctor(args: argparse.Namespace) -> int:
     ffmpeg_ok, ffmpeg_detail = ffmpeg_status()
     add("ffmpeg", ffmpeg_ok, ffmpeg_detail)
     try:
-        probe_root = Path(args.run_dir).expanduser() if args.run_dir else Path.cwd() / ".dogfood"
+        probe_root = (
+            Path(args.run_dir).expanduser() if args.run_dir else Path.cwd() / ".dogfood"
+        )
         probe_root.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=probe_root, delete=True) as f:
             f.write(b"ok")
         add("run-dir-writable", True, str(probe_root))
-    except Exception as exc:
+    except OSError as exc:
         add("run-dir-writable", False, str(exc))
 
     errors = [check for check in checks if not check["ok"]]
@@ -312,10 +345,15 @@ def command_contact_sheet(args: argparse.Namespace) -> int:
                 str(output),
             ],
             capture_output=True,
+            check=False,
             text=True,
         )
         if result.returncode:
-            print(result.stderr.strip() or "error: ffmpeg contact-sheet generation failed", file=sys.stderr)
+            print(
+                result.stderr.strip()
+                or "error: ffmpeg contact-sheet generation failed",
+                file=sys.stderr,
+            )
             return 2
         sheets = sorted(Path(stage).glob("contact_ffmpeg_*.jpg"))
         if not sheets:
@@ -325,11 +363,16 @@ def command_contact_sheet(args: argparse.Namespace) -> int:
             old.unlink()
         for sheet in sheets:
             sheet.replace(reports / sheet.name)
-    print(json.dumps({
-        "video": str(video),
-        "contactSheets": [str(reports / path.name) for path in sheets],
-        "inspectWith": "read",
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "video": str(video),
+                "contactSheets": [str(reports / path.name) for path in sheets],
+                "inspectWith": "read",
+            },
+            indent=2,
+        )
+    )
     return 0
 
 
@@ -387,18 +430,28 @@ def command_terminal_start(args: argparse.Namespace) -> int:
     url = f"http://127.0.0.1:{port}/"
     ttyd_args = [
         "ttyd",
-        "-i", "127.0.0.1",
-        "-p", str(port),
+        "-i",
+        "127.0.0.1",
+        "-p",
+        str(port),
         "-W",
         "-O",
-        "-m", str(args.max_clients),
+        "-m",
+        str(args.max_clients),
         "-q",
-        "-t", f"fontSize={args.font_size}",
-        "-t", "cursorBlink=false",
-        "-t", f"scrollback={args.scrollback}",
-        "-t", f"theme={args.theme}",
-        "-w", str(cwd),
-        "env", "TERM=xterm-256color", "COLORTERM=truecolor",
+        "-t",
+        f"fontSize={args.font_size}",
+        "-t",
+        "cursorBlink=false",
+        "-t",
+        f"scrollback={args.scrollback}",
+        "-t",
+        f"theme={args.theme}",
+        "-w",
+        str(cwd),
+        "env",
+        "TERM=xterm-256color",
+        "COLORTERM=truecolor",
         *command,
     ]
     pid = os.fork()
@@ -410,7 +463,7 @@ def command_terminal_start(args: argparse.Namespace) -> int:
             os.dup2(fd, 2)
             os.close(fd)
             os.execvp("ttyd", ttyd_args)
-        except Exception as exc:  # pragma: no cover - child path
+        except OSError as exc:  # pragma: no cover - child path
             print(f"terminal-start child failed: {exc}", file=sys.stderr)
             os._exit(127)
     ready = wait_for_port(port, args.ready_timeout)
@@ -436,11 +489,16 @@ def command_terminal_start(args: argparse.Namespace) -> int:
             "If render-check shows duplicated panes, crushed spacing, missing colors, or a reconnect page, run terminal-stop and fix setup before capture.",
         ],
     }
-    terminal_metadata_path(run).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    terminal_metadata_path(run).write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
     (run / "ttyd.pid").write_text(f"{pid}\n", encoding="utf-8")
     print(json.dumps(metadata, indent=2))
     if not ready:
-        print(f"error: ttyd did not listen on {url} within {args.ready_timeout}s; see {log_path}", file=sys.stderr)
+        print(
+            f"error: ttyd did not listen on {url} within {args.ready_timeout}s; see {log_path}",
+            file=sys.stderr,
+        )
         return 2
     return 0
 
@@ -482,7 +540,9 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
     result = {"run": str(run), "pid": pid, "stopped": stopped, "stopped_utc": utc_now()}
     if isinstance(data, dict):
         data.update(result)
-        terminal_metadata_path(run).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        terminal_metadata_path(run).write_text(
+            json.dumps(data, indent=2), encoding="utf-8"
+        )
     print(json.dumps(result, indent=2))
     return 0 if stopped else 2
 
@@ -499,7 +559,11 @@ def command_terminal_capture_js(args: argparse.Namespace) -> int:
 def command_validate(args: argparse.Namespace) -> int:
     run = run_path(args.run)
     reports = run / "reports"
-    terminal = read_json(terminal_metadata_path(run), follow_agent_browser_artifact=False) if terminal_metadata_path(run).exists() else None
+    terminal = (
+        read_json(terminal_metadata_path(run), follow_agent_browser_artifact=False)
+        if terminal_metadata_path(run).exists()
+        else None
+    )
     terminal_mode = isinstance(terminal, dict) and terminal.get("mode") == "direct-ttyd"
     required = {
         "meta": run / "meta.txt",
@@ -508,11 +572,21 @@ def command_validate(args: argparse.Namespace) -> int:
         "final": run / "frames" / "final.png",
     }
     files = {name: file_info(path) for name, path in required.items()}
-    screenshots = sorted((run / "frames").glob("*.png")) + sorted((run / "frames").glob("*.jpg"))
+    screenshots = sorted((run / "frames").glob("*.png")) + sorted(
+        (run / "frames").glob("*.jpg")
+    )
     terminal_state_snapshots = sorted((run / "logs").glob("terminal-state*.json"))
-    contact_sheets = sorted(path for path in reports.glob("contact*.jpg") if path.is_file() and path.stat().st_size > 0)
+    contact_sheets = sorted(
+        path
+        for path in reports.glob("contact*.jpg")
+        if path.is_file() and path.stat().st_size > 0
+    )
     console_candidates = sorted((run / "logs").glob("console*.json"))
-    console = summarize_console(console_candidates[-1]) if console_candidates else summarize_console(run / "logs" / "console.final.json")
+    console = (
+        summarize_console(console_candidates[-1])
+        if console_candidates
+        else summarize_console(run / "logs" / "console.final.json")
+    )
     har = summarize_har(run / "network" / "network.har")
 
     warnings: list[str] = []
@@ -540,17 +614,25 @@ def command_validate(args: argparse.Namespace) -> int:
         errors.append(message)
         issues.append({"severity": "fatal", "message": message})
     if console["errors"]:
-        warning_messages.append(f"console contains {console['errors']} error message(s)")
+        warning_messages.append(
+            f"console contains {console['errors']} error message(s)"
+        )
     if not terminal_mode and har["exists"] and har["entries"] == 0:
-        warning_messages.append("HAR has 0 entries; start HAR before navigation or before the network-heavy scenario")
+        warning_messages.append(
+            "HAR has 0 entries; start HAR before navigation or before the network-heavy scenario"
+        )
     if not terminal_mode and har.get("failed"):
-        warning_messages.append(f"HAR contains {len(har['failed'])} failed request sample(s)")
+        warning_messages.append(
+            f"HAR contains {len(har['failed'])} failed request sample(s)"
+        )
     for message in warning_messages:
         warnings.append(message)
         issues.append({"severity": "warning", "message": message})
     readiness = {
         "status": "ready" if not errors else "incomplete",
-        "reason": "required artifacts are ready for agent visual inspection" if not errors else "required visual artifacts are missing or invalid",
+        "reason": "required artifacts are ready for agent visual inspection"
+        if not errors
+        else "required visual artifacts are missing or invalid",
     }
 
     result = {
@@ -572,10 +654,24 @@ def command_validate(args: argparse.Namespace) -> int:
         "terminal": terminal if terminal_mode else None,
     }
     reports.mkdir(parents=True, exist_ok=True)
-    (reports / "validation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    lines = ["# VFR Bundle Validation", "", f"Run: `{run}`", f"Mode: `{'terminal' if terminal_mode else 'browser'}`", "", f"Status: `{'PASS' if result['ok'] else 'FAIL'}`", ""]
+    (reports / "validation.json").write_text(
+        json.dumps(result, indent=2), encoding="utf-8"
+    )
+    lines = [
+        "# VFR Bundle Validation",
+        "",
+        f"Run: `{run}`",
+        f"Mode: `{'terminal' if terminal_mode else 'browser'}`",
+        "",
+        f"Status: `{'PASS' if result['ok'] else 'FAIL'}`",
+        "",
+    ]
     if issues:
-        lines += ["## Issues", ""] + [f"- `{issue['severity']}`: {issue['message']}" for issue in issues] + [""]
+        lines += (
+            ["## Issues", ""]
+            + [f"- `{issue['severity']}`: {issue['message']}" for issue in issues]
+            + [""]
+        )
     lines += [
         "## Counts",
         "",
@@ -600,7 +696,9 @@ def command_validate(args: argparse.Namespace) -> int:
 
 def parse_terminal_start_cli(argv: list[str]) -> argparse.Namespace:
     if "--" not in argv:
-        raise SystemExit("error: terminal-start requires -- before the terminal command")
+        raise SystemExit(
+            "error: terminal-start requires -- before the terminal command"
+        )
     separator = argv.index("--")
     left = argv[:separator]
     command = argv[separator + 1 :]
@@ -610,13 +708,33 @@ def parse_terminal_start_cli(argv: list[str]) -> argparse.Namespace:
         formatter_class=HelpFormatter,
     )
     parser.add_argument("run", help="VFR run directory")
-    parser.add_argument("--cwd", default=".", help="Working directory for the terminal command")
-    parser.add_argument("--port", type=int, help="Localhost port. Defaults to an available random port")
+    parser.add_argument(
+        "--cwd", default=".", help="Working directory for the terminal command"
+    )
+    parser.add_argument(
+        "--port", type=int, help="Localhost port. Defaults to an available random port"
+    )
     parser.add_argument("--font-size", type=int, default=14, help="xterm.js font size")
-    parser.add_argument("--scrollback", type=int, default=2000, help="xterm.js scrollback lines")
-    parser.add_argument("--max-clients", type=int, default=3, help="ttyd max browser clients; >1 survives browser automation reconnects")
-    parser.add_argument("--theme", default='{"background":"#050505","foreground":"#f8fafc"}', help="xterm.js JSON theme")
-    parser.add_argument("--ready-timeout", type=float, default=5.0, help="Seconds to wait for ttyd to listen before failing")
+    parser.add_argument(
+        "--scrollback", type=int, default=2000, help="xterm.js scrollback lines"
+    )
+    parser.add_argument(
+        "--max-clients",
+        type=int,
+        default=3,
+        help="ttyd max browser clients; >1 survives browser automation reconnects",
+    )
+    parser.add_argument(
+        "--theme",
+        default='{"background":"#050505","foreground":"#f8fafc"}',
+        help="xterm.js JSON theme",
+    )
+    parser.add_argument(
+        "--ready-timeout",
+        type=float,
+        default=5.0,
+        help="Seconds to wait for ttyd to listen before failing",
+    )
     try:
         parsed = parser.parse_intermixed_args(left)
     except TypeError:
@@ -633,9 +751,9 @@ def build_parser() -> argparse.ArgumentParser:
             "examples:\n"
             "  scripts/vfr.py doctor\n"
             "  scripts/vfr.py init RUN --target-url http://localhost:3000 --viewport 1440x1000\n"
-            "  scripts/vfr.py terminal-start RUN --cwd . -- pi --no-session \"check terminal redraw\"\n"
+            '  scripts/vfr.py terminal-start RUN --cwd . -- pi --no-session "check terminal redraw"\n'
             "  scripts/vfr.py sync RUN --url http://localhost:3000 --viewport 1440x1000\n"
-            "  scripts/vfr.py action RUN click \"Submit\" --note \"start checkout\"\n"
+            '  scripts/vfr.py action RUN click "Submit" --note "start checkout"\n'
             "  scripts/vfr.py contact-sheet RUN\n"
             "  scripts/vfr.py validate RUN\n"
             "  scripts/vfr.py terminal-capture-js  # pass output to native agent_browser eval stdin\n"
@@ -645,69 +763,131 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    doctor = sub.add_parser("doctor", help="Check local VFR dependencies and writable output paths")
-    doctor.add_argument("--run-dir", help="Directory to probe for write access. Defaults to .dogfood")
-    doctor.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    doctor = sub.add_parser(
+        "doctor", help="Check local VFR dependencies and writable output paths"
+    )
+    doctor.add_argument(
+        "--run-dir", help="Directory to probe for write access. Defaults to .dogfood"
+    )
+    doctor.add_argument(
+        "--json", action="store_true", help="Print machine-readable JSON"
+    )
     doctor.set_defaults(func=command_doctor)
 
-    init = sub.add_parser("init", help="Create a VFR run directory with standard subdirectories and meta.txt")
+    init = sub.add_parser(
+        "init",
+        help="Create a VFR run directory with standard subdirectories and meta.txt",
+    )
     init.add_argument("run", help="VFR run directory")
     init.add_argument("--target-url", help="Target URL under test")
     init.add_argument("--session", help="Browser session label")
     init.add_argument("--viewport", help="Viewport label, e.g. 1440x1000")
     init.set_defaults(func=command_init)
 
-    contact_sheet = sub.add_parser("contact-sheet", help="Create image-tool-readable contact sheets from RUN/video.webm with ffmpeg")
+    contact_sheet = sub.add_parser(
+        "contact-sheet",
+        help="Create image-tool-readable contact sheets from RUN/video.webm with ffmpeg",
+    )
     contact_sheet.add_argument("run", help="VFR run directory")
     contact_sheet.set_defaults(func=command_contact_sheet)
 
-    terminal_start = sub.add_parser("terminal-start", help="Launch a localhost ttyd terminal/TUI session with VFR-safe defaults")
+    terminal_start = sub.add_parser(
+        "terminal-start",
+        help="Launch a localhost ttyd terminal/TUI session with VFR-safe defaults",
+    )
     terminal_start.add_argument("run", help="VFR run directory")
-    terminal_start.add_argument("--cwd", default=".", help="Working directory for the terminal command")
-    terminal_start.add_argument("--port", type=int, help="Localhost port. Defaults to an available random port")
-    terminal_start.add_argument("--font-size", type=int, default=14, help="xterm.js font size")
-    terminal_start.add_argument("--scrollback", type=int, default=2000, help="xterm.js scrollback lines")
-    terminal_start.add_argument("--max-clients", type=int, default=3, help="ttyd max browser clients; >1 survives browser automation reconnects")
-    terminal_start.add_argument("--theme", default='{"background":"#050505","foreground":"#f8fafc"}', help="xterm.js JSON theme")
-    terminal_start.add_argument("--ready-timeout", type=float, default=5.0, help="Seconds to wait for ttyd to listen before failing")
-    terminal_start.add_argument("command", nargs=argparse.REMAINDER, help="Command to run after --")
+    terminal_start.add_argument(
+        "--cwd", default=".", help="Working directory for the terminal command"
+    )
+    terminal_start.add_argument(
+        "--port", type=int, help="Localhost port. Defaults to an available random port"
+    )
+    terminal_start.add_argument(
+        "--font-size", type=int, default=14, help="xterm.js font size"
+    )
+    terminal_start.add_argument(
+        "--scrollback", type=int, default=2000, help="xterm.js scrollback lines"
+    )
+    terminal_start.add_argument(
+        "--max-clients",
+        type=int,
+        default=3,
+        help="ttyd max browser clients; >1 survives browser automation reconnects",
+    )
+    terminal_start.add_argument(
+        "--theme",
+        default='{"background":"#050505","foreground":"#f8fafc"}',
+        help="xterm.js JSON theme",
+    )
+    terminal_start.add_argument(
+        "--ready-timeout",
+        type=float,
+        default=5.0,
+        help="Seconds to wait for ttyd to listen before failing",
+    )
+    terminal_start.add_argument(
+        "command", nargs=argparse.REMAINDER, help="Command to run after --"
+    )
     terminal_start.set_defaults(func=command_terminal_start)
 
-    terminal_stop = sub.add_parser("terminal-stop", help="Stop a ttyd terminal session launched by terminal-start")
+    terminal_stop = sub.add_parser(
+        "terminal-stop", help="Stop a ttyd terminal session launched by terminal-start"
+    )
     terminal_stop.add_argument("run", help="VFR run directory")
     terminal_stop.set_defaults(func=command_terminal_stop)
 
-    terminal_capture = sub.add_parser("terminal-capture-js", help="Print xterm.js terminal buffer capture JS for agent_browser eval --stdin")
+    terminal_capture = sub.add_parser(
+        "terminal-capture-js",
+        help="Print xterm.js terminal buffer capture JS for agent_browser eval --stdin",
+    )
     terminal_capture.set_defaults(func=command_terminal_capture_js)
 
-    action = sub.add_parser("action", help="Append an action marker to RUN/actions.ndjson")
+    action = sub.add_parser(
+        "action", help="Append an action marker to RUN/actions.ndjson"
+    )
     action.add_argument("run", help="VFR run directory")
     action.add_argument("kind", help="Action kind, e.g. click, type, scroll, resize")
     action.add_argument("target", help="Human-readable target")
     action.add_argument("--note", help="Optional note")
     action.set_defaults(func=command_action)
 
-    sync = sub.add_parser("sync", help="Append a recording sync marker to RUN/actions.ndjson")
+    sync = sub.add_parser(
+        "sync", help="Append a recording sync marker to RUN/actions.ndjson"
+    )
     sync.add_argument("run", help="VFR run directory")
     sync.add_argument("--target", default="recording-start", help="Sync target label")
-    sync.add_argument("--video-t", type=float, default=0.0, help="Video timestamp in seconds")
+    sync.add_argument(
+        "--video-t", type=float, default=0.0, help="Video timestamp in seconds"
+    )
     sync.add_argument("--url", help="Current URL")
     sync.add_argument("--viewport", help="Current viewport label or JSON")
-    sync.add_argument("--performance-now", type=float, help="Browser performance.now() if known")
+    sync.add_argument(
+        "--performance-now", type=float, help="Browser performance.now() if known"
+    )
     sync.set_defaults(func=command_sync)
 
-    validate = sub.add_parser("validate", help="Validate a VFR run bundle and summarize telemetry")
+    validate = sub.add_parser(
+        "validate", help="Validate a VFR run bundle and summarize telemetry"
+    )
     validate.add_argument("run", help="VFR run directory")
     validate.set_defaults(func=command_validate)
 
-    observer = sub.add_parser("observer-js", help="Print browser-observer.js to stdout for agent_browser eval --stdin")
+    observer = sub.add_parser(
+        "observer-js",
+        help="Print browser-observer.js to stdout for agent_browser eval --stdin",
+    )
     observer.set_defaults(func=command_observer_js)
 
     return parser
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "terminal-start" and "--help" not in sys.argv and "-h" not in sys.argv:
+    if (
+        len(sys.argv) > 1
+        and sys.argv[1] == "terminal-start"
+        and "--help" not in sys.argv
+        and "-h" not in sys.argv
+    ):
         return command_terminal_start(parse_terminal_start_cli(sys.argv[2:]))
     parser = build_parser()
     args = parser.parse_args()

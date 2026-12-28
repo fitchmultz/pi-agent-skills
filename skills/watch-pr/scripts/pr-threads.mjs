@@ -18,6 +18,43 @@ import {
 import { actionableThreads, formatThreadList, unaddressedIssueComments } from "./threads.mjs";
 import { EXIT } from "./verdict.mjs";
 
+/**
+ * @typedef {import("./gh-client.mjs").GhClient} GhClient
+ * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
+ * @typedef {import("./repo-config.mjs").RepoRef} RepoRef
+ * @typedef {import("./repo-config.mjs").RepoSettings} RepoSettings
+ * @typedef {{
+ *   id: string,
+ *   inline: boolean,
+ *   body: string | undefined,
+ *   resolve: boolean | undefined,
+ *   expectedLatestCommentId: string | undefined,
+ * }} BatchItem
+ * @typedef {{ oldText: string, newText: string, all: boolean | undefined }} BodyEdit
+ * @typedef {{
+ *   pr: PrTarget | null,
+ *   repo: RepoRef,
+ *   list: boolean,
+ *   all: boolean,
+ *   json: boolean,
+ *   replyId: string | null,
+ *   bodyFile: string | null,
+ *   resolveId: string | null,
+ *   batch: BatchItem[] | null,
+ *   edits: BodyEdit[] | null,
+ * }} ParsedOptions
+ * @typedef {{
+ *   item: number,
+ *   id: string,
+ *   status: string,
+ *   reply?: { id: string | null, url: string | null },
+ *   resolved?: boolean,
+ *   minimized?: boolean,
+ *   uncertainAction?: string,
+ *   error?: string,
+ * }} BatchReceipt
+ */
+
 const USAGE = `Usage: pr-threads.mjs [<number|url>] [--repo OWNER/NAME] [--list] [--all] [--json]
        pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --reply <threadId> --body-file <path>
        pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --resolve <threadOrCommentId>
@@ -87,70 +124,181 @@ const UPDATE_PR_BODY = `mutation($id:ID!,$body:String!){
 class UsageError extends Error {}
 class DispositionRefusal extends Error {}
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} obj
+ * @param {readonly string[]} keys
+ * @returns {Record<string, unknown> | undefined}
+ */
+function nestedRecord(obj, keys) {
+  /** @type {unknown} */
+  let current = obj;
+  for (const key of keys) {
+    if (!isRecord(current)) {
+      return;
+    }
+    current = current[key];
+  }
+  return isRecord(current) ? current : undefined;
+}
+
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * @param {string} path
+ * @param {string} option
+ * @returns {string}
+ */
 function readText(path, option) {
   try {
     return readFileSync(path === "-" ? 0 : path, "utf8");
   } catch (error) {
-    throw new UsageError(`cannot read ${option} "${path}": ${error.message}`);
+    throw new UsageError(`cannot read ${option} "${path}": ${errorMessage(error)}`);
   }
 }
 
+/**
+ * @param {string} path
+ * @returns {string}
+ */
 function readBodyFile(path) {
   const content = readText(path, "--body-file");
-  if (!content.trim()) throw new UsageError("--body-file must not be empty");
+  if (content.trim().length === 0) {
+    throw new UsageError("--body-file must not be empty");
+  }
   return content;
 }
 
+/**
+ * @param {string} path
+ * @param {string} option
+ * @param {string} key
+ * @returns {unknown[]}
+ */
 function readItems(path, option, key) {
   const content = readText(path, option);
+  /** @type {unknown} */
   let parsed;
   try {
     parsed = JSON.parse(content);
   } catch (error) {
-    throw new UsageError(`${option} requires valid JSON: ${error.message}`);
+    throw new UsageError(`${option} requires valid JSON: ${errorMessage(error)}`);
   }
-  const items = Array.isArray(parsed) ? parsed : parsed?.[key];
+  /** @type {unknown} */
+  let items = null;
+  if (Array.isArray(parsed)) {
+    items = parsed;
+  } else if (isRecord(parsed)) {
+    items = parsed[key];
+  }
   if (!Array.isArray(items) || items.length === 0) {
     throw new UsageError(`${option} requires a non-empty array or an object with a "${key}" array`);
   }
   return items;
 }
 
-function readBatch(path) {
-  return readItems(path, "--batch", "items").map((item, index) => {
-    const { id, body, bodyFile, resolve, expectedLatestCommentId } = item ?? {};
-    const inline = typeof id === "string" && /^PRRT_[\w-]+$/.test(id);
-    const reply = body !== undefined || bodyFile !== undefined;
-    if (
-      (!inline && !(typeof id === "string" && /^IC_[\w-]+$/.test(id))) ||
-      (!reply && resolve !== true) ||
-      (resolve !== undefined && typeof resolve !== "boolean") ||
-      (reply && !inline) ||
-      (body !== undefined && (typeof body !== "string" || !body.trim() || bodyFile !== undefined)) ||
-      (bodyFile !== undefined && (typeof bodyFile !== "string" || !bodyFile || bodyFile === "-")) ||
-      (expectedLatestCommentId !== undefined &&
-        (!inline || typeof expectedLatestCommentId !== "string" || !expectedLatestCommentId))
-    ) {
-      throw new UsageError(
-        `invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`,
-      );
-    }
-    return {
-      id,
-      inline,
-      body: bodyFile === undefined ? body : readBodyFile(bodyFile),
-      resolve,
-      expectedLatestCommentId,
-    };
-  });
+/**
+ * @param {unknown} body
+ * @param {unknown} bodyFile
+ * @param {unknown} expectedLatestCommentId
+ * @param {boolean} inline
+ * @returns {boolean}
+ */
+function hasInvalidBatchPayload(body, bodyFile, expectedLatestCommentId, inline) {
+  if (body !== undefined && (typeof body !== "string" || body.trim().length === 0 || bodyFile !== undefined)) {
+    return true;
+  }
+  if (bodyFile !== undefined && (typeof bodyFile !== "string" || bodyFile.length === 0 || bodyFile === "-")) {
+    return true;
+  }
+  return (
+    expectedLatestCommentId !== undefined &&
+    (!inline || typeof expectedLatestCommentId !== "string" || expectedLatestCommentId.length === 0)
+  );
 }
 
+/**
+ * @param {unknown} id
+ * @param {unknown} body
+ * @param {unknown} bodyFile
+ * @param {unknown} resolve
+ * @param {unknown} expectedLatestCommentId
+ * @returns {boolean}
+ */
+function isValidBatchItem(id, body, bodyFile, resolve, expectedLatestCommentId) {
+  const inline = typeof id === "string" && /^PRRT_[\w-]+$/.test(id);
+  const validCommentId = typeof id === "string" && /^IC_[\w-]+$/.test(id);
+  if (!inline && !validCommentId) {
+    return false;
+  }
+  const reply = body !== undefined || bodyFile !== undefined;
+  if ((!reply && resolve !== true) || (resolve !== undefined && typeof resolve !== "boolean")) {
+    return false;
+  }
+  if (reply && !inline) {
+    return false;
+  }
+  return !hasInvalidBatchPayload(body, bodyFile, expectedLatestCommentId, inline);
+}
+
+/**
+ * @param {unknown} item
+ * @param {number} index
+ * @returns {BatchItem}
+ */
+function parseBatchItem(item, index) {
+  const record = isRecord(item) ? item : {};
+  const { id, body, bodyFile, resolve, expectedLatestCommentId } = record;
+  if (typeof id !== "string" || !isValidBatchItem(id, body, bodyFile, resolve, expectedLatestCommentId)) {
+    throw new UsageError(
+      `invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`,
+    );
+  }
+  let resolvedBody = typeof body === "string" ? body : undefined;
+  if (typeof bodyFile === "string") {
+    resolvedBody = readBodyFile(bodyFile);
+  }
+  return {
+    id,
+    inline: /^PRRT_[\w-]+$/.test(id),
+    body: resolvedBody,
+    resolve: typeof resolve === "boolean" ? resolve : undefined,
+    expectedLatestCommentId: typeof expectedLatestCommentId === "string" ? expectedLatestCommentId : undefined,
+  };
+}
+
+/**
+ * @param {string} path
+ * @returns {BatchItem[]}
+ */
+function readBatch(path) {
+  return readItems(path, "--batch", "items").map((item, index) => parseBatchItem(item, index));
+}
+
+/**
+ * @param {string} path
+ * @returns {BodyEdit[]}
+ */
 function readEdits(path) {
   return readItems(path, "--patch-body", "edits").map((edit, index) => {
-    const { oldText, newText, all } = edit ?? {};
+    const record = isRecord(edit) ? edit : {};
+    const { oldText, newText, all } = record;
     if (
       typeof oldText !== "string" ||
-      !oldText ||
+      oldText.length === 0 ||
       typeof newText !== "string" ||
       (all !== undefined && typeof all !== "boolean")
     ) {
@@ -158,15 +306,68 @@ function readEdits(path) {
         `invalid --patch-body edit ${index + 1}: need non-empty oldText, string newText, and optional boolean all`,
       );
     }
-    return { oldText, newText, all };
+    return { oldText, newText, all: typeof all === "boolean" ? all : undefined };
   });
 }
 
-async function parse(argv) {
-  let parsed;
+/**
+ * @param {unknown} value
+ * @returns {string | undefined}
+ */
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : undefined;
+}
+
+/**
+ * @param {Record<string, string | boolean | undefined>} values
+ * @param {readonly string[]} positionals
+ */
+/**
+ * @param {string | boolean | undefined} raw
+ * @param {string} flag
+ * @returns {string | null}
+ */
+function validateOptionalId(raw, flag) {
+  if (raw === undefined) {
+    return null;
+  }
+  const trimmed = trimmedString(raw);
+  if (trimmed === undefined || trimmed.length === 0) {
+    throw new UsageError(`${flag} requires a non-empty thread ID`);
+  }
+  return trimmed;
+}
+
+/**
+ * @param {Record<string, string | boolean | undefined>} values
+ * @param {readonly string[]} positionals
+ */
+function validateParseFlags(values, positionals) {
+  if (positionals.length > 1) {
+    throw new UsageError("name at most one pull request");
+  }
+  if (positionals.length > 0 && values.pr !== undefined) {
+    throw new UsageError("name the pull request once");
+  }
+  const replyId = validateOptionalId(values.reply, "--reply");
+  const resolveId = validateOptionalId(values.resolve, "--resolve");
+  const bodyFile = values["body-file"];
+  if (replyId !== null && (typeof bodyFile !== "string" || bodyFile.length === 0)) {
+    throw new UsageError("--reply requires --body-file <path>");
+  }
+  if (replyId === null && bodyFile !== undefined) {
+    throw new UsageError("--body-file can only be used with --reply");
+  }
+  return { replyId, resolveId };
+}
+
+/**
+ * @param {readonly string[]} argv
+ */
+function parseThreadArgs(argv) {
   try {
-    parsed = parseArgs({
-      args: argv,
+    return parseArgs({
+      args: [...argv],
       allowPositionals: true,
       options: {
         repo: { type: "string" },
@@ -184,285 +385,461 @@ async function parse(argv) {
       },
     });
   } catch (error) {
-    throw new UsageError(error.message);
+    throw new UsageError(errorMessage(error));
   }
-  const { values, positionals } = parsed;
-  if (values.help) return null;
-  if (positionals.length > 1) throw new UsageError("name at most one pull request");
-  if (positionals.length && values.pr !== undefined) throw new UsageError("name the pull request once");
-  const target = positionals[0] ?? values.pr;
+}
 
-  const replyId = values.reply?.trim();
-  const resolveId = values.resolve?.trim();
-  if (values.reply !== undefined && !replyId) throw new UsageError("--reply requires a non-empty thread ID");
-  if (values.resolve !== undefined && !resolveId) throw new UsageError("--resolve requires a non-empty thread ID");
-  if (replyId && !values["body-file"]) throw new UsageError("--reply requires --body-file <path>");
-  if (!replyId && values["body-file"] !== undefined) throw new UsageError("--body-file can only be used with --reply");
-
-  const batchFile = values.batch;
-  const patchFile = values["patch-body"];
-  if (
-    (batchFile !== undefined || patchFile !== undefined) &&
-    (replyId || resolveId || values.list || values.all || (batchFile !== undefined && patchFile !== undefined))
-  ) {
+/**
+ * @param {readonly string[]} argv
+ * @returns {Promise<ParsedOptions | null>}
+ */
+/**
+ * @param {Record<string, string | boolean | undefined>} values
+ * @param {string | null} replyId
+ * @param {string | null} resolveId
+ * @param {string | undefined} target
+ * @returns {boolean}
+ */
+/**
+ * @param {boolean} hasGroup
+ * @param {boolean} hasSingle
+ * @param {boolean} hasBothGroup
+ * @param {boolean} hasPatch
+ * @param {boolean} hasTarget
+ */
+function assertValidGroupFlags(hasGroup, hasSingle, hasBothGroup, hasPatch, hasTarget) {
+  if (hasGroup && (hasSingle || hasBothGroup)) {
     throw new UsageError("use --batch or --patch-body on its own");
   }
-  if (patchFile !== undefined && target === undefined) {
+  if (hasPatch && !hasTarget) {
     throw new UsageError("--patch-body requires a pull request number or URL");
   }
-  const hasMutation = Boolean(replyId || resolveId || batchFile !== undefined || patchFile !== undefined);
-  const doList = values.list || (!hasMutation && target !== undefined);
+}
+
+/**
+ * @param {Record<string, string | boolean | undefined>} values
+ * @param {string | null} replyId
+ * @param {string | null} resolveId
+ * @param {string | undefined} target
+ * @returns {boolean}
+ */
+function validateActionCombo(values, replyId, resolveId, target) {
+  const hasBatch = values.batch !== undefined;
+  const hasPatch = values["patch-body"] !== undefined;
+  const hasGroup = hasBatch || hasPatch;
+  const hasSingle = replyId !== null || resolveId !== null || values.list === true || values.all === true;
+  assertValidGroupFlags(hasGroup, hasSingle, hasBatch && hasPatch, hasPatch, target !== undefined);
+  const hasMutation = replyId !== null || resolveId !== null || hasGroup;
+  const doList = values.list === true || (!hasMutation && target !== undefined);
   if (!doList && !hasMutation) {
     throw new UsageError("specify a pull request or an action: --reply, --resolve, --batch, or --patch-body");
   }
-  if (doList && target === undefined) throw new UsageError("--list requires a pull request number or URL");
-
-  let pr = null;
-  let repoTarget = null;
-  if (target !== undefined) {
-    const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
-    if (resolved.error) throw new UsageError(resolved.error);
-    pr = resolved.pr;
-    repoTarget = { owner: pr.owner, repo: pr.repo };
-  } else {
-    repoTarget = await resolveRepo({ owner: values.owner, repo: values.repo });
-    if (!repoTarget) throw new UsageError("name the repository: --repo OWNER/NAME");
+  if (doList && target === undefined) {
+    throw new UsageError("--list requires a pull request number or URL");
   }
+  return doList;
+}
 
+/**
+ * @param {readonly string[]} argv
+ * @returns {Promise<ParsedOptions | null>}
+ */
+async function parse(argv) {
+  const { values, positionals } = parseThreadArgs(argv);
+  if (values.help) {
+    return null;
+  }
+  const { replyId, resolveId } = validateParseFlags(values, positionals);
+  const target = positionals[0] ?? values.pr;
+  const doList = validateActionCombo(values, replyId, resolveId, target);
+  const resolved =
+    target !== undefined ? await parsePrTarget(target, { owner: values.owner, repo: values.repo }) : null;
+  if (resolved?.error !== undefined) {
+    throw new UsageError(resolved.error);
+  }
+  const pr = resolved?.pr ?? null;
+  const repoTarget = pr ?? (await resolveRepo({ owner: values.owner, repo: values.repo }));
+  if (!repoTarget) {
+    throw new UsageError("name the repository: --repo OWNER/NAME");
+  }
   return {
     pr,
-    repo: repoTarget,
+    repo: { owner: repoTarget.owner, repo: repoTarget.repo },
     list: doList,
     all: values.all,
     json: values.json,
-    replyId: replyId ?? null,
+    replyId,
     bodyFile: values["body-file"] ?? null,
-    resolveId: resolveId ?? null,
-    batch: batchFile === undefined ? null : readBatch(batchFile),
-    edits: patchFile === undefined ? null : readEdits(patchFile),
+    resolveId,
+    batch: values.batch === undefined ? null : readBatch(values.batch),
+    edits: values["patch-body"] === undefined ? null : readEdits(values["patch-body"]),
   };
 }
 
-/** Posts a reply to one review thread via GraphQL. */
+/**
+ * Posts a reply to one review thread via GraphQL.
+ * @param {GhClient} client
+ * @param {string} threadId
+ * @param {string} body
+ * @returns {Promise<{ id: string | null, url: string | null }>}
+ */
 export async function replyToThread(client, threadId, body) {
   const result = await client.graphql(REPLY_MUTATION, { threadId, body }, { cliOnly: true });
-  const comment = result?.data?.addPullRequestReviewThreadReply?.comment;
-  if (!comment) throw new QueryError(`GitHub returned no comment when replying to thread ${threadId}`);
-  return comment;
+  const comment = nestedRecord(result, ["data", "addPullRequestReviewThreadReply", "comment"]);
+  if (!comment) {
+    throw new QueryError(`GitHub returned no comment when replying to thread ${threadId}`);
+  }
+  return {
+    id: typeof comment.id === "string" ? comment.id : null,
+    url: typeof comment.url === "string" ? comment.url : null,
+  };
 }
 
-/** Marks one review thread (`PRRT_...`) resolved or minimizes a PR comment (`IC_...`) as RESOLVED. */
+/**
+ * Marks one review thread (`PRRT_...`) resolved or minimizes a PR comment (`IC_...`) as RESOLVED.
+ * @param {GhClient} client
+ * @param {string} targetId
+ * @returns {Promise<Record<string, unknown>>}
+ */
 export async function resolveThread(client, targetId) {
   if (targetId.startsWith("IC_")) {
     const result = await client.graphql(MINIMIZE_MUTATION, { subjectId: targetId }, { cliOnly: true });
-    const comment = result?.data?.minimizeComment?.minimizedComment;
-    if (!comment || !comment.isMinimized) {
+    const comment = nestedRecord(result, ["data", "minimizeComment", "minimizedComment"]);
+    if (comment?.isMinimized !== true) {
       throw new QueryError(`GitHub did not confirm minimizing comment ${targetId}`);
     }
     return comment;
   }
   const result = await client.graphql(RESOLVE_MUTATION, { threadId: targetId }, { cliOnly: true });
-  const thread = result?.data?.resolveReviewThread?.thread;
-  if (!thread || !thread.isResolved) {
+  const thread = nestedRecord(result, ["data", "resolveReviewThread", "thread"]);
+  if (thread?.isResolved !== true) {
     throw new QueryError(`GitHub did not confirm resolution of thread ${targetId}`);
   }
   return thread;
 }
 
+/**
+ * @param {GhClient} client
+ * @param {PrTarget} pr
+ * @param {readonly BodyEdit[]} edits
+ * @returns {Promise<boolean>}
+ */
 async function patchBody(client, pr, edits) {
   const result = await client.graphql(PR_BODY, pr);
-  const current = result?.data?.repository?.pullRequest;
-  if (!current?.id || (current.body !== null && typeof current.body !== "string")) {
+  const current = nestedRecord(result, ["data", "repository", "pullRequest"]);
+  if (
+    typeof current?.id !== "string" ||
+    current.id.length === 0 ||
+    (current.body !== null && typeof current.body !== "string")
+  ) {
     throw new QueryError("GitHub returned no pull request description");
   }
   const original = current.body ?? "";
   let body = original;
   for (const [index, { oldText, newText, all }] of edits.entries()) {
     const first = body.indexOf(oldText);
-    if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
-    if (!all && first !== body.lastIndexOf(oldText)) {
+    if (first < 0) {
+      throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
+    }
+    if (all !== true && first !== body.lastIndexOf(oldText)) {
       throw new UsageError(
         `--patch-body edit ${index + 1}: oldText matches more than once; use a unique anchor or set all: true`,
       );
     }
     body = body.replaceAll(oldText, () => newText);
   }
-  if (body === original) return false;
-
+  if (body === original) {
+    return false;
+  }
   const updated = await client.json(["api", "graphql", "--input", "-"], {
     input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
     allowAuthRetry: false,
   });
-  if (updated?.data?.updatePullRequest?.pullRequest?.body !== body) {
+  if (nestedRecord(updated, ["data", "updatePullRequest", "pullRequest"])?.body !== body) {
     throw new QueryError("GitHub did not confirm the new PR description; inspect it before retrying");
   }
   return true;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {Array<{ id?: string }>}
+ */
+function nodeIdList(raw) {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter(isRecord).map((entry) => (typeof entry.id === "string" ? { id: entry.id } : {}));
+}
+
+/**
+ * @param {GhClient} client
+ * @param {string} id
+ * @param {ParsedOptions} options
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function dispositionTarget(client, id, options) {
   const result = await client.graphql(DISPOSITION_TARGET, { id });
-  const target = result?.data?.node;
+  const target = nestedRecord(result, ["data", "node"]);
+  const pullRequest = nestedRecord(target, ["pullRequest"]);
+  const nameWithOwner = nestedRecord(pullRequest, ["repository"])?.nameWithOwner;
   const repo = `${options.repo.owner}/${options.repo.repo}`.toLowerCase();
   if (
-    target?.pullRequest?.repository?.nameWithOwner?.toLowerCase() !== repo ||
-    (options.pr && target.pullRequest.number !== options.pr.number)
+    typeof nameWithOwner !== "string" ||
+    nameWithOwner.toLowerCase() !== repo ||
+    (options.pr !== null && pullRequest?.number !== options.pr.number) ||
+    !target
   ) {
-    throw new DispositionRefusal(`${id} is not on the selected ${options.pr ? "pull request" : "repository"}`);
+    throw new DispositionRefusal(`${id} is not on the selected ${options.pr !== null ? "pull request" : "repository"}`);
   }
   return target;
 }
 
+/**
+ * @param {GhClient} client
+ * @param {string} id
+ * @param {ParsedOptions} options
+ * @param {string | undefined} expectedLatestCommentId
+ * @param {boolean} inline
+ * @param {boolean} shouldResolve
+ * @returns {Promise<string | undefined>}
+ */
+async function checkBatchPrecondition(client, id, options, expectedLatestCommentId, inline, shouldResolve) {
+  const target = await dispositionTarget(client, id, options);
+  const latestId = nodeIdList(nestedRecord(target, ["latest"])?.nodes).at(-1)?.id;
+  const rootId = nodeIdList(nestedRecord(target, ["root"])?.nodes)[0]?.id;
+  const expected = expectedLatestCommentId ?? (inline && shouldResolve ? rootId : undefined);
+  if ((inline && shouldResolve && expected === undefined) || (expected !== undefined && latestId !== expected)) {
+    throw new DispositionRefusal(
+      `latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`,
+    );
+  }
+  return latestId;
+}
+
+/**
+ * @param {BatchReceipt} receipt
+ * @param {string | null} inFlight
+ * @param {QueryError | DispositionRefusal} error
+ */
+function recordBatchError(receipt, inFlight, error) {
+  if (receipt.reply !== undefined) {
+    receipt.status = "partial";
+    receipt.resolved = false;
+  } else {
+    receipt.status = inFlight !== null ? "uncertain" : "blocked";
+  }
+  if (inFlight !== null) {
+    receipt.uncertainAction = inFlight;
+  }
+  receipt.error =
+    error instanceof QueryError && error.rateLimit !== undefined ? formatRateLimit(error.rateLimit) : error.message;
+}
+
+/**
+ * @param {GhClient} client
+ * @param {BatchItem} item
+ * @param {ParsedOptions} options
+ * @param {BatchReceipt} receipt
+ * @returns {Promise<void>}
+ */
+async function executeBatchItem(client, item, options, receipt) {
+  const { id, body, resolve, expectedLatestCommentId, inline } = item;
+  const shouldResolve = resolve === true;
+  /** @type {string | null} */
+  let inFlight = null;
+  try {
+    const latestId = await checkBatchPrecondition(client, id, options, expectedLatestCommentId, inline, shouldResolve);
+    if (body !== undefined) {
+      inFlight = "reply";
+      const comment = await replyToThread(client, id, body);
+      receipt.reply = comment;
+      inFlight = null;
+      if (shouldResolve) {
+        const nodes = nodeIdList(nestedRecord(await dispositionTarget(client, id, options), ["latest"])?.nodes);
+        if (comment.id === null || nodes.at(-2)?.id !== latestId || nodes.at(-1)?.id !== comment.id) {
+          throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
+        }
+      }
+    }
+    if (shouldResolve) {
+      inFlight = inline ? "resolve" : "minimize";
+      await resolveThread(client, id);
+      if (inFlight === "resolve") {
+        receipt.resolved = true;
+      } else {
+        receipt.minimized = true;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof QueryError || error instanceof DispositionRefusal)) {
+      throw error;
+    }
+    recordBatchError(receipt, inFlight, error);
+    throw error;
+  }
+}
+
+/**
+ * @param {GhClient} client
+ * @param {ParsedOptions} options
+ * @returns {Promise<number>}
+ */
 async function runBatch(client, options) {
+  /** @type {BatchReceipt[]} */
   const receipts = [];
   let halted = false;
-  for (const [index, item] of options.batch.entries()) {
-    const { id, body, resolve, expectedLatestCommentId, inline } = item;
-    const receipt = { item: index + 1, id, status: "ok" };
+  for (const [index, item] of (options.batch ?? []).entries()) {
+    /** @type {BatchReceipt} */
+    const receipt = { item: index + 1, id: item.id, status: "ok" };
     receipts.push(receipt);
     if (halted) {
       receipt.status = "notAttempted";
       continue;
     }
-    let inFlight = null;
     try {
-      const target = await dispositionTarget(client, id, options);
-      const latestId = target.latest?.nodes?.at(-1)?.id;
-      const expected = expectedLatestCommentId ?? (inline && resolve ? target.root?.nodes?.[0]?.id : undefined);
-      if ((inline && resolve && !expected) || (expected !== undefined && latestId !== expected)) {
-        throw new DispositionRefusal(
-          `latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`,
-        );
-      }
-      if (body !== undefined) {
-        inFlight = "reply";
-        const comment = await replyToThread(client, id, body);
-        receipt.reply = { id: comment.id, url: comment.url ?? null };
-        inFlight = null;
-        if (resolve) {
-          // Check the comment directly before our reply as well as the latest comment.
-          const nodes = (await dispositionTarget(client, id, options)).latest?.nodes;
-          if (!comment.id || nodes?.at(-2)?.id !== latestId || nodes?.at(-1)?.id !== comment.id) {
-            throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
-          }
-        }
-      }
-      if (resolve) {
-        inFlight = inline ? "resolve" : "minimize";
-        await resolveThread(client, id);
-        receipt[inFlight === "resolve" ? "resolved" : "minimized"] = true;
-      }
+      await executeBatchItem(client, item, options, receipt);
     } catch (error) {
-      if (!(error instanceof QueryError || error instanceof DispositionRefusal)) throw error;
-      if (receipt.reply) {
-        receipt.status = "partial";
-        receipt.resolved = false;
-      } else {
-        receipt.status = inFlight ? "uncertain" : "blocked";
+      if (error instanceof QueryError) {
+        halted = true;
+      } else if (!(error instanceof DispositionRefusal)) {
+        throw error;
       }
-      if (inFlight) receipt.uncertainAction = inFlight;
-      receipt.error = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
-      halted = error instanceof QueryError;
     }
   }
   process.stdout.write(`${JSON.stringify({ items: receipts }, null, 2)}\n`);
   return receipts.every((receipt) => receipt.status === "ok") ? 0 : EXIT.queryFailed;
 }
 
+/**
+ * @param {ReturnType<typeof createGitHub>} github
+ * @param {PrTarget} pr
+ * @param {import("./repo-config.mjs").RepoSettings} settings
+ * @param {ParsedOptions} options
+ */
+async function listPrThreads(github, pr, settings, options) {
+  const facts = await github.pullRequest(pr);
+  const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
+  const threadState = actionableThreads(facts.allThreads, { prAuthor: facts.author });
+  const unaddressedComments = unaddressedIssueComments(facts.issueComments, {
+    prAuthor: facts.author,
+    textReviewerRules,
+  });
+  const threads = options.all ? facts.allThreads : threadState.all;
+  const comments = options.all ? facts.issueComments : unaddressedComments;
+  if (options.json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          pr: facts.url,
+          head: facts.head,
+          unresolvedCount: threadState.unresolved.length,
+          resurfacedCount: threadState.resurfaced.length,
+          unaddressedCommentCount: unaddressedComments.length,
+          threads,
+          comments,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
+  process.stdout.write(
+    formatThreadList({
+      url: facts.url,
+      head: facts.head,
+      threads,
+      comments,
+      includeResolved: options.all,
+      unresolvedCount: threadState.unresolved.length,
+      resurfacedCount: threadState.resurfaced.length,
+    }),
+  );
+}
+
+/**
+ * @param {GhClient} client
+ * @param {ReturnType<typeof createGitHub>} github
+ * @param {RepoSettings} settings
+ * @param {ParsedOptions} options
+ * @param {string | null} body
+ * @returns {Promise<number>}
+ */
+async function executePrThreadsAction(client, github, settings, options, body) {
+  if (options.batch !== null) {
+    return runBatch(client, options);
+  }
+  if (options.edits !== null && options.pr !== null) {
+    const changed = await patchBody(client, options.pr, options.edits);
+    process.stdout.write(
+      `${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`,
+    );
+  }
+  for (const id of new Set([options.replyId, options.resolveId].filter((value) => value !== null))) {
+    await dispositionTarget(client, id, options);
+  }
+  if (options.replyId !== null && body !== null) {
+    const comment = await replyToThread(client, options.replyId, body);
+    process.stdout.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id ?? ""}\n`);
+  }
+  if (options.resolveId !== null) {
+    await resolveThread(client, options.resolveId);
+    process.stdout.write(`resolved: ${options.resolveId}\n`);
+  }
+  if (options.list && options.pr !== null) {
+    await listPrThreads(github, options.pr, settings, options);
+  }
+  return 0;
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<number>}
+ */
 async function main(argv, env) {
   const options = await parse(argv);
   if (options === null) {
     process.stdout.write(USAGE);
     return 0;
   }
-  const body = options.replyId ? readBodyFile(options.bodyFile) : null;
+  const body = options.replyId !== null && options.bodyFile !== null ? readBodyFile(options.bodyFile) : null;
   const settingsPath = configPath(env);
   const settings = settingsFor(loadConfig(settingsPath), options.repo.owner, options.repo.repo);
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
   const client = createGhClient(executable, { env, host: options.pr?.host });
   const github = createGitHub(client);
-
   try {
-    if (options.batch) return await runBatch(client, options);
-    if (options.edits) {
-      const changed = await patchBody(client, options.pr, options.edits);
-      process.stdout.write(
-        `${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`,
-      );
-    }
-    const singleTargets = [...new Set([options.replyId, options.resolveId].filter(Boolean))];
-    for (const id of singleTargets) {
-      await dispositionTarget(client, id, options);
-    }
-    if (options.replyId) {
-      const comment = await replyToThread(client, options.replyId, body);
-      process.stdout.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id}\n`);
-    }
-    if (options.resolveId) {
-      await resolveThread(client, options.resolveId);
-      process.stdout.write(`resolved: ${options.resolveId}\n`);
-    }
-    if (options.list) {
-      const facts = await github.pullRequest(options.pr);
-      const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
-      const threadState = actionableThreads(facts.allThreads, { prAuthor: facts.author ?? null });
-      const unaddressedComments = unaddressedIssueComments(facts.issueComments ?? [], {
-        prAuthor: facts.author ?? null,
-        textReviewerRules,
-      });
-      const threads = options.all ? facts.allThreads : threadState.all;
-      const comments = options.all ? (facts.issueComments ?? []) : unaddressedComments;
-      if (options.json) {
-        process.stdout.write(
-          `${JSON.stringify(
-            {
-              pr: facts.url,
-              head: facts.head,
-              unresolvedCount: threadState.unresolved.length,
-              resurfacedCount: threadState.resurfaced.length,
-              unaddressedCommentCount: unaddressedComments.length,
-              threads,
-              comments,
-            },
-            null,
-            2,
-          )}\n`,
-        );
-      } else {
-        process.stdout.write(
-          formatThreadList({
-            url: facts.url,
-            head: facts.head,
-            threads,
-            comments,
-            includeResolved: options.all,
-            unresolvedCount: threadState.unresolved.length,
-            resurfacedCount: threadState.resurfaced.length,
-          }),
-        );
-      }
-    }
-    return 0;
+    return await executePrThreadsAction(client, github, settings, options, body);
   } catch (error) {
     if (error instanceof DispositionRefusal) {
       process.stderr.write(`pr-threads: ${error.message}\n`);
       return EXIT.queryFailed;
     }
-    if (!(error instanceof QueryError)) throw error;
-    const reason = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
-    process.stderr.write(
-      [`pr-threads: GitHub query failed: ${reason}`, `github cli: ${executable} (${source})`].join("\n").concat("\n"),
-    );
+    if (!(error instanceof QueryError)) {
+      throw error;
+    }
+    const reason = error.rateLimit !== undefined ? formatRateLimit(error.rateLimit) : error.message;
+    process.stderr.write(`pr-threads: GitHub query failed: ${reason}\ngithub cli: ${executable} (${source})\n`);
     return EXIT.queryFailed;
   } finally {
     client.close();
   }
 }
 
+/**
+ * @param {readonly string[]} argv
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Promise<number>}
+ */
 export async function runPrThreads(argv, env = process.env) {
   try {
     return await main(argv, env);
   } catch (error) {
-    if (!(error instanceof UsageError) && !(error instanceof ConfigError)) throw error;
+    if (!(error instanceof UsageError) && !(error instanceof ConfigError)) {
+      throw error;
+    }
     process.stderr.write(`pr-threads: ${error.message}\n${error instanceof UsageError ? USAGE : ""}`);
     return EXIT.usage;
   }

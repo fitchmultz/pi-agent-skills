@@ -1,0 +1,4 @@
+{
+  "extends": "../../../tsconfig.render-html.json",
+  "include": ["render_html.mjs"]
+}

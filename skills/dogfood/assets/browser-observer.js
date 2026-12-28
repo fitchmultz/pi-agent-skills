@@ -1,56 +1,140 @@
 (() => {
-  if (window.__QA_OBSERVER_INSTALLED__) return;
-  window.__QA_OBSERVER_INSTALLED__ = true;
+  /**
+   * @typedef {{
+   *   captureElementText: boolean,
+   *   captureResourceTimings: boolean,
+   *   captureUserAgent: boolean,
+   * }} ObserverOptions
+   */
+  /**
+   * @typedef {Record<string, unknown> & {
+   *   t: number,
+   *   wall: number,
+   *   kind: string,
+   *   url: string,
+   *   visibility: DocumentVisibilityState,
+   * }} QaEvent
+   */
+  /**
+   * @typedef {Window & typeof globalThis & {
+   *   __QA_OBSERVER_INSTALLED__?: boolean,
+   *   __VFR_OBSERVER_OPTIONS__?: Partial<ObserverOptions>,
+   *   __QA_EVENTS__?: QaEvent[],
+   * }} QaWindow
+   */
+  /** @type {QaWindow} */
+  const qaWindow = window;
+  if (qaWindow.__QA_OBSERVER_INSTALLED__ === true) {
+    return;
+  }
+  qaWindow.__QA_OBSERVER_INSTALLED__ = true;
 
+  /** @type {ObserverOptions} */
   const options = {
     captureElementText: false,
     captureResourceTimings: false,
     captureUserAgent: false,
-    ...window.__VFR_OBSERVER_OPTIONS__,
+    ...qaWindow.__VFR_OBSERVER_OPTIONS__,
   };
 
+  /** @type {QaEvent[]} */
   const events = [];
   const MAX_EVENTS = 5000;
+
+  /**
+   * @param {unknown} value
+   * @param {number} [max]
+   * @returns {string}
+   */
   const safeText = (value, max = 160) => {
     try {
-      return String(value ?? "")
-        .replace(/\s+/g, " ")
-        .slice(0, max);
+      if (value === null || value === undefined) {
+        return "";
+      }
+      let text;
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        text = String(value);
+      } else if (value instanceof Error) {
+        text = value.message;
+      } else {
+        text = Object.prototype.toString.call(value);
+      }
+      return text.replace(/\s+/g, " ").slice(0, max);
     } catch {
       return "";
     }
   };
+
+  /**
+   * @param {unknown} [value]
+   * @returns {string}
+   */
   const safeUrl = (value = location.href) => {
     try {
-      const url = new URL(String(value), location.href);
+      const raw = typeof value === "string" ? value : "";
+      const url = new URL(raw, location.href);
       return `${url.origin}${url.pathname}`;
     } catch {
       return "";
     }
   };
+
+  /**
+   * @param {PerformanceEntry} entry
+   * @returns {Record<string, unknown>}
+   */
   const safeEntry = (entry) => {
-    const json = entry.toJSON
-      ? entry.toJSON()
-      : {
-          name: entry.name,
-          startTime: entry.startTime,
-          duration: entry.duration,
-        };
-    if (json.name && /^https?:/i.test(String(json.name))) {
+    /** @type {unknown} */
+    const raw =
+      typeof entry.toJSON === "function"
+        ? entry.toJSON()
+        : {
+            name: entry.name,
+            startTime: entry.startTime,
+            duration: entry.duration,
+          };
+    /** @type {Record<string, unknown>} */
+    const json = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? { ...raw } : {};
+    if (typeof json.name === "string" && /^https?:/i.test(json.name)) {
       json.name = safeUrl(json.name);
     }
     delete json.serverTiming;
     return json;
   };
-  const elementPayload = (el) => ({
-    tag: el?.tagName,
-    id: el?.id || undefined,
-    role: el?.getAttribute?.("role") || undefined,
-    label: el?.getAttribute?.("aria-label") || undefined,
-    placeholder: el?.getAttribute?.("placeholder") || undefined,
-    text: options.captureElementText ? safeText(el?.textContent, 120) : undefined,
-  });
+
+  /**
+   * @param {Element | null} el
+   * @param {string} name
+   * @returns {string | undefined}
+   */
+  const attrOrUndefined = (el, name) => {
+    const value = el?.getAttribute(name) ?? "";
+    return value.length > 0 ? value : undefined;
+  };
+
+  /**
+   * @param {EventTarget | null} target
+   * @returns {Record<string, unknown>}
+   */
+  const elementPayload = (target) => {
+    const el = target instanceof Element ? target : null;
+    const id = el?.id ?? "";
+    return {
+      tag: el?.tagName,
+      id: id.length > 0 ? id : undefined,
+      role: attrOrUndefined(el, "role"),
+      label: attrOrUndefined(el, "aria-label"),
+      placeholder: attrOrUndefined(el, "placeholder"),
+      text: options.captureElementText ? safeText(el?.textContent, 120) : undefined,
+    };
+  };
+
+  /**
+   * @param {string} kind
+   * @param {Record<string, unknown>} [data]
+   */
   const log = (kind, data = {}) => {
+    /** @type {QaEvent} */
     const event = {
       t: performance.now(),
       wall: Date.now(),
@@ -60,13 +144,17 @@
       ...data,
     };
     events.push(event);
-    if (events.length > MAX_EVENTS) events.shift();
+    if (events.length > MAX_EVENTS) {
+      events.shift();
+    }
     try {
-      console.log("__QA_EVENT__" + JSON.stringify(event));
-    } catch {}
+      console.log(`__QA_EVENT__${JSON.stringify(event)}`);
+    } catch {
+      /* Ignore telemetry serialization failures in host pages. */
+    }
   };
 
-  window.__QA_EVENTS__ = events;
+  qaWindow.__QA_EVENTS__ = events;
   log("observer_ready", {
     viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
     userAgent: options.captureUserAgent ? navigator.userAgent : undefined,
@@ -76,7 +164,7 @@
         : "default-safe",
   });
 
-  window.addEventListener("error", (e) => {
+  qaWindow.addEventListener("error", (e) => {
     log("window_error", {
       message: safeText(e.message, 240),
       source: safeUrl(e.filename),
@@ -85,38 +173,74 @@
     });
   });
 
-  window.addEventListener("unhandledrejection", (e) => {
+  qaWindow.addEventListener("unhandledrejection", (e) => {
     log("unhandled_rejection", { reason: safeText(e.reason, 240) });
   });
 
+  /**
+   * @param {PerformanceEntry} entry
+   */
+  const handleResourcePerf = (entry) => {
+    if (options.captureResourceTimings || entry.duration < 1000) {
+      return;
+    }
+    const initiatorType =
+      "initiatorType" in entry && typeof entry.initiatorType === "string" ? entry.initiatorType : undefined;
+    log("perf_resource_slow", {
+      name: safeUrl(entry.name),
+      initiatorType,
+      duration: entry.duration,
+      startTime: entry.startTime,
+    });
+  };
+
+  /**
+   * @param {string} type
+   * @param {PerformanceEntry} entry
+   */
+  const handlePerfEntry = (type, entry) => {
+    const json = safeEntry(entry);
+    if (type === "resource") {
+      handleResourcePerf(entry);
+      return;
+    }
+    if (type === "layout-shift") {
+      const hadRecentInput = "hadRecentInput" in entry && entry.hadRecentInput === true;
+      const value = "value" in entry && typeof entry.value === "number" ? entry.value : 0;
+      if (!hadRecentInput && value > 0.01) {
+        log("perf_layout_shift", json);
+      }
+      return;
+    }
+    if (type === "longtask" || type === "long-animation-frame") {
+      if (entry.duration >= 50) {
+        log(`perf_${type.replaceAll("-", "_")}`, json);
+      }
+      return;
+    }
+    if (type === "event") {
+      if (entry.duration >= 40) {
+        log("perf_event", json);
+      }
+      return;
+    }
+    log(`perf_${type}`, json);
+  };
+
+  /**
+   * @param {string} type
+   * @param {Record<string, unknown>} [optionsForObserver]
+   */
   const observePerf = (type, optionsForObserver = {}) => {
     try {
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
-          const json = safeEntry(entry);
-          if (type === "resource" && !options.captureResourceTimings) {
-            if (entry.duration >= 1000) {
-              log("perf_resource_slow", {
-                name: safeUrl(entry.name),
-                initiatorType: entry.initiatorType,
-                duration: entry.duration,
-                startTime: entry.startTime,
-              });
-            }
-          } else if (type === "layout-shift" && !entry.hadRecentInput && entry.value > 0.01) {
-            log("perf_layout_shift", json);
-          } else if (type === "longtask" && entry.duration >= 50) {
-            log("perf_longtask", json);
-          } else if (type === "long-animation-frame" && entry.duration >= 50) {
-            log("perf_long_animation_frame", json);
-          } else if (type === "event" && entry.duration >= 40) {
-            log("perf_event", json);
-          } else if (!["layout-shift", "longtask", "long-animation-frame", "event", "resource"].includes(type)) {
-            log(`perf_${type}`, json);
-          }
+          handlePerfEntry(type, entry);
         }
       }).observe({ type, buffered: true, ...optionsForObserver });
-    } catch {}
+    } catch {
+      /* Unsupported observer entry type on this browser. */
+    }
   };
 
   for (const type of [
@@ -133,20 +257,29 @@
   }
 
   let lastRaf = performance.now();
+  /** @type {number[]} */
   const rafSamples = [];
+  /** @param {number} now */
   const raf = (now) => {
     const delta = now - lastRaf;
     lastRaf = now;
     rafSamples.push(delta);
-    if (rafSamples.length > 300) rafSamples.shift();
-    if (delta > 25) log("raf_gap", { delta });
+    if (rafSamples.length > 300) {
+      rafSamples.shift();
+    }
+    if (delta > 25) {
+      log("raf_gap", { delta });
+    }
     requestAnimationFrame(raf);
   };
   requestAnimationFrame(raf);
 
   setInterval(() => {
-    if (!rafSamples.length) return;
+    if (rafSamples.length === 0) {
+      return;
+    }
     const sorted = [...rafSamples].sort((a, b) => a - b);
+    /** @param {number} p */
     const pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
     log("raf_summary", {
       count: sorted.length,
@@ -178,7 +311,7 @@
   document.addEventListener(
     "click",
     (e) => {
-      const rect = e.target?.getBoundingClientRect?.();
+      const rect = e.target instanceof Element ? e.target.getBoundingClientRect() : undefined;
       log("click", {
         ...elementPayload(e.target),
         x: e.clientX,
@@ -199,7 +332,9 @@
     characterData: true,
   });
   setInterval(() => {
-    if (mutationCount > 50) log("mutation_burst", { count: mutationCount });
+    if (mutationCount > 50) {
+      log("mutation_burst", { count: mutationCount });
+    }
     mutationCount = 0;
   }, 250);
 
@@ -207,7 +342,7 @@
     log("visibility_change", { state: document.visibilityState });
   });
 
-  window.addEventListener("resize", () => {
+  qaWindow.addEventListener("resize", () => {
     log("resize", { width: innerWidth, height: innerHeight, dpr: devicePixelRatio });
   });
 })();

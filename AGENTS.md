@@ -16,11 +16,11 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 
 
 - Human: [README.md](README.md) for installation and first use. [docs/evaluation-results.md](docs/evaluation-results.md) records a historical comparison.
 - Agent (runtime): `skills/*/SKILL.md` and their linked helpers.
-- Agent (contributor/explorer): `docs/maintaining-skills.md`, `docs/refreshing-pi-development.md`, `docs/evaluations.md` for authoring, host facts, and paid evaluations.
+- Agent (contributor/explorer): `docs/maintaining-skills.md`, `docs/code-quality.md`, `docs/refreshing-pi-development.md`, `docs/evaluations.md` for authoring, standards adoption, host facts, and paid evaluations.
 
 ## Invariants and gotchas
 
-- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md).
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md), [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md), and [Python Engineering Standard](https://fitchhub.com/standards/python.md). See [`docs/code-quality.md`](docs/code-quality.md) for pinned versions, profiles, and verification commands.
 - This repository is the canonical source for the bundled Pi skills.
 - Do not publish this package to npm.
 - Deliver each update as one complete pull request with the guidance, evaluations, tests, documentation, and dependency changes it requires, such as a Pi floor raise across every skill.
@@ -32,4 +32,5 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 
 ## Verification
 
 - Docs: `node --test test/package.test.mjs` checks Markdown links, skill structure, and packaging.
+- Static checks: `npm run lint`, `npm run typecheck`, `npm run format:check`, `npm run lint:shell`, `npm run lint:python`, and `npm run lint:workflows`.
 - Before shipping: `npm test` (already includes `test/discovery.test.mjs` and its real `npm pack` asset check; `npm run check:static` and `npm run check:runtime` split host-independent and Pi-host-coupled suites). These need no model credentials.

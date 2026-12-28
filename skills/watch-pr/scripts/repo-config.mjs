@@ -6,6 +6,40 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/**
+ * @typedef {{
+ *   name: string,
+ *   check: string,
+ *   timeoutSeconds?: number | undefined,
+ * }} CheckReviewerRule
+ * @typedef {{
+ *   name: string,
+ *   author: string,
+ *   verdict: RegExp,
+ *   pass: string,
+ *   commit: RegExp,
+ *   timeoutSeconds: number,
+ *   check?: undefined,
+ * }} TextReviewerRule
+ * @typedef {CheckReviewerRule | TextReviewerRule} ReviewerRule
+ * @typedef {{
+ *   gh: string | undefined,
+ *   mergeWithoutApproval: boolean | undefined,
+ *   timeoutSeconds: number | undefined,
+ *   optionalChecks: string[],
+ *   reviewers: ReviewerRule[],
+ * }} ScopeSettings
+ * @typedef {{
+ *   gh: string | null,
+ *   mergeWithoutApproval: boolean,
+ *   timeoutSeconds: number | null,
+ *   optionalChecks: string[],
+ *   reviewers: ReviewerRule[],
+ * }} RepoSettings
+ * @typedef {{ owner: string, repo: string }} RepoRef
+ * @typedef {{ owner: string, repo: string, number: number, host?: string | undefined }} PrTarget
+ */
+
 export class ConfigError extends Error {}
 
 /** Default per-head stall timeout (10 minutes) for silent text-based reviewer rules. */
@@ -16,32 +50,78 @@ const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "option
 const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
 const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 
-/** `WATCH_PR_CONFIG`, or `watch-pr.json` in the Pi agent directory. */
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * `WATCH_PR_CONFIG`, or `watch-pr.json` in the Pi agent directory.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
 export function configPath(env = process.env) {
-  if (env.WATCH_PR_CONFIG) return env.WATCH_PR_CONFIG;
+  if (env.WATCH_PR_CONFIG !== undefined && env.WATCH_PR_CONFIG.length > 0) {
+    return env.WATCH_PR_CONFIG;
+  }
   const agent = env.PI_CODING_AGENT_DIR;
-  const directory = !agent
-    ? join(homedir(), ".pi", "agent")
-    : agent === "~"
-      ? homedir()
-      : agent.startsWith("~/")
-        ? join(homedir(), agent.slice(2))
-        : agent;
+  let directory;
+  if (agent === undefined || agent.length === 0) {
+    directory = join(homedir(), ".pi", "agent");
+  } else if (agent === "~") {
+    directory = homedir();
+  } else if (agent.startsWith("~/")) {
+    directory = join(homedir(), agent.slice(2));
+  } else {
+    directory = agent;
+  }
   return join(directory, "watch-pr.json");
 }
 
+/**
+ * @param {string} path
+ * @param {string} message
+ * @returns {never}
+ */
 function fail(path, message) {
   throw new ConfigError(`${path}: ${message}`);
 }
 
+/**
+ * @param {string} path
+ * @param {string} where
+ * @param {Record<string, unknown>} value
+ * @returns {number | undefined}
+ */
 function parseTimeout(path, where, value) {
-  if (!("timeoutSeconds" in value)) return undefined;
-  if (!Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
+  if (!("timeoutSeconds" in value)) {
+    return;
+  }
+  const raw = value.timeoutSeconds;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) {
     fail(path, `${where}.timeoutSeconds must be a positive integer`);
   }
-  return value.timeoutSeconds;
+  return raw;
 }
 
+/**
+ * @param {string} flag
+ * @param {string} raw
+ * @param {{ zero: boolean }} options
+ * @param {new (message: string) => Error} ErrorType
+ * @returns {number}
+ */
 export function parseSeconds(flag, raw, { zero }, ErrorType) {
   const seconds = Number(raw);
   if (!Number.isFinite(seconds) || seconds < 0 || (seconds === 0 && !zero)) {
@@ -50,24 +130,46 @@ export function parseSeconds(flag, raw, { zero }, ErrorType) {
   return seconds;
 }
 
+/**
+ * @param {string} path
+ * @param {string} where
+ * @param {string} value
+ * @returns {RegExp}
+ */
 function pattern(path, where, value) {
+  /** @type {RegExp} */
   let regex;
   try {
     regex = new RegExp(value);
   } catch (error) {
-    fail(path, `${where} is not a valid regular expression: ${error.message}`);
+    fail(path, `${where} is not a valid regular expression: ${errorMessage(error)}`);
   }
-  if (new RegExp(`${value}|`).exec("").length !== 2) fail(path, `${where} must have exactly one capture group`);
+  const probe = new RegExp(`${value}|`).exec("");
+  if (probe?.length !== 2) {
+    fail(path, `${where} must have exactly one capture group`);
+  }
   return regex;
 }
 
+/**
+ * @param {string} path
+ * @param {string} where
+ * @param {unknown} value
+ * @returns {ReviewerRule}
+ */
 function reviewer(path, where, value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, `${where} must be an object`);
+  if (!isRecord(value)) {
+    fail(path, `${where} must be an object`);
+  }
   const rawKeys = Object.keys(value);
-  const keys = [...rawKeys].sort().join(",");
+  const keys = [...rawKeys].sort((a, b) => a.localeCompare(b)).join(",");
+  /** @param {string} key */
   const text = (key) => {
-    if (typeof value[key] !== "string" || !value[key]) fail(path, `${where}.${key} must be a non-empty string`);
-    return value[key];
+    const field = value[key];
+    if (typeof field !== "string" || field.length === 0) {
+      fail(path, `${where}.${key} must be a non-empty string`);
+    }
+    return field;
   };
   if (keys === "check,name" || keys === "check,name,timeoutSeconds") {
     return { name: text("name"), check: text("check"), timeoutSeconds: parseTimeout(path, where, value) };
@@ -92,55 +194,93 @@ function reviewer(path, where, value) {
 }
 
 /**
+ * @param {string} path
+ * @param {string} scope
+ * @param {Record<string, unknown>} value
+ * @returns {string[]}
+ */
+function parseOptionalChecks(path, scope, value) {
+  if (!("optionalChecks" in value)) {
+    return [];
+  }
+  const rawOptional = value.optionalChecks;
+  if (!Array.isArray(rawOptional) || rawOptional.some((item) => typeof item !== "string" || item.length === 0)) {
+    fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
+  }
+  return rawOptional.filter((item) => typeof item === "string");
+}
+
+/**
+ * @param {string} path
+ * @param {string} scope
+ * @param {unknown} value
+ * @returns {ScopeSettings}
+ */
+function parseScopeSettings(path, scope, value) {
+  if (!isRecord(value)) {
+    fail(path, `"${scope}" must be an object`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!ALLOWED_KEYS.has(key)) {
+      fail(path, `"${scope}" has the unknown key "${key}"`);
+    }
+  }
+  if ("gh" in value && (typeof value.gh !== "string" || value.gh.length === 0)) {
+    fail(path, `"${scope}".gh must be a non-empty string`);
+  }
+  if ("reviewers" in value && !Array.isArray(value.reviewers)) {
+    fail(path, `"${scope}".reviewers must be a list`);
+  }
+  if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
+    fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
+  }
+  const optionalChecks = parseOptionalChecks(path, scope, value);
+  const rawReviewers = Array.isArray(value.reviewers) ? value.reviewers : [];
+  return {
+    gh: typeof value.gh === "string" ? value.gh : undefined,
+    mergeWithoutApproval: typeof value.mergeWithoutApproval === "boolean" ? value.mergeWithoutApproval : undefined,
+    timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
+    optionalChecks,
+    reviewers: rawReviewers.map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
+  };
+}
+
+/**
  * Reads the settings file. A missing file is an empty configuration.
  *
  * The file is a JSON object. Each key is `*` (every repository), an owner, or
  * `owner/repository`. Each value may hold `gh` (the GitHub CLI executable),
  * `reviewers`, `mergeWithoutApproval`, `optionalChecks`, and `timeoutSeconds`.
  * Unknown keys are rejected: a misspelled rule must not be silently dropped.
+ *
+ * @param {string} path
+ * @returns {Map<string, ScopeSettings>}
  */
 export function loadConfig(path) {
+  /** @type {string} */
   let text;
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    if (error.code === "ENOENT") return new Map();
-    throw new ConfigError(`${path}: ${error.message}`);
+    if (isRecord(error) && error.code === "ENOENT") {
+      return new Map();
+    }
+    throw new ConfigError(`${path}: ${errorMessage(error)}`);
   }
+  /** @type {unknown} */
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    fail(path, `not valid JSON: ${error.message}`);
+    fail(path, `not valid JSON: ${errorMessage(error)}`);
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) fail(path, "must be a JSON object");
+  if (!isRecord(parsed)) {
+    fail(path, "must be a JSON object");
+  }
+  /** @type {Map<string, ScopeSettings>} */
   const scopes = new Map();
   for (const [scope, value] of Object.entries(parsed)) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, `"${scope}" must be an object`);
-    for (const key of Object.keys(value)) {
-      if (!ALLOWED_KEYS.has(key)) fail(path, `"${scope}" has the unknown key "${key}"`);
-    }
-    if ("gh" in value && (typeof value.gh !== "string" || !value.gh))
-      fail(path, `"${scope}".gh must be a non-empty string`);
-    if ("reviewers" in value && !Array.isArray(value.reviewers)) fail(path, `"${scope}".reviewers must be a list`);
-    if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
-      fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
-    }
-    if ("optionalChecks" in value) {
-      if (
-        !Array.isArray(value.optionalChecks) ||
-        value.optionalChecks.some((item) => typeof item !== "string" || !item)
-      ) {
-        fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
-      }
-    }
-    scopes.set(scope.toLowerCase(), {
-      gh: value.gh,
-      mergeWithoutApproval: value.mergeWithoutApproval,
-      timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
-      optionalChecks: value.optionalChecks ?? [],
-      reviewers: (value.reviewers ?? []).map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
-    });
+    scopes.set(scope.toLowerCase(), parseScopeSettings(path, scope, value));
   }
   return scopes;
 }
@@ -149,26 +289,22 @@ export function loadConfig(path) {
  * Settings for one repository. The most specific `gh`, `mergeWithoutApproval`,
  * and `timeoutSeconds` win: repository, then owner, then `*`. Reviewer rules and
  * optional checks add up across these scopes.
+ *
+ * @param {Map<string, ScopeSettings>} scopes
+ * @param {string} owner
+ * @param {string} repo
+ * @returns {RepoSettings}
  */
 export function settingsFor(scopes, owner, repo) {
-  const matching = ["*", owner, `${owner}/${repo}`].map((scope) => scopes.get(scope.toLowerCase())).filter(Boolean);
+  const matching = ["*", owner, `${owner}/${repo}`]
+    .map((scope) => scopes.get(scope.toLowerCase()))
+    .filter((scope) => scope !== undefined);
   return {
-    gh:
-      matching
-        .map((scope) => scope.gh)
-        .filter(Boolean)
-        .at(-1) ?? null,
+    gh: matching.findLast((scope) => scope.gh !== undefined && scope.gh.length > 0)?.gh ?? null,
     mergeWithoutApproval:
-      matching
-        .map((scope) => scope.mergeWithoutApproval)
-        .filter((value) => value !== undefined)
-        .at(-1) ?? false,
-    timeoutSeconds:
-      matching
-        .map((scope) => scope.timeoutSeconds)
-        .filter((value) => value !== undefined)
-        .at(-1) ?? null,
-    optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
+      matching.findLast((scope) => scope.mergeWithoutApproval !== undefined)?.mergeWithoutApproval ?? false,
+    timeoutSeconds: matching.findLast((scope) => scope.timeoutSeconds !== undefined)?.timeoutSeconds ?? null,
+    optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks))],
     reviewers: matching.flatMap((scope) => scope.reviewers),
   };
 }
@@ -176,33 +312,57 @@ export function settingsFor(scopes, owner, repo) {
 /**
  * Resolves the GitHub CLI executable and its provenance description for a repository.
  * Precedence: `WATCH_PR_GH` env var > repo/owner/`*` config `gh` > `"gh"`.
+ *
+ * @param {RepoSettings} settings
+ * @param {{ env?: NodeJS.ProcessEnv, settingsPath?: string }} [options]
+ * @returns {{ executable: string, source: string }}
  */
 export function resolveGitHubCli(settings, { env = process.env, settingsPath = configPath(env) } = {}) {
-  const executable = env.WATCH_PR_GH || settings.gh || "gh";
-  const source = env.WATCH_PR_GH
-    ? "WATCH_PR_GH"
-    : settings.gh
-      ? settingsPath
-      : `the default; none is set in WATCH_PR_GH or ${settingsPath}`;
+  const envGh = env.WATCH_PR_GH;
+  const hasEnvGh = envGh !== undefined && envGh.length > 0;
+  const hasSettingsGh = settings.gh !== null && settings.gh.length > 0;
+  let executable = "gh";
+  if (hasEnvGh) {
+    executable = envGh;
+  } else if (hasSettingsGh) {
+    executable = settings.gh ?? "gh";
+  }
+  let source;
+  if (hasEnvGh) {
+    source = "WATCH_PR_GH";
+  } else if (hasSettingsGh) {
+    source = settingsPath;
+  } else {
+    source = `the default; none is set in WATCH_PR_GH or ${settingsPath}`;
+  }
   return { executable, source };
 }
 
-/** Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable. */
+/**
+ * Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable.
+ * @param {string} [cwd]
+ * @returns {Promise<string>}
+ */
 export function originRemote(cwd = process.cwd()) {
   return new Promise((resolve) => {
-    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => {
+      resolve(error ? "" : stdout.trim());
+    });
   });
 }
 
-/** Resolves `HEAD` to a full commit OID in `cwd`, or returns `{ error }`. */
+/**
+ * Resolves `HEAD` to a full commit OID in `cwd`, or returns `{ error }`.
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} [options]
+ * @returns {Promise<{ sha: string, error?: undefined } | { error: string, sha?: undefined }>}
+ */
 export function resolveHeadCommit({ cwd = process.cwd(), env = process.env } = {}) {
   return new Promise((resolve) => {
     execFile("git", ["rev-parse", "--verify", "HEAD^{commit}"], { cwd, env }, (error, stdout, stderr) => {
       if (error) {
-        const detail = String(stderr || error.message)
-          .trim()
-          .split(/\r?\n/, 1)[0];
-        resolve({ error: `cannot resolve --sha HEAD in ${cwd}${detail ? `: ${detail}` : ""}` });
+        const rawDetail = stderr.length > 0 ? stderr : error.message;
+        const detail = rawDetail.trim().split(/\r?\n/, 1)[0] ?? "";
+        resolve({ error: `cannot resolve --sha HEAD in ${cwd}${detail.length > 0 ? `: ${detail}` : ""}` });
         return;
       }
       const sha = stdout.trim().toLowerCase();
@@ -215,46 +375,112 @@ export function resolveHeadCommit({ cwd = process.cwd(), env = process.env } = {
   });
 }
 
-/** Extracts `{ owner, repo }` from a GitHub HTTPS or SSH remote URL. */
+/**
+ * Extracts `{ owner, repo }` from a GitHub HTTPS or SSH remote URL.
+ * @param {string | null | undefined} remote
+ * @returns {RepoRef | null}
+ */
 export function parseGitHubRepoUrl(remote) {
   const match = /github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/.exec(remote ?? "");
-  return match ? { owner: match[1], repo: match[2] } : null;
+  const owner = match?.[1];
+  const repo = match?.[2];
+  return owner !== undefined && repo !== undefined ? { owner, repo } : null;
+}
+
+/**
+ * @param {string | undefined} value
+ * @returns {value is string}
+ */
+const isNonEmpty = (value) => value !== undefined && value.length > 0;
+
+/**
+ * Resolves `{ owner, repo }` from CLI `--owner`/`--repo` flags or the git `origin` remote.
+ * Returns `null` if neither provides a complete GitHub repository identity.
+ * @param {{ owner?: string | undefined, repo?: string | undefined, cwd?: string | undefined }} [options]
+ * @returns {Promise<RepoRef | null>}
+ */
+/**
+ * @param {string | undefined} owner
+ * @param {string | undefined} repo
+ * @returns {RepoRef | null}
+ */
+function splitSlashRepo(owner, repo) {
+  if (repo?.includes("/") !== true) {
+    return isNonEmpty(owner) && isNonEmpty(repo) ? { owner, repo } : null;
+  }
+  const parts = repo.split("/");
+  const [partOwner, partRepo] = parts;
+  if (parts.length !== 2 || !isNonEmpty(partOwner) || !isNonEmpty(partRepo)) {
+    return null;
+  }
+  return { owner: partOwner, repo: partRepo };
 }
 
 /**
  * Resolves `{ owner, repo }` from CLI `--owner`/`--repo` flags or the git `origin` remote.
  * Returns `null` if neither provides a complete GitHub repository identity.
+ * @param {{ owner?: string | undefined, repo?: string | undefined, cwd?: string | undefined }} [options]
+ * @returns {Promise<RepoRef | null>}
  */
 export async function resolveRepo({ owner, repo, cwd = process.cwd() } = {}) {
   let resolvedOwner = owner;
   let resolvedRepo = repo;
-  if (resolvedRepo?.includes("/")) {
-    const parts = resolvedRepo.split("/");
-    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-    [resolvedOwner, resolvedRepo] = parts;
+  if (resolvedRepo?.includes("/") === true) {
+    const split = splitSlashRepo(resolvedOwner, resolvedRepo);
+    if (!split) {
+      return null;
+    }
+    resolvedOwner = split.owner;
+    resolvedRepo = split.repo;
   }
-  if (!resolvedOwner || !resolvedRepo) {
+  if (!isNonEmpty(resolvedOwner) || !isNonEmpty(resolvedRepo)) {
     const origin = parseGitHubRepoUrl(await originRemote(cwd));
-    resolvedOwner ??= origin?.owner;
-    resolvedRepo ??= origin?.repo;
+    if (!isNonEmpty(resolvedOwner)) {
+      resolvedOwner = origin?.owner;
+    }
+    if (!isNonEmpty(resolvedRepo)) {
+      resolvedRepo = origin?.repo;
+    }
   }
-  if (!resolvedOwner || !resolvedRepo) return null;
-  return { owner: resolvedOwner, repo: resolvedRepo };
+  return isNonEmpty(resolvedOwner) && isNonEmpty(resolvedRepo) ? { owner: resolvedOwner, repo: resolvedRepo } : null;
 }
 
-/** Parses a PR URL or number (`123`, `#123`) into `{ owner, repo, number, host? }`. */
+/**
+ * Parses a PR URL or number (`123`, `#123`) into `{ owner, repo, number, host? }`.
+ * @param {string | number} target
+ * @param {{ owner?: string | undefined, repo?: string | undefined, cwd?: string | undefined }} [options]
+ * @returns {Promise<{ pr: PrTarget, error?: undefined } | { error: string, pr?: undefined }>}
+ */
 export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() } = {}) {
+  const targetText = String(target);
   let parsedOwner = owner;
   let parsedRepo = repo;
-  let number = String(target).replace(/^#/, "");
+  let number = targetText.replace(/^#/, "");
+  /** @type {string | undefined} */
   let host;
-  const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(target);
+  const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(targetText);
   if (url) {
-    [, parsedOwner, parsedRepo, number] = url;
-    host = "github.com";
+    const [, urlOwner, urlRepo, urlNumber] = url;
+    if (urlOwner !== undefined && urlRepo !== undefined && urlNumber !== undefined) {
+      parsedOwner = urlOwner;
+      parsedRepo = urlRepo;
+      number = urlNumber;
+      host = "github.com";
+    }
   }
-  if (!/^[1-9]\d*$/.test(number)) return { error: `not a pull request number or URL: ${target}` };
+  if (!/^[1-9]\d*$/.test(number)) {
+    return { error: `not a pull request number or URL: ${targetText}` };
+  }
   const resolved = await resolveRepo({ owner: parsedOwner, repo: parsedRepo, cwd });
-  if (!resolved) return { error: "name the repository: --repo OWNER/NAME" };
-  return { pr: { owner: resolved.owner, repo: resolved.repo, number: Number(number), ...(host ? { host } : {}) } };
+  if (!resolved) {
+    return { error: "name the repository: --repo OWNER/NAME" };
+  }
+  return {
+    pr: {
+      owner: resolved.owner,
+      repo: resolved.repo,
+      number: Number(number),
+      ...(host !== undefined ? { host } : {}),
+    },
+  };
 }
