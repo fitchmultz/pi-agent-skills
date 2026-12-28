@@ -34,9 +34,87 @@ import {
 } from "../skills/watch-pr/scripts/threads.mjs";
 import { matchesReviewerCheckName, partitionChecks, reviewerStates } from "../skills/watch-pr/scripts/verdict.mjs";
 
+/**
+ * @typedef {import("../skills/watch-pr/scripts/gh-client.mjs").GhClient} GhClient
+ * @typedef {import("../skills/watch-pr/scripts/gh-client.mjs").RateLimitDecision} RateLimitDecision
+ * @typedef {import("../skills/watch-pr/scripts/gh-client.mjs").RateLimitInfo} RateLimitInfo
+ * @typedef {import("../skills/watch-pr/scripts/github.mjs").CheckItem} CheckItem
+ */
+
 const exampleConfig = fileURLToPath(new URL("../skills/watch-pr/config.example.json", import.meta.url));
 
-test("watch-run and pr-threads reject missing arguments through a symlinked package install", (t) => {
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is unknown[]}
+ */
+function isUnknownArray(value) {
+  return Array.isArray(value);
+}
+
+/**
+ * @param {string} line
+ * @returns {unknown[]}
+ */
+function parseJsonArray(line) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(line);
+  if (!isUnknownArray(parsed)) {
+    assert.fail(`expected JSON array, got ${typeof parsed}`);
+  }
+  return parsed;
+}
+
+/**
+ * @param {string} line
+ * @returns {string[]}
+ */
+function parseJsonStringArray(line) {
+  const parsed = parseJsonArray(line);
+  /** @type {string[]} */
+  const items = [];
+  for (const item of parsed) {
+    if (typeof item !== "string") {
+      assert.fail(`expected string array entry, got ${typeof item}`);
+    }
+    items.push(item);
+  }
+  return items;
+}
+
+/**
+ * @param {RateLimitDecision} decision
+ * @returns {number}
+ */
+function waitSecondsOf(decision) {
+  if (decision.action !== "wait") {
+    assert.fail(`expected wait decision, got ${decision.action}`);
+  }
+  return decision.waitSeconds;
+}
+
+/**
+ * @param {Pick<CheckItem, "name" | "state"> & Partial<Omit<CheckItem, "name" | "state">>} overrides
+ * @returns {CheckItem}
+ */
+function makeCheck(overrides) {
+  return {
+    workflow: null,
+    app: null,
+    detail: null,
+    link: "",
+    ...overrides,
+  };
+}
+
+await test("watch-run and pr-threads reject missing arguments through a symlinked package install", (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-install-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const installed = join(temp, "pi-agent-skills");
@@ -49,7 +127,7 @@ test("watch-run and pr-threads reject missing arguments through a symlinked pack
   }
 });
 
-test("repo-config resolves gh/approval precedence, merges reviewers/optionalChecks, validates timeoutSeconds, and rejects invalid keys", () => {
+await test("repo-config resolves gh/approval precedence, merges reviewers/optionalChecks, validates timeoutSeconds, and rejects invalid keys", () => {
   const temp = mkdtempSync(join(tmpdir(), "repo-config-test-"));
   try {
     const file = join(temp, "watch-pr.json");
@@ -107,14 +185,18 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
       tars.reviewers.map((rule) => rule.name),
       ["Global Bot", "Org Bot", "Greptile", "TARS review", "Custom Text Bot"],
     );
-    assert.equal(
-      tars.reviewers.find((rule) => rule.name === "Greptile").timeoutSeconds,
-      DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
+    const greptile = tars.reviewers.find((rule) => rule.name === "Greptile");
+    const customTextBot = tars.reviewers.find((rule) => rule.name === "Custom Text Bot");
+    const tarsReview = tars.reviewers.find((rule) => rule.name === "TARS review");
+    const globalBot = tars.reviewers.find((rule) => rule.name === "Global Bot");
+    assert.ok(
+      greptile !== undefined && customTextBot !== undefined && tarsReview !== undefined && globalBot !== undefined,
     );
+    assert.equal(greptile.timeoutSeconds, DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS);
     assert.equal(DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS, 600);
-    assert.equal(tars.reviewers.find((rule) => rule.name === "Custom Text Bot").timeoutSeconds, 180);
-    assert.equal(tars.reviewers.find((rule) => rule.name === "TARS review").timeoutSeconds, 900);
-    assert.equal(tars.reviewers.find((rule) => rule.name === "Global Bot").timeoutSeconds, undefined);
+    assert.equal(customTextBot.timeoutSeconds, 180);
+    assert.equal(tarsReview.timeoutSeconds, 900);
+    assert.equal(globalBot.timeoutSeconds, undefined);
 
     // Missing config file produces empty defaults.
     const empty = loadConfig(join(temp, "missing.json"));
@@ -176,32 +258,35 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
   }
 });
 
-test("ordinary polls slow down at three and ten minutes unless an interval is explicit", () => {
-  for (const [elapsed, seconds] of [
+await test("ordinary polls slow down at three and ten minutes unless an interval is explicit", () => {
+  /** @type {Array<[number, number]>} */
+  const cases = [
     [0, 15],
     [179.9, 15],
     [180, 30],
     [599.9, 30],
     [600, 60],
     [3600, 60],
-  ]) {
-    assert.equal(nextPollAt(elapsed), elapsed + seconds);
+  ];
+  for (const [elapsed, seconds] of cases) {
+    assert.equal(nextPollAt(elapsed, undefined), elapsed + seconds);
     assert.equal(nextPollAt(elapsed, 60), elapsed + 60);
     assert.equal(nextPollAt(elapsed, 10), elapsed + 10);
   }
 });
 
-test("adaptive polling preserves primary reset waits and secondary backoff", () => {
+await test("adaptive polling preserves primary reset waits and secondary backoff", () => {
   const now = 1_000_000;
   const backoff = createRateLimitBackoff({ now: () => now });
-  assert.equal(backoff.onRateLimit({ kind: "primary", notBefore: now + 95_000 }).waitSeconds, 95);
-  assert.equal(backoff.onRateLimit({ kind: "primary", notBefore: now }).waitSeconds, 60);
+  assert.equal(waitSecondsOf(backoff.onRateLimit({ kind: "primary", notBefore: now + 95_000 })), 95);
+  assert.equal(waitSecondsOf(backoff.onRateLimit({ kind: "primary", notBefore: now })), 60);
+  /** @type {RateLimitInfo} */
   const limited = { kind: "secondary", notBefore: now + 45_000 };
-  assert.equal(backoff.onRateLimit(limited).waitSeconds, 45);
-  assert.equal(backoff.onRateLimit(limited).waitSeconds, 90);
+  assert.equal(waitSecondsOf(backoff.onRateLimit(limited)), 45);
+  assert.equal(waitSecondsOf(backoff.onRateLimit(limited)), 90);
 });
 
-test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate-limit backoff", async () => {
+await test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate-limit backoff", async () => {
   const clean = sanitizedEnv({ PATH: "/usr/bin", GH_TOKEN: "a", GITHUB_TOKEN: "b", KEEP: "yes" });
   assert.equal("GH_TOKEN" in clean, false);
   assert.equal("GITHUB_TOKEN" in clean, false);
@@ -251,7 +336,7 @@ test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate
   await assert.rejects(readTogether([Promise.reject(longer), Promise.reject(terminal)]), (error) => error === terminal);
 });
 
-test("gh-client terminates a hung CLI and only marks reads retryable", async (t) => {
+await test("gh-client terminates a hung CLI and only marks reads retryable", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "timed-gh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const executable = join(dir, "gh");
@@ -281,7 +366,7 @@ setTimeout(() => {}, 2000);
     readFileSync(calls, "utf8")
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line).slice(0, 2)),
+      .map((line) => parseJsonArray(line).slice(0, 2)),
     [
       ["api", "repos/acme/app"],
       ["api", "graphql"],
@@ -290,7 +375,7 @@ setTimeout(() => {}, 2000);
   );
 });
 
-test("gh-client does not retry a mutation with an empty CLI response", async (t) => {
+await test("gh-client does not retry a mutation with an empty CLI response", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "empty-gh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const executable = join(dir, "gh");
@@ -303,7 +388,7 @@ test("gh-client does not retry a mutation with an empty CLI response", async (t)
   });
 });
 
-test("Depot subprocesses enforce the request timeout", (t) => {
+await test("Depot subprocesses enforce the request timeout", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "timed-depot-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(
@@ -326,13 +411,13 @@ setTimeout(() => {}, 2000);
       (error) => error instanceof DepotError && /timed out after 400 ms/.test(error.message));
   `,
     ],
-    { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8", timeout: 5000 },
+    { env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` }, encoding: "utf8", timeout: 5000 },
   );
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("gh-client revalidates single-page REST reads with If-None-Match ETags and skips unsafe multi-page caches", async () => {
+await test("gh-client revalidates single-page REST reads with If-None-Match ETags and skips unsafe multi-page caches", async () => {
   const temp = mkdtempSync(join(tmpdir(), "gh-client-etag-"));
   try {
     const queueFile = join(temp, "responses.json");
@@ -363,14 +448,19 @@ process.exit(next.code ?? 0);
       { mode: 0o755 },
     );
 
+    /** @param {readonly Record<string, unknown>[]} responses */
     const queue = (responses) => {
       writeFileSync(queueFile, JSON.stringify(responses));
       writeFileSync(logFile, "");
     };
-    const readCalls = () => readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+    const readCalls = () => readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(parseJsonStringArray);
+    /**
+     * @param {readonly string[]} argv
+     * @returns {string | null}
+     */
     const headerArg = (argv) => {
       const idx = argv.indexOf("-H");
-      return idx === -1 ? null : argv[idx + 1];
+      return idx === -1 ? null : (argv[idx + 1] ?? null);
     };
 
     const client = createGhClient(fakeGh);
@@ -408,6 +498,9 @@ process.exit(next.code ?? 0);
 
     const first = await client.rest(runsPath);
     assert.deepEqual(first, [{ total_count: 1, check_runs: [{ id: 1, status: "in_progress" }] }]);
+    if (!isUnknownArray(first) || !isRecord(first[0]) || !isUnknownArray(first[0].check_runs)) {
+      assert.fail("expected paginated check_runs array");
+    }
     first[0].check_runs.push({ id: 999, status: "mutated" });
 
     const second = await client.rest(runsPath);
@@ -487,7 +580,7 @@ process.exit(next.code ?? 0);
   }
 });
 
-test("threads.mjs parses TARS, Greptile, and Cursor severity tags without matching ordinary prose", () => {
+await test("threads.mjs parses TARS, Greptile, and Cursor severity tags without matching ordinary prose", () => {
   const samples = [
     ["[blocks] Missing authorization guard", "blocks"],
     ["**blocks** — Missing authorization guard", "blocks"],
@@ -585,7 +678,7 @@ test("threads.mjs parses TARS, Greptile, and Cursor severity tags without matchi
   assert.equal(normalized.line, 19);
 });
 
-test("normalizeThread merges rootComment + comments(last:20) without dropping root metadata on >20-comment threads", () => {
+await test("normalizeThread merges rootComment + comments(last:20) without dropping root metadata on >20-comment threads", () => {
   const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const old = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
   const root = {
@@ -636,6 +729,9 @@ test("normalizeThread merges rootComment + comments(last:20) without dropping ro
   assert.equal(longThread.url, "https://github.com/o/r/pull/1#discussion_r1001");
   assert.equal(longThread.commentCount, 25);
   assert.equal(longThread.comments.length, 21);
+  if (longThread.latestComment === null) {
+    assert.fail("expected latestComment");
+  }
   assert.equal(longThread.latestComment.id, "PRRC_25");
   assert.equal(longThread.latestComment.author, "tars-reviewer");
   assert.equal(longThread.latestComment.severity, "blocks");
@@ -687,7 +783,7 @@ test("normalizeThread merges rootComment + comments(last:20) without dropping ro
   );
 });
 
-test("unaddressedIssueComments skips automated Linear linkback and TARS summary bot comments", () => {
+await test("unaddressedIssueComments skips automated Linear linkback and TARS summary bot comments", () => {
   const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const linearLinkback = normalizeIssueComment(
     {
@@ -768,7 +864,8 @@ test("unaddressedIssueComments skips automated Linear linkback and TARS summary 
   );
 });
 
-test("reviewTexts reuses GraphQL issue comments without the issues comments REST call", async () => {
+await test("reviewTexts reuses GraphQL issue comments without the issues comments REST call", async () => {
+  /** @type {string[]} */
   const requests = [];
   const review = {
     user: { login: "reviewer[bot]" },
@@ -777,12 +874,29 @@ test("reviewTexts reuses GraphQL issue comments without the issues comments REST
     commit_id: "abc123",
     html_url: "https://example.test/review/1",
   };
+  /** @type {GhClient} */
   const client = {
+    executable: "gh-fake",
+    async run() {
+      throw new Error("unexpected run call");
+    },
+    async json() {
+      throw new Error("unexpected json call");
+    },
     async rest(path) {
       requests.push(path);
-      if (path === "repos/acme/app/pulls/7/reviews?per_page=100") return [[review]];
+      if (path === "repos/acme/app/pulls/7/reviews?per_page=100") {
+        return [[review]];
+      }
       throw new Error(`unexpected REST read: ${path}`);
     },
+    async text() {
+      throw new Error("unexpected text call");
+    },
+    async graphql() {
+      throw new Error("unexpected graphql call");
+    },
+    close() {},
   };
   const github = createGitHub(client);
   const pr = { owner: "acme", repo: "app", number: 7 };
@@ -843,7 +957,7 @@ test("reviewTexts reuses GraphQL issue comments without the issues comments REST
   ]);
 });
 
-test("unaddressedIssueComments precomputes normalized comment text for large threads", () => {
+await test("unaddressedIssueComments precomputes normalized comment text for large threads", () => {
   const count = 160;
   const comments = [];
   const base = Date.UTC(2026, 0, 1);
@@ -889,16 +1003,21 @@ test("unaddressedIssueComments precomputes normalized comment text for large thr
   }
   const out = unaddressedIssueComments(comments, { prAuthor: "fitchmultz" });
   assert.equal(out.length, count - 1);
-  assert.equal(out[0].id, "IC_t_1");
+  assert.equal(out[0]?.id, "IC_t_1");
 });
 
-test("reviewerStates preserves check run links on failed and skipped reviewer checks", () => {
+await test("reviewerStates preserves check run links on failed and skipped reviewer checks", () => {
   const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const rules = [{ name: "TARS review", check: "TARS review" }];
   const failed = reviewerStates(rules, {
     head,
     checks: [
-      { name: "TARS review", state: "failed", detail: "failure", link: "https://github.com/workos/alto/runs/111" },
+      makeCheck({
+        name: "TARS review",
+        state: "failed",
+        detail: "failure",
+        link: "https://github.com/workos/alto/runs/111",
+      }),
     ],
     texts: [],
   });
@@ -913,7 +1032,12 @@ test("reviewerStates preserves check run links on failed and skipped reviewer ch
   const skipped = reviewerStates(rules, {
     head,
     checks: [
-      { name: "TARS review", state: "skipped", detail: "neutral", link: "https://github.com/workos/alto/runs/222" },
+      makeCheck({
+        name: "TARS review",
+        state: "skipped",
+        detail: "neutral",
+        link: "https://github.com/workos/alto/runs/222",
+      }),
     ],
     texts: [],
   });
@@ -927,7 +1051,7 @@ test("reviewerStates preserves check run links on failed and skipped reviewer ch
   ]);
 });
 
-test("partitionChecks protects required and reviewer checks under --required-checks-only and fails closed otherwise", () => {
+await test("partitionChecks protects required and reviewer checks under --required-checks-only and fails closed otherwise", () => {
   assert.equal(
     matchesReviewerCheckName({ name: "TARS review", workflow: null }, "TARS review", "readonly-main-followup"),
     true,
@@ -950,11 +1074,11 @@ test("partitionChecks protects required and reviewer checks under --required-che
   );
 
   const checks = [
-    { name: "CI / required", workflow: null, state: "pending", detail: "in_progress" },
-    { name: "TARS review", workflow: null, state: "failed", detail: "cancelled" },
-    { name: "Deploy to Production", workflow: "Build & Deploy", state: "pending", detail: "waiting" },
-    { name: "Canary", workflow: null, state: "failed", detail: "cancelled" },
-    { name: "Staging", workflow: null, state: "failed", detail: "timed_out" },
+    makeCheck({ name: "CI / required", workflow: null, state: "pending", detail: "in_progress" }),
+    makeCheck({ name: "TARS review", workflow: null, state: "failed", detail: "cancelled" }),
+    makeCheck({ name: "Deploy to Production", workflow: "Build & Deploy", state: "pending", detail: "waiting" }),
+    makeCheck({ name: "Canary", workflow: null, state: "failed", detail: "cancelled" }),
+    makeCheck({ name: "Staging", workflow: null, state: "failed", detail: "timed_out" }),
   ];
   const buckets = partitionChecks(checks, {
     required: ["CI / required"],
@@ -977,8 +1101,13 @@ test("partitionChecks protects required and reviewer checks under --required-che
   // Stacked-PR reviewer check `TARS review (<baseRef>)` and optionalChecks work together while staying fail-closed.
   const stackedBuckets = partitionChecks(
     [
-      { name: "TARS review (readonly-main-followup)", workflow: null, state: "pending", detail: "in_progress" },
-      { name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" },
+      makeCheck({
+        name: "TARS review (readonly-main-followup)",
+        workflow: null,
+        state: "pending",
+        detail: "in_progress",
+      }),
+      makeCheck({ name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" }),
     ],
     {
       required: [],
@@ -996,8 +1125,13 @@ test("partitionChecks protects required and reviewer checks under --required-che
 
   const stackedOptional = partitionChecks(
     [
-      { name: "TARS review (readonly-main-followup)", workflow: null, state: "pending", detail: "in_progress" },
-      { name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" },
+      makeCheck({
+        name: "TARS review (readonly-main-followup)",
+        workflow: null,
+        state: "pending",
+        detail: "in_progress",
+      }),
+      makeCheck({ name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" }),
     ],
     {
       required: [],

@@ -20,7 +20,7 @@ for (;;) {
   await session.waitForIdle();
   const work = await session.getBackgroundWork();
   if (session.isIdle && !session.isSettling && work.length === 0) break;
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 const finalText = session.getLastAssistantText();
 ```

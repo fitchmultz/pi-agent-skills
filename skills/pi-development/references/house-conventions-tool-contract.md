@@ -20,14 +20,14 @@ The system prompt and active tool declarations occupy model context even when a 
 - A tool name is `snake_case`. Never rename a released tool. Withdraw it with `exposure: "hidden"`.
 - A new package with several tools that belong together gives them one prefix.
 
-| Slot | Put here | Do not put here |
-| --- | --- | --- |
-| `description` | What the tool does, what a call changes and what it leaves alone, and the limits that the model needs to read the result | When to prefer another tool. Field details. |
-| Parameter `description` | That field only: meaning, unit, default, limit | Workflow |
-| `promptSnippet` | One line for the `<tools>` section: an imperative phrase with a capital first letter and no final period | An instruction |
-| `promptGuidelines` | Rules about the choice between tools or the order of calls. Each line names its tool and stands alone. | What a field means |
-| Prompt section | Text that is not about one tool, such as a mode. Or a tool guide that is too long for guidelines, under the rule in [Exposure](#exposure). | A copy of the description |
-| Documents or a skill | Workflows, examples, troubleshooting | |
+| Slot                    | Put here                                                                                                                                   | Do not put here                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| `description`           | What the tool does, what a call changes and what it leaves alone, and the limits that the model needs to read the result                   | When to prefer another tool. Field details. |
+| Parameter `description` | That field only: meaning, unit, default, limit                                                                                             | Workflow                                    |
+| `promptSnippet`         | One line for the `<tools>` section: an imperative phrase with a capital first letter and no final period                                   | An instruction                              |
+| `promptGuidelines`      | Rules about the choice between tools or the order of calls. Each line names its tool and stands alone.                                     | What a field means                          |
+| Prompt section          | Text that is not about one tool, such as a mode. Or a tool guide that is too long for guidelines, under the rule in [Exposure](#exposure). | A copy of the description                   |
+| Documents or a skill    | Workflows, examples, troubleshooting                                                                                                       |                                             |
 
 Pi puts `promptGuidelines` in the `<rules>` section only while the tool is declared, and drops a line that is already there. Under a custom system prompt Pi builds no `<tools>` and no `<rules>` section.
 

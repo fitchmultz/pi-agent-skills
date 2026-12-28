@@ -21,16 +21,16 @@ Only after those pass should gradients, shadows, glow, texture, icons, or decora
 
 Record these decisions before laying out nodes:
 
-| Decision | What to specify |
-|---|---|
-| Visual question | The one relationship or story the image must make easy to see |
-| Reader and destination | README, chat, document, presentation, wall display, or another context |
-| Display width | Exact width when known; otherwise use the 980px review default |
-| Reading order | Left to right, top to bottom, radial, or staged |
-| Frame | Target aspect ratio and whether the view should split |
-| Hierarchy | Primary subject, supporting modules, annotations, and status |
-| Lanes | Entry, cross-boundary, convergence, success, failure, and publication routes |
-| Typography floor | Smallest text that may carry material meaning at destination width |
+| Decision               | What to specify                                                              |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| Visual question        | The one relationship or story the image must make easy to see                |
+| Reader and destination | README, chat, document, presentation, wall display, or another context       |
+| Display width          | Exact width when known; otherwise use the 980px review default               |
+| Reading order          | Left to right, top to bottom, radial, or staged                              |
+| Frame                  | Target aspect ratio and whether the view should split                        |
+| Hierarchy              | Primary subject, supporting modules, annotations, and status                 |
+| Lanes                  | Entry, cross-boundary, convergence, success, failure, and publication routes |
+| Typography floor       | Smallest text that may carry material meaning at destination width           |
 
 If the contract cannot fit without shrinking meaningful text, reflow or split the view.
 
@@ -83,16 +83,16 @@ D2 0.12+ includes open-source `tala` alongside `elk` and `dagre`. TALA has been 
 
 ### D2 palette
 
-| Role | Fill | Stroke/text accent |
-|---|---:|---:|
-| Primary subject | `#172554` | `#3b82f6` or `#60a5fa` |
-| Secondary component | `#3f1d2e` | `#f472b6` |
-| External actor/system | `#312e1b` | `#f59e0b` |
-| Transport or data | `#164e63` | `#22d3ee` |
+| Role                    |                   Fill |     Stroke/text accent |
+| ----------------------- | ---------------------: | ---------------------: |
+| Primary subject         |              `#172554` | `#3b82f6` or `#60a5fa` |
+| Secondary component     |              `#3f1d2e` |              `#f472b6` |
+| External actor/system   |              `#312e1b` |              `#f59e0b` |
+| Transport or data       |              `#164e63` |              `#22d3ee` |
 | Success or active state | `#052e16` or `#14532d` | `#22c55e` or `#86efac` |
-| Policy or note | `#3f3f46` | `#a1a1aa` |
-| Failure or risk | `#451a2b` | `#ef4444` or `#fca5a5` |
-| Boundary or panel | `#0f172a` or `#111827` | `#475569` |
+| Policy or note          |              `#3f3f46` |              `#a1a1aa` |
+| Failure or risk         |              `#451a2b` | `#ef4444` or `#fca5a5` |
+| Boundary or panel       | `#0f172a` or `#111827` |              `#475569` |
 
 ### Boundary ports
 
@@ -157,15 +157,15 @@ second -> third: { style.opacity: 0 }
 
 ## D2 failure signatures
 
-| Render symptom | Likely cause | Structural response |
-|---|---|---|
-| Ultra-wide ribbon | Nested cross-container edges or too many columns under ELK | Use local boundary ports, stack phases, reduce columns, or switch composition |
-| Extremely tall sequence | Long notes, too many events, or group-label pressure | Shorten notes, split phases, reduce actors/events, or use SVG-native signal sequence |
-| Fan-in edges cross several cards | Deep nested targets and one distant hub | Add aligned convergence nodes or local lanes |
-| Outer label clipped | Container title on the canvas edge | Use an internal headline node or add measured margin |
-| Unexpected panel order | Column-major grid fill or disconnected objects | Verify declaration order, use `grid-rows`, or add invisible ordering edges |
-| Long label pinched | Semantic queue, database, or cylinder geometry | Shorten the label or use a rounded rectangle with a role label |
-| Nested direction ignored | ELK and Dagre support global direction, not independent per-container directions | Use explicit grid rows/columns, compatible root direction, or TALA when available |
+| Render symptom                   | Likely cause                                                                     | Structural response                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Ultra-wide ribbon                | Nested cross-container edges or too many columns under ELK                       | Use local boundary ports, stack phases, reduce columns, or switch composition        |
+| Extremely tall sequence          | Long notes, too many events, or group-label pressure                             | Shorten notes, split phases, reduce actors/events, or use SVG-native signal sequence |
+| Fan-in edges cross several cards | Deep nested targets and one distant hub                                          | Add aligned convergence nodes or local lanes                                         |
+| Outer label clipped              | Container title on the canvas edge                                               | Use an internal headline node or add measured margin                                 |
+| Unexpected panel order           | Column-major grid fill or disconnected objects                                   | Verify declaration order, use `grid-rows`, or add invisible ordering edges           |
+| Long label pinched               | Semantic queue, database, or cylinder geometry                                   | Shorten the label or use a rounded rectangle with a role label                       |
+| Nested direction ignored         | ELK and Dagre support global direction, not independent per-container directions | Use explicit grid rows/columns, compatible root direction, or TALA when available    |
 
 The [D2 layout documentation](https://d2lang.com/tour/layouts/#directions-per-container-tala-only) describes the per-container direction limitation. Check the installed engine before attributing an observed layout problem to an old D2 release.
 

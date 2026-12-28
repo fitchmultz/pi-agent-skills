@@ -46,8 +46,6 @@ performance.now = () => origPerfNow() + (harnessStorage.getStore()?.offsetMs ?? 
 Date.now = () => origDateNow() + (harnessStorage.getStore()?.offsetMs ?? 0);
 
 /**
- * @param {Uint8Array | string} chunk
-/**
  * @param {string | Uint8Array} chunk
  * @param {BufferEncoding | ((err?: Error | null) => void) | undefined} encoding
  * @param {((err?: Error | null) => void) | undefined} callback
@@ -237,9 +235,9 @@ function hookedSpawn(command, args = [], options = {}) {
 
 /**
  * @param {string} command
- * @param {readonly string[] | ((error: Error | null, stdout: string, stderr: string) => void)} [args]
- * @param {import("node:child_process").ExecFileOptions | ((error: Error | null, stdout: string, stderr: string) => void)} [options]
- * @param {((error: Error | null, stdout: string, stderr: string) => void)} [callback]
+ * @param {readonly string[] | ((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [args]
+ * @param {import("node:child_process").ExecFileOptions | ((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [options]
+ * @param {((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [callback]
  */
 function hookedExecFile(command, args, options, callback) {
   /** @type {readonly string[]} */
@@ -260,11 +258,7 @@ function hookedExecFile(command, args, options, callback) {
   const handlerOptions = { ...normalizedOptions };
   if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
     if (cb !== undefined) {
-      /** @type {(error: Error | null, stdout: string, stderr: string) => void} */
-      const execCb = cb;
-      return realChildProcess.execFile(command, normalizedArgs, normalizedOptions ?? {}, (err, stdout, stderr) => {
-        execCb(err, String(stdout), String(stderr));
-      });
+      return realChildProcess.execFile(command, normalizedArgs, normalizedOptions ?? {}, cb);
     }
     return normalizedOptions !== undefined
       ? realChildProcess.execFile(command, normalizedArgs, normalizedOptions, undefined)
@@ -299,13 +293,13 @@ function hookedExecFile(command, args, options, callback) {
 
 /**
  * @param {string} command
- * @param {readonly string[] | Record<string, unknown>} [args]
- * @param {Record<string, unknown>} [options]
+ * @param {readonly string[] | import("node:child_process").ExecFileOptions} [args]
+ * @param {import("node:child_process").ExecFileOptions} [options]
  */
 async function hookedExecFileAsync(command, args = [], options = {}) {
   /** @type {readonly string[]} */
   const normalizedArgs = Array.isArray(args) ? args : [];
-  /** @type {Record<string, unknown>} */
+  /** @type {import("node:child_process").ExecFileOptions} */
   let normalizedOptions = {};
   if (Array.isArray(args)) {
     normalizedOptions = options;
@@ -313,14 +307,16 @@ async function hookedExecFileAsync(command, args = [], options = {}) {
     normalizedOptions = args;
   }
   const handler = harnessStorage.getStore()?.cliHandler;
-  if (!handler || !handler.accept(command, normalizedArgs, normalizedOptions)) {
-    return realExecFileAsync(command, normalizedArgs, { ...normalizedOptions, encoding: "utf8" });
+  /** @type {Record<string, unknown>} */
+  const handlerOptions = { ...normalizedOptions };
+  if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
+    return realExecFileAsync(command, normalizedArgs, normalizedOptions);
   }
   const {
     code = 0,
     stdout = "",
     stderr = "",
-  } = await handler.invoke(command, normalizedArgs, normalizedOptions, undefined);
+  } = await handler.invoke(command, normalizedArgs, handlerOptions, undefined);
   if (code !== 0) {
     throw Object.assign(new Error(`Command failed: ${command} ${normalizedArgs.join(" ")}\n${stderr}`), {
       code,

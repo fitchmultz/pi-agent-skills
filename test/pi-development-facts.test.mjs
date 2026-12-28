@@ -112,28 +112,144 @@ const notHostNames = new Map(
 // ---------------------------------------------------------------------------------------------
 // The host
 
+/**
+ * @typedef {"name" | "doc" | "schema" | "subpath"} FactKind
+ * @typedef {{ kind: "subpath", key: string, packageName: string, subpath: string, text: string }} SubpathFact
+ * @typedef {{ kind: "doc" | "schema" | "name", key: string, text: string }} GeneralFact
+ * @typedef {SubpathFact | GeneralFact} RawFact
+ * @typedef {RawFact & { mentions: string[], marked: string[] }} SkillFact
+ * @typedef {{ flavor: "official" | "fork", packageDir: string, version: string, title: string, selectedBy: string }} SelectedHost
+ * @typedef {{
+ *   name: string,
+ *   version?: string,
+ *   dependencies?: Record<string, string>,
+ *   exports?: Record<string, unknown>,
+ *   engines?: { node?: string },
+ * }} PackageManifest
+ * @typedef {{ dir: string, manifest: PackageManifest }} HostPackage
+ * @typedef {{
+ *   packages: Map<string, HostPackage>,
+ *   declared: Set<string>,
+ *   quoted: Set<string>,
+ *   constants: Set<string>,
+ *   settings: Set<string>,
+ *   configuration: Set<string>,
+ *   docs: Map<string, Set<string>>,
+ *   schemaFiles: Set<string>,
+ *   searched: Record<FactKind, string>,
+ * }} HostFacts
+ */
+
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+function compareStrings(a, b) {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string}
+ */
+function expectString(value, label) {
+  assert.equal(typeof value, "string", `${label} must be a string`);
+  if (typeof value !== "string") {
+    assert.fail(`${label} must be a string`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} raw
+ * @param {string} file
+ * @returns {PackageManifest}
+ */
+function parsePackageManifest(raw, file) {
+  assert.ok(isRecord(raw), `${file} must contain a JSON object`);
+  /** @type {PackageManifest} */
+  const manifest = { name: expectString(raw.name, `${file} name`) };
+  if (typeof raw.version === "string") {
+    manifest.version = raw.version;
+  }
+  if (isRecord(raw.dependencies)) {
+    /** @type {Record<string, string>} */
+    const dependencies = {};
+    for (const [key, value] of Object.entries(raw.dependencies)) {
+      dependencies[key] = expectString(value, `${file} dependencies.${key}`);
+    }
+    manifest.dependencies = dependencies;
+  }
+  if (isRecord(raw.exports)) {
+    manifest.exports = raw.exports;
+  }
+  if (isRecord(raw.engines)) {
+    /** @type {{ node?: string }} */
+    const engines = {};
+    if (typeof raw.engines.node === "string") {
+      engines.node = raw.engines.node;
+    }
+    manifest.engines = engines;
+  }
+  return manifest;
+}
+
+/**
+ * @param {string} file
+ * @returns {PackageManifest}
+ */
+function readManifest(file) {
+  return parsePackageManifest(JSON.parse(readFileSync(file, "utf8")), file);
+}
+
 // The shared qualifier (scripts/qualify.mjs in fitchmultz/.github) sets PI_COMPAT_HOST to
 // "official" or "fork" and PI_HOST_INDEX to that host's SDK. A plain `npm test` sets neither:
 // the host is then the development SDK, which package.json pins to the stamp's official release.
+/** @returns {SelectedHost} */
 function selectHost() {
   const given = process.env.PI_COMPAT_HOST;
-  const flavor = given ?? (process.env.PI_HOST_INDEX ? undefined : "official");
+  const hasHostIndex = process.env.PI_HOST_INDEX !== undefined && process.env.PI_HOST_INDEX !== "";
+  const flavor = given ?? (hasHostIndex ? undefined : "official");
   assert.ok(
     flavor === "official" || flavor === "fork",
     `PI_HOST_INDEX selects a host, so PI_COMPAT_HOST must say which one: "official" or "fork". It is ${JSON.stringify(given)}.`,
   );
-  const index = process.env.PI_HOST_INDEX ? pathToFileURL(process.env.PI_HOST_INDEX).href : import.meta.resolve(sdk);
+  const hostIndex = process.env.PI_HOST_INDEX;
+  const index = hostIndex !== undefined && hostIndex !== "" ? pathToFileURL(hostIndex).href : import.meta.resolve(sdk);
   const packageDir = realpathSync(fileURLToPath(new URL("..", index)));
-  const { version } = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8"));
+  const manifestPath = path.join(packageDir, "package.json");
+  const { version } = readManifest(manifestPath);
+  assert.ok(version !== undefined, `${manifestPath} must declare a string version`);
   return {
     flavor,
     packageDir,
     version,
     title: `${flavor === "fork" ? "the fork" : "official Pi"} ${version}`,
-    selectedBy: given ? `PI_COMPAT_HOST=${given}` : "the development SDK of a plain local run",
+    selectedBy:
+      given !== undefined && given !== "" ? `PI_COMPAT_HOST=${given}` : "the development SDK of a plain local run",
   };
 }
 
+/**
+ * @param {string} heading
+ * @returns {string}
+ */
 const slug = (heading) =>
   heading
     .trim()
@@ -141,38 +257,55 @@ const slug = (heading) =>
     .replace(/[^\p{L}\p{N} _-]/gu, "")
     .replaceAll(" ", "-");
 
-/** Everything the check compares the skill with: what the host package and its Pi dependencies ship. */
+/**
+ * Everything the check compares the skill with: what the host package and its Pi dependencies ship.
+ * @param {SelectedHost} selected
+ * @returns {HostFacts}
+ */
 function readHost({ packageDir }) {
   // The coding agent, every @earendil-works package it depends on, and the TypeBox it bundles.
+  /** @type {Map<string, HostPackage>} */
   const packages = new Map();
+  /** @param {string} dir */
   const visit = (dir) => {
-    const manifest = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-    if (packages.has(manifest.name)) return;
+    const manifest = readManifest(path.join(dir, "package.json"));
+    if (packages.has(manifest.name)) {
+      return;
+    }
     packages.set(manifest.name, { dir, manifest });
     for (const name of Object.keys(manifest.dependencies ?? {})) {
-      if (!name.startsWith("@earendil-works/") && name !== "typebox") continue;
+      if (!name.startsWith("@earendil-works/") && name !== "typebox") {
+        continue;
+      }
       const found = findPackageJSON(name, pathToFileURL(path.join(dir, "package.json")));
-      assert.ok(found, `${manifest.name} depends on ${name}, which is not installed beside ${dir}`);
+      assert.ok(found !== undefined, `${manifest.name} depends on ${name}, which is not installed beside ${dir}`);
       visit(path.dirname(found));
     }
   };
   visit(packageDir);
 
+  /** @type {Set<string>} */
   const declared = new Set();
+  /** @type {Set<string>} */
   const quoted = new Set();
+  /** @type {Set<string>} */
   const constants = new Set();
   let declarationFiles = 0;
   let codeFiles = 0;
   for (const [name, { dir }] of packages) {
-    for (const file of readdirSync(dir, { recursive: true })) {
+    for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
       // Bundles repeat the modules beside them and add third-party code.
-      if (/(^|[\\/])(node_modules|bundle|bun)[\\/]/.test(file)) continue;
+      if (/(^|[\\/])(node_modules|bundle|bun)[\\/]/.test(file)) {
+        continue;
+      }
       if (/\.d\.[mc]?ts$/.test(file)) {
         declarationFiles += 1;
         const text = readFileSync(path.join(dir, file), "utf8")
           .replace(/\/\*[\s\S]*?\*\//g, " ")
           .replace(/(^|[^:])\/\/.*$/gm, "$1");
-        for (const [found] of text.matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(found);
+        for (const [found] of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+          declared.add(found);
+        }
       } else if (/\.[mc]?js$/.test(file) && name.startsWith("@earendil-works/")) {
         // Code holds what declarations do not: tool names and wire values as whole quoted strings,
         // and environment variables and constants as upper-case identifiers.
@@ -180,8 +313,11 @@ function readHost({ packageDir }) {
         for (const [, , string, constant] of readFileSync(path.join(dir, file), "utf8").matchAll(
           /(["'])([A-Za-z_]\w*)\1|\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g,
         )) {
-          if (string) quoted.add(string);
-          else constants.add(constant);
+          if (string !== undefined && string !== "") {
+            quoted.add(string);
+          } else if (constant !== undefined && constant !== "") {
+            constants.add(constant);
+          }
         }
       }
     }
@@ -191,30 +327,45 @@ function readHost({ packageDir }) {
   const schemaFiles = existsSync(schemaDir)
     ? readdirSync(schemaDir).filter((file) => file.endsWith(".schema.json"))
     : [];
+  /**
+   * @param {string} file
+   * @returns {Set<string>}
+   */
   const propertyNames = (file) => {
+    /** @type {Set<string>} */
     const names = new Set();
+    /**
+     * @param {unknown} value
+     * @param {boolean} inProperties
+     */
     const walk = (value, inProperties) => {
-      if (value === null || typeof value !== "object") return;
+      if (value === null || typeof value !== "object") {
+        return;
+      }
       for (const [key, child] of Object.entries(value)) {
-        if (inProperties) names.add(key);
+        if (inProperties) {
+          names.add(key);
+        }
         walk(child, !inProperties && key === "properties");
       }
     };
     walk(JSON.parse(readFileSync(path.join(schemaDir, file), "utf8")), false);
     return names;
   };
+  /** @type {Set<string>} */
   const settings = schemaFiles.includes("settings.schema.json") ? propertyNames("settings.schema.json") : new Set();
   const configuration = new Set(schemaFiles.flatMap((file) => [...propertyNames(file)]));
 
   const docsDir = path.join(packageDir, "docs");
+  /** @type {Map<string, Set<string>>} */
   const docs = new Map(
     (existsSync(docsDir) ? readdirSync(docsDir) : [])
       .filter((file) => file.endsWith(".md"))
       .map((file) => [
         `docs/${file}`,
         new Set(
-          [...readFileSync(path.join(docsDir, file), "utf8").matchAll(/^#{1,6} +(.+)$/gm)].map(([, heading]) =>
-            slug(heading),
+          [...readFileSync(path.join(docsDir, file), "utf8").matchAll(/^#{1,6} +(.+)$/gm)].flatMap(([, heading]) =>
+            heading === undefined ? [] : [slug(heading)],
           ),
         ),
       ]),
@@ -239,20 +390,15 @@ function readHost({ packageDir }) {
   };
 }
 
-/** The kind of fact that the host holds `fact` as; undefined when the host does not have it. */
-function heldAs(host, { kind, key, packageName, subpath }) {
-  if (kind === "subpath") {
-    const target = host.packages.get(packageName)?.manifest.exports?.[subpath];
-    return target != null ? "package subpath" : undefined;
-  }
-  if (kind === "schema") return host.schemaFiles.has(key.slice("schemas/".length)) ? "schema file" : undefined;
-  if (kind === "doc") {
-    const [file, anchor] = key.split("#");
-    if (!host.docs.has(file)) return undefined;
-    if (anchor === undefined) return "documentation file";
-    return host.docs.get(file).has(anchor) ? "documentation heading" : undefined;
-  }
+/**
+ * The kind of fact that the host holds a name fact as; undefined when the host does not have it.
+ * @param {HostFacts} host
+ * @param {string} key
+ * @returns {string | undefined}
+ */
+function heldNameAs(host, key) {
   // `Prefix*` cites the names that start with the prefix.
+  /** @type {(names: Set<string>) => boolean} */
   const has = key.endsWith("*")
     ? (names) => [...names].some((name) => name.startsWith(key.slice(0, -1)))
     : (names) => names.has(key);
@@ -261,11 +407,49 @@ function heldAs(host, { kind, key, packageName, subpath }) {
       ? "environment variable or constant"
       : undefined;
   }
-  if (has(host.settings)) return "setting name";
-  if (has(host.declared)) return "declared name";
-  if (has(host.configuration)) return "configuration key";
-  if (has(host.quoted)) return "tool name or wire value";
-  return undefined;
+  if (has(host.settings)) {
+    return "setting name";
+  }
+  if (has(host.declared)) {
+    return "declared name";
+  }
+  if (has(host.configuration)) {
+    return "configuration key";
+  }
+  if (has(host.quoted)) {
+    return "tool name or wire value";
+  }
+  return;
+}
+
+/**
+ * The kind of fact that the host holds `fact` as; undefined when the host does not have it.
+ * @param {HostFacts} host
+ * @param {RawFact} fact
+ * @returns {string | undefined}
+ */
+function heldAs(host, fact) {
+  if (fact.kind === "subpath") {
+    const exportsMap = host.packages.get(fact.packageName)?.manifest.exports;
+    const target =
+      exportsMap !== undefined && Object.hasOwn(exportsMap, fact.subpath) ? exportsMap[fact.subpath] : undefined;
+    return target !== undefined && target !== null ? "package subpath" : undefined;
+  }
+  const { kind, key } = fact;
+  if (kind === "schema") {
+    return host.schemaFiles.has(key.slice("schemas/".length)) ? "schema file" : undefined;
+  }
+  if (kind === "doc") {
+    const [file, anchor] = key.split("#");
+    if (file === undefined || !host.docs.has(file)) {
+      return;
+    }
+    if (anchor === undefined) {
+      return "documentation file";
+    }
+    return host.docs.get(file)?.has(anchor) === true ? "documentation heading" : undefined;
+  }
+  return heldNameAs(host, key);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -277,15 +461,22 @@ const namePath = new RegExp(`^(?:await |new )?(${word}(?:\\.${word})*)(\\*)?(?:\
 const fileName = /\.(?:md|json|jsonl|ts|tsx|js|mjs|cjs|ya?ml|toml|sh|py|tgz|txt|log|lock)$/;
 // camelCase, PascalCase, and names with an underscore. A plain lowercase word or an acronym is also
 // an English word or a keyword, so finding it in a host proves nothing.
+/**
+ * @param {string} name
+ * @returns {boolean}
+ */
 const distinctive = (name) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) || /^[A-Z][a-z]/.test(name);
 
 /**
  * The facts that one code span cites. `markable` is the fact that a fork-only mark after the span
  * covers: the heading of a documentation link, else the one file, else the last name of a path.
+ * @param {string} span
+ * @returns {{ facts: RawFact[], markable?: RawFact | undefined }}
  */
 function citedFacts(span) {
   const entry = /^(@earendil-works\/pi-(?:coding-agent|tui))(\/[\w./-]+)$/.exec(span);
-  if (entry) {
+  if (entry !== null && entry[1] !== undefined && entry[2] !== undefined) {
+    /** @type {SubpathFact} */
     const fact = {
       kind: "subpath",
       key: span,
@@ -296,39 +487,57 @@ function citedFacts(span) {
     return { facts: [fact], markable: fact };
   }
   const doc = /^(docs\/[\w.-]+\.md)(#[\w-]+)?$/.exec(span);
-  if (doc) {
+  if (doc !== null && doc[1] !== undefined) {
+    /** @type {GeneralFact[]} */
     const facts = [{ kind: "doc", key: doc[1], text: `the file ${doc[1]}` }];
-    if (doc[2]) facts.push({ kind: "doc", key: doc[1] + doc[2], text: `the heading ${doc[2]} in ${doc[1]}` });
+    if (doc[2] !== undefined && doc[2] !== "") {
+      facts.push({ kind: "doc", key: doc[1] + doc[2], text: `the heading ${doc[2]} in ${doc[1]}` });
+    }
     return { facts, markable: facts.at(-1) };
   }
   const schema = /^schemas\/(?:\{([\w,-]+)\}|([\w-]+))\.schema\.json$/.exec(span);
-  if (schema) {
-    const facts = (schema[1] ?? schema[2])
-      .split(",")
-      .map((name) => `schemas/${name}.schema.json`)
-      .map((key) => ({ kind: "schema", key, text: `the file ${key}` }));
-    return { facts, markable: facts.length === 1 ? facts[0] : undefined };
+  if (schema !== null) {
+    const rawNames = schema[1] ?? schema[2];
+    if (rawNames !== undefined) {
+      /** @type {GeneralFact[]} */
+      const facts = rawNames
+        .split(",")
+        .map((name) => `schemas/${name}.schema.json`)
+        .map((key) => ({ kind: "schema", key, text: `the file ${key}` }));
+      return { facts, markable: facts.length === 1 ? facts[0] : undefined };
+    }
   }
   const name = namePath.exec(span);
-  if (!name || fileName.test(name[1])) return { facts: [] };
+  if (name === null || name[1] === undefined || fileName.test(name[1])) {
+    return { facts: [] };
+  }
   const parts = name[1].split(".");
-  if (name[2]) parts.push(`${parts.pop()}*`);
+  if (name[2] !== undefined && name[2] !== "") {
+    const last = parts.pop();
+    if (last !== undefined) {
+      parts.push(`${last}*`);
+    }
+  }
+  /** @type {GeneralFact[]} */
   const facts = parts.filter(distinctive).map((key) => ({
     kind: "name",
     key,
     text: key.endsWith("*") ? `a name that starts with ${key.slice(0, -1)}` : `the name ${key}`,
   }));
-  return { facts, markable: distinctive(parts.at(-1)) ? facts.at(-1) : undefined };
+  const tail = parts.at(-1);
+  return { facts, markable: tail !== undefined && distinctive(tail) ? facts.at(-1) : undefined };
 }
 
 /** Every fact that the skill's Markdown cites outside fenced code, with each line that cites it. */
 function readSkill() {
+  /** @type {Map<string, SkillFact>} */
   const facts = new Map();
+  /** @type {string[]} */
   const misplacedMarks = [];
-  const files = readdirSync(path.join(root, skillDir), { recursive: true })
+  const files = readdirSync(path.join(root, skillDir), { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".md"))
     .map((file) => `${skillDir}/${file.split(path.sep).join("/")}`)
-    .sort();
+    .sort(compareStrings);
   for (const file of files) {
     let fenced = false;
     readFileSync(path.join(root, file), "utf8")
@@ -339,44 +548,73 @@ function readSkill() {
           fenced = !fenced;
           return;
         }
-        if (fenced) return;
+        if (fenced) {
+          return;
+        }
         let attached = 0;
         for (const [, span, mark] of line.matchAll(/`([^`]+)`(<!-- fork-only -->)?/g)) {
+          if (span === undefined) {
+            continue;
+          }
           const cited = citedFacts(span);
           const mention = `${at}: \`${span}\``;
-          if (mark) attached += 1;
-          if (mark && !cited.markable) misplacedMarks.push(`${mention}: the mark covers no fact that this check reads`);
+          const hasMark = mark !== undefined && mark !== "";
+          if (hasMark) {
+            attached += 1;
+          }
+          if (hasMark && cited.markable === undefined) {
+            misplacedMarks.push(`${mention}: the mark covers no fact that this check reads`);
+          }
           for (const fact of cited.facts) {
             const entry = facts.get(fact.key) ?? { ...fact, mentions: [], marked: [] };
             facts.set(fact.key, entry);
             entry.mentions.push(mention);
-            if (mark && fact === cited.markable) entry.marked.push(mention);
+            if (hasMark && fact === cited.markable) {
+              entry.marked.push(mention);
+            }
           }
         }
-        if (line.split(forkOnlyMark).length - 1 !== attached)
+        if (line.split(forkOnlyMark).length - 1 !== attached) {
           misplacedMarks.push(`${at}: a mark does not directly follow a code span`);
+        }
       });
   }
   return { files, facts: [...facts.values()], misplacedMarks };
 }
 
-/** The bundled versions in the Component table of the hazards reference, each with the host's value. */
+/**
+ * The bundled versions in the Component table of the hazards reference, each with the host's value.
+ * @param {HostFacts} host
+ * @param {"official" | "fork"} flavor
+ */
 function bundledVersions(host, flavor) {
   const file = `${skillDir}/references/current-version-hazards.md`;
   const lines = readFileSync(path.join(root, file), "utf8").split("\n");
+  /**
+   * @param {string} label
+   * @param {RegExp} pattern
+   */
   const row = (label, pattern) => {
-    const index = lines.findIndex((line) => line.startsWith(`| ${label} |`));
-    const cited = index < 0 ? null : pattern.exec(lines[index]);
-    assert.ok(cited, `${file}: the Component table needs a "${label}" row that matches ${pattern}`);
+    const index = lines.findIndex((line) => line.startsWith("|") && line.split("|", 2)[1]?.trim() === label);
+    const line = lines[index];
+    const cited = line === undefined ? null : pattern.exec(line);
+    assert.ok(
+      cited !== null && cited[1] !== undefined,
+      `${file}: the Component table needs a "${label}" row that matches ${pattern.source}`,
+    );
     return { at: `${file}:${index + 1}`, cited: cited[1] };
   };
   const coding = host.packages.get(sdk);
+  assert.ok(coding !== undefined, `missing ${sdk} package metadata`);
   const typebox = row("TypeBox bundled with Pi", /`dependencies\.(typebox)`/);
   const codingManifest = path.join(coding.dir, "package.json");
-  const pin = coding.manifest.dependencies[typebox.cited];
-  assert.ok(pin, `${typebox.at}: ${codingManifest} does not declare dependencies.${typebox.cited}`);
+  const pin = coding.manifest.dependencies?.[typebox.cited];
+  assert.ok(
+    pin !== undefined && pin !== "",
+    `${typebox.at}: ${codingManifest} does not declare dependencies.${typebox.cited}`,
+  );
   const installed = findPackageJSON(typebox.cited, pathToFileURL(codingManifest));
-  assert.ok(installed, `${typebox.at}: ${coding.dir} cannot resolve ${typebox.cited}`);
+  assert.ok(installed !== undefined, `${typebox.at}: ${coding.dir} cannot resolve ${typebox.cited}`);
   const nodePattern =
     flavor === "fork"
       ? /(?:the fork declares|Both distributions declare) `engines\.node ([^`]+)`/
@@ -386,7 +624,7 @@ function bundledVersions(host, flavor) {
       at: typebox.at,
       cited: pin,
       what: `${codingManifest} dependencies.${typebox.cited}`,
-      actual: JSON.parse(readFileSync(installed, "utf8")).version,
+      actual: readManifest(installed).version,
       where: installed,
     },
     {
@@ -408,7 +646,12 @@ const checked = skill.facts.filter((fact) => !notHostNames.has(fact.key));
 const forkOnly = checked.filter((fact) => fact.marked.length > 0);
 const shared = checked.filter((fact) => fact.marked.length === 0);
 
-/** One line for each mention of each fact, then where each kind of fact was looked for. */
+/**
+ * One line for each mention of each fact, then where each kind of fact was looked for.
+ * @param {SkillFact[]} facts
+ * @param {(fact: SkillFact) => string[]} mentionsOf
+ * @returns {string}
+ */
 function list(facts, mentionsOf) {
   const kinds = new Set(facts.map((fact) => fact.kind));
   return [
@@ -418,9 +661,12 @@ function list(facts, mentionsOf) {
   ].join("\n");
 }
 
-/** Rules 1 and 2 are one comparison: the host has every fact in `facts`, and the bundled versions match. */
+/**
+ * Rules 1 and 2 are one comparison: the host has every fact in `facts`, and the bundled versions match.
+ * @param {SkillFact[]} facts
+ */
 function assertHostHas(facts) {
-  const missing = facts.filter((fact) => !heldAs(hostFacts, fact));
+  const missing = facts.filter((fact) => heldAs(hostFacts, fact) === undefined);
   assert.equal(
     missing.length,
     0,
@@ -437,27 +683,39 @@ function assertHostHas(facts) {
     0,
     `The skill states bundled versions that differ from ${host.title} (${wrong.length}):\n` +
       wrong
-        .map(({ at, what, cited, actual, where }) => `  ${at}: ${what} \`${cited}\`; the host has ${actual} (${where})`)
+        .map(
+          ({ at, what, cited, actual, where }) =>
+            `  ${at}: ${what} \`${cited}\`; the host has ${actual ?? "missing"} (${where})`,
+        )
         .join("\n") +
       `\nSee ${procedure}.`,
   );
 }
 
+/**
+ * @param {"official" | "fork"} flavor
+ * @returns {false | string}
+ */
 const skipUnless = (flavor) =>
   host.flavor === flavor
     ? false
     : `not checked: this run has ${host.title}, selected by ${host.selectedBy}. The "${flavor}" CI job checks this rule.`;
 
-test("the fact check reads the selected host and the skill's marks", (t) => {
+await test("the fact check reads the selected host and the skill's marks", (t) => {
   // The qualifier states which package and version it selected.
   const { PI_COMPAT_EXPECTED_PACKAGE_DIR: expectedDir, PI_COMPAT_EXPECTED_VERSION: expectedVersion } = process.env;
-  if (expectedDir) assert.equal(host.packageDir, realpathSync(expectedDir));
-  if (expectedVersion) assert.equal(host.version, expectedVersion);
+  if (expectedDir !== undefined && expectedDir !== "") {
+    assert.equal(host.packageDir, realpathSync(expectedDir));
+  }
+  if (expectedVersion !== undefined && expectedVersion !== "") {
+    assert.equal(host.version, expectedVersion);
+  }
   assert.deepEqual(
     skill.misplacedMarks,
     [],
     `Write ${forkOnlyMark} directly after the closing backtick of a code span that cites a fact. See ${procedure}.`,
   );
+  /** @type {Record<string, number>} */
   const kinds = {};
   for (const fact of checked) {
     const kind = heldAs(hostFacts, fact) ?? (fact.marked.length > 0 ? "marked fork-only and absent" : "missing");
@@ -480,11 +738,11 @@ test("the fact check reads the selected host and the skill's marks", (t) => {
   );
 });
 
-test("rule 1: the fork has every fact that the skill cites", { skip: skipUnless("fork") }, () => {
+await test("rule 1: the fork has every fact that the skill cites", { skip: skipUnless("fork") }, () => {
   assertHostHas(checked);
 });
 
-test(
+await test(
   "rule 2: official Pi has every fact that the skill cites without the fork-only mark",
   { skip: skipUnless("official") },
   () => {
@@ -492,12 +750,16 @@ test(
   },
 );
 
-test("rule 3: official Pi has no fact that the skill marks as fork-only", { skip: skipUnless("official") }, () => {
-  const shipped = forkOnly.filter((fact) => heldAs(hostFacts, fact));
-  assert.equal(
-    shipped.length,
-    0,
-    `The skill marks facts as fork-only that ${host.title} has (${shipped.length}):\n${list(shipped, (fact) => fact.marked)}\n` +
-      `Remove ${forkOnlyMark} from each of these lines and move its statement to the shared contracts. See ${procedure}.`,
-  );
-});
+await test(
+  "rule 3: official Pi has no fact that the skill marks as fork-only",
+  { skip: skipUnless("official") },
+  () => {
+    const shipped = forkOnly.filter((fact) => heldAs(hostFacts, fact) !== undefined);
+    assert.equal(
+      shipped.length,
+      0,
+      `The skill marks facts as fork-only that ${host.title} has (${shipped.length}):\n${list(shipped, (fact) => fact.marked)}\n` +
+        `Remove ${forkOnlyMark} from each of these lines and move its statement to the shared contracts. See ${procedure}.`,
+    );
+  },
+);

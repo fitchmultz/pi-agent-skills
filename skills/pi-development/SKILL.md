@@ -21,14 +21,14 @@ Omit `package.json#os` unless wrapping OS-specific native APIs. Test Apple Silic
 
 Choose the abstraction first:
 
-| Need | Use |
-| --- | --- |
-| Instructions | Skill |
-| A prompt the user expands | Prompt template |
-| Explicit runtime or UI control | Command |
-| A capability the model calls | Tool |
-| Lifecycle or policy hooks | Event |
-| Another process owns the sessions | SDK or RPC |
+| Need                              | Use             |
+| --------------------------------- | --------------- |
+| Instructions                      | Skill           |
+| A prompt the user expands         | Prompt template |
+| Explicit runtime or UI control    | Command         |
+| A capability the model calls      | Tool            |
+| Lifecycle or policy hooks         | Event           |
+| Another process owns the sessions | SDK or RPC      |
 
 Package the resources that need sharing. Do not add runtime code for prompt-only work.
 
@@ -73,39 +73,39 @@ When runtime identity matters, compare `type -a pi`, `pi --version`, `command -v
 
 For Mitch's Pi packages and fork, read and follow the matching conventions before writing. Preserve shipped names. Elsewhere follow the owner's rules; these are advisory.
 
-| Before you change | Read |
-| --- | --- |
-| Anything a person sees or types: a tool card, a message or entry renderer, a notice, a status segment, a widget, a command, a shortcut, a dialog, a setting, user-facing wording | `references/house-conventions-ux.md` |
+| Before you change                                                                                                                                                                                            | Read                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| Anything a person sees or types: a tool card, a message or entry renderer, a notice, a status segment, a widget, a command, a shortcut, a dialog, a setting, user-facing wording                             | `references/house-conventions-ux.md`            |
 | Anything the model sees or the runtime holds: a tool, its text and parameters, exposure, result text, errors, `details`, a hook that changes messages or the prompt, a message to the model, a stored record | `references/house-conventions-tool-contract.md` |
-| The repository: layout, manifest, scripts, the gate, CI, the Pi floor, a changelog note, a pull request title, a release, documents | `references/house-conventions-delivery.md` |
+| The repository: layout, manifest, scripts, the gate, CI, the Pi floor, a changelog note, a pull request title, a release, documents                                                                          | `references/house-conventions-delivery.md`      |
 
 ## Load only the relevant contract
 
 Before copying APIs, read version hazards and the relevant rows. Check the resolved host's `docs/`, examples, types and source.
 
-| Changed surface | Check for |
-| --- | --- |
-| [Version hazards](references/current-version-hazards.md) | Host differences, tool schemas, missing session directories, configuration |
-| [Extensions](references/runtime-extensions.md) | Trust, loading, packages, discovery (`docs/extensions.md`, `docs/packages.md`, `docs/skills.md`, `docs/prompt-templates.md`, `docs/security.md`, `docs/settings.md`, `docs/configuration.md`) |
-| [Tools and codemode](references/runtime-tools-codemode.md) | Native tools, deferred discovery, MCP, scripts (`docs/codemode.md`, `docs/mcp.md`, `docs/usage.md`) |
-| [Events and SDK](references/runtime-events-sdk.md) | Hooks, prompts, steering, background work (`docs/sdk.md`, `docs/message-types.md`) |
-| [CLI, RPC and Durable](references/runtime-cli-rpc-durable.md) | JSON, remote sessions (`docs/cli.md`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`) |
-| [Sessions](references/lifecycle-sessions-replacement.md) | State, tree, reload, replacement, shutdown (`docs/sessions.md`, `docs/session-format.md`) |
-| [Compaction and restart](references/lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart (`docs/compaction.md`, fork `docs/restart.md`<!-- fork-only -->, `docs/working-session.md`<!-- fork-only -->) |
-| [Tool design](references/tool-design-checklist.md) | Custom tools and overrides |
-| [TUI components](references/tui-components-layout.md) | Overlays, layout, status (`docs/tui.md`, `docs/themes.md`) |
-| [Rendering](references/tui-rendering-media.md) | Images, transcript, selection, renderers |
-| [Input and mouse](references/tui-input-mouse.md) | Editor, shortcuts, hints, scrolling, taps (`docs/keybindings.md`) |
-| [House UX](references/house-conventions-ux.md) | Human-facing controls and copy |
-| [House tool contract](references/house-conventions-tool-contract.md) | Model-visible contracts and state |
-| [House delivery](references/house-conventions-delivery.md) | Repository, gates, release channel |
-| [Provider core](references/provider-core-auth.md) | Providers, auth, models (`docs/providers.md`, `docs/custom-provider.md`, `docs/models.md`, `docs/models-configuration.md`) |
-| [Media and classifiers](references/provider-media-classifiers.md) | Media, classifiers, decisions, image generation |
-| [Fork streaming](references/provider-fork-streaming.md) | WebSockets, Interactions, persistent reasoning |
-| [Fork adapters](references/provider-fork-adapters.md) | Provider-specific requests, catalogs, retries |
-| [Idea evaluation](references/idea-evaluation-checklist.md) | New extensions |
-| [Linux validation](references/linux-docker-validation.md) | Requested Linux or Docker proof |
-| [Publishing](references/publishing/workflow.md) | Manual releases after checking the channel |
+| Changed surface                                                      | Check for                                                                                                                                                                                     |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Version hazards](references/current-version-hazards.md)             | Host differences, tool schemas, missing session directories, configuration                                                                                                                    |
+| [Extensions](references/runtime-extensions.md)                       | Trust, loading, packages, discovery (`docs/extensions.md`, `docs/packages.md`, `docs/skills.md`, `docs/prompt-templates.md`, `docs/security.md`, `docs/settings.md`, `docs/configuration.md`) |
+| [Tools and codemode](references/runtime-tools-codemode.md)           | Native tools, deferred discovery, MCP, scripts (`docs/codemode.md`, `docs/mcp.md`, `docs/usage.md`)                                                                                           |
+| [Events and SDK](references/runtime-events-sdk.md)                   | Hooks, prompts, steering, background work (`docs/sdk.md`, `docs/message-types.md`)                                                                                                            |
+| [CLI, RPC and Durable](references/runtime-cli-rpc-durable.md)        | JSON, remote sessions (`docs/cli.md`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`)                                           |
+| [Sessions](references/lifecycle-sessions-replacement.md)             | State, tree, reload, replacement, shutdown (`docs/sessions.md`, `docs/session-format.md`)                                                                                                     |
+| [Compaction and restart](references/lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart (`docs/compaction.md`, fork `docs/restart.md`<!-- fork-only -->, `docs/working-session.md`<!-- fork-only -->)                                      |
+| [Tool design](references/tool-design-checklist.md)                   | Custom tools and overrides                                                                                                                                                                    |
+| [TUI components](references/tui-components-layout.md)                | Overlays, layout, status (`docs/tui.md`, `docs/themes.md`)                                                                                                                                    |
+| [Rendering](references/tui-rendering-media.md)                       | Images, transcript, selection, renderers                                                                                                                                                      |
+| [Input and mouse](references/tui-input-mouse.md)                     | Editor, shortcuts, hints, scrolling, taps (`docs/keybindings.md`)                                                                                                                             |
+| [House UX](references/house-conventions-ux.md)                       | Human-facing controls and copy                                                                                                                                                                |
+| [House tool contract](references/house-conventions-tool-contract.md) | Model-visible contracts and state                                                                                                                                                             |
+| [House delivery](references/house-conventions-delivery.md)           | Repository, gates, release channel                                                                                                                                                            |
+| [Provider core](references/provider-core-auth.md)                    | Providers, auth, models (`docs/providers.md`, `docs/custom-provider.md`, `docs/models.md`, `docs/models-configuration.md`)                                                                    |
+| [Media and classifiers](references/provider-media-classifiers.md)    | Media, classifiers, decisions, image generation                                                                                                                                               |
+| [Fork streaming](references/provider-fork-streaming.md)              | WebSockets, Interactions, persistent reasoning                                                                                                                                                |
+| [Fork adapters](references/provider-fork-adapters.md)                | Provider-specific requests, catalogs, retries                                                                                                                                                 |
+| [Idea evaluation](references/idea-evaluation-checklist.md)           | New extensions                                                                                                                                                                                |
+| [Linux validation](references/linux-docker-validation.md)            | Requested Linux or Docker proof                                                                                                                                                               |
+| [Publishing](references/publishing/workflow.md)                      | Manual releases after checking the channel                                                                                                                                                    |
 
 For sessions use coding-agent's SDK, `SessionManager` and runtime, not `@earendil-works/pi-agent-core`. Only explicit durable requirements call for `@earendil-works/pi-durable` and its separate storage contract.
 

@@ -20,21 +20,267 @@ import { fileURLToPath } from "node:url";
 
 const collector = fileURLToPath(new URL("../skills/code-smells/scripts/collect.py", import.meta.url));
 
+/**
+ * @typedef {{
+ *   name: string,
+ *   start_line: number,
+ *   end_line: number,
+ *   cyclomatic_complexity: number,
+ *   parameters: string[],
+ *   parameter_count: number,
+ *   nloc: number,
+ * }} CollectFunction
+ * @typedef {{
+ *   path: string,
+ *   status: string,
+ *   sha256: string | null,
+ *   parser: string | null,
+ *   bytes: number | null,
+ *   lines: number | null,
+ *   nloc: number | null,
+ *   functions: CollectFunction[],
+ *   error?: string,
+ * }} CollectFile
+ * @typedef {{
+ *   path: string,
+ *   reason: string,
+ * }} CollectExclusion
+ * @typedef {{
+ *   path: string,
+ *   error: string,
+ * }} CollectInventoryError
+ * @typedef {{
+ *   inventory_complete: boolean,
+ *   functions: number,
+ *   statuses: Record<string, number>,
+ * }} CollectCoverage
+ * @typedef {{
+ *   root: string,
+ *   scopes: string[],
+ *   inventory: string,
+ *   files: CollectFile[],
+ *   exclusions: CollectExclusion[],
+ *   inventory_errors: CollectInventoryError[],
+ *   coverage: CollectCoverage,
+ * }} CollectEvidence
+ */
+
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+function compareStrings(a, b) {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {Record<string, unknown>}
+ */
+function expectRecord(value, label) {
+  assert.ok(isRecord(value), `${label} must be an object`);
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {unknown[]}
+ */
+function expectArray(value, label) {
+  assert.ok(Array.isArray(value), `${label} must be an array`);
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string}
+ */
+function expectString(value, label) {
+  if (typeof value !== "string") {
+    assert.fail(`${label} must be a string`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {string | null}
+ */
+function expectNullableString(value, label) {
+  if (value === null) {
+    return null;
+  }
+  return expectString(value, label);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {number}
+ */
+function expectNumber(value, label) {
+  if (typeof value !== "number") {
+    assert.fail(`${label} must be a number`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {number | null}
+ */
+function expectNullableNumber(value, label) {
+  if (value === null) {
+    return null;
+  }
+  return expectNumber(value, label);
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {boolean}
+ */
+function expectBoolean(value, label) {
+  if (typeof value !== "boolean") {
+    assert.fail(`${label} must be a boolean`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {CollectFunction}
+ */
+function parseCollectFunction(value) {
+  const row = expectRecord(value, "function");
+  return {
+    name: expectString(row.name, "function.name"),
+    start_line: expectNumber(row.start_line, "function.start_line"),
+    end_line: expectNumber(row.end_line, "function.end_line"),
+    cyclomatic_complexity: expectNumber(row.cyclomatic_complexity, "function.cyclomatic_complexity"),
+    parameters: expectArray(row.parameters, "function.parameters").map((item) => expectString(item, "parameter")),
+    parameter_count: expectNumber(row.parameter_count, "function.parameter_count"),
+    nloc: expectNumber(row.nloc, "function.nloc"),
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {CollectFile}
+ */
+function parseCollectFile(value) {
+  const row = expectRecord(value, "file");
+  /** @type {CollectFile} */
+  const file = {
+    path: expectString(row.path, "file.path"),
+    status: expectString(row.status, "file.status"),
+    sha256: expectNullableString(row.sha256, "file.sha256"),
+    parser: expectNullableString(row.parser, "file.parser"),
+    bytes: expectNullableNumber(row.bytes, "file.bytes"),
+    lines: expectNullableNumber(row.lines, "file.lines"),
+    nloc: expectNullableNumber(row.nloc, "file.nloc"),
+    functions: expectArray(row.functions, "file.functions").map(parseCollectFunction),
+  };
+  if (row.error !== undefined) {
+    file.error = expectString(row.error, "file.error");
+  }
+  return file;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {CollectEvidence}
+ */
+function parseEvidence(raw) {
+  const record = expectRecord(raw, "evidence");
+  const coverage = expectRecord(record.coverage, "evidence.coverage");
+  const rawStatuses = expectRecord(coverage.statuses, "evidence.coverage.statuses");
+  /** @type {Record<string, number>} */
+  const statuses = {};
+  for (const [key, value] of Object.entries(rawStatuses)) {
+    statuses[key] = expectNumber(value, `evidence.coverage.statuses.${key}`);
+  }
+  return {
+    root: expectString(record.root, "evidence.root"),
+    scopes: expectArray(record.scopes, "evidence.scopes").map((item) => expectString(item, "scope")),
+    inventory: expectString(record.inventory, "evidence.inventory"),
+    files: expectArray(record.files, "evidence.files").map(parseCollectFile),
+    exclusions: expectArray(record.exclusions, "evidence.exclusions").map((item) => {
+      const entry = expectRecord(item, "exclusion");
+      return {
+        path: expectString(entry.path, "exclusion.path"),
+        reason: expectString(entry.reason, "exclusion.reason"),
+      };
+    }),
+    inventory_errors: expectArray(record.inventory_errors, "evidence.inventory_errors").map((item) => {
+      const entry = expectRecord(item, "inventory_error");
+      return {
+        path: expectString(entry.path, "inventory_error.path"),
+        error: expectString(entry.error, "inventory_error.error"),
+      };
+    }),
+    coverage: {
+      inventory_complete: expectBoolean(coverage.inventory_complete, "evidence.coverage.inventory_complete"),
+      functions: expectNumber(coverage.functions, "evidence.coverage.functions"),
+      statuses,
+    },
+  };
+}
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {boolean} [useGit]
+ */
 function fixture(t, useGit = false) {
   const temporary = realpathSync(mkdtempSync(path.join(os.tmpdir(), "code-smells-")));
   const root = path.join(temporary, "project");
   mkdirSync(root);
   t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  /**
+   * @param {string} name
+   * @param {string | Uint8Array} content
+   */
   function write(name, content) {
     const filename = path.join(root, name);
     mkdirSync(path.dirname(filename), { recursive: true });
     writeFileSync(filename, content);
   }
+  /**
+   * @param {...string} args
+   */
   function git(...args) {
     const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
   }
-  if (useGit) git("init", "--quiet");
+  if (useGit) {
+    git("init", "--quiet");
+  }
+  /**
+   * @param {string[]} [args]
+   * @param {string} [cwd]
+   * @param {string} [output]
+   */
   function run(args = [], cwd = root, output = path.join(temporary, "evidence.json")) {
     const result = spawnSync("uv", ["run", "--script", collector, ...args, "--output", output], {
       cwd,
@@ -43,15 +289,20 @@ function fixture(t, useGit = false) {
     assert.ifError(result.error);
     return { ...result, output };
   }
+  /**
+   * @param {string[]} [args]
+   * @param {string} [cwd]
+   * @returns {CollectEvidence}
+   */
   function collect(args = [], cwd = root) {
     const result = run(args, cwd);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    return JSON.parse(readFileSync(result.output, "utf8"));
+    return parseEvidence(JSON.parse(readFileSync(result.output, "utf8")));
   }
   return { temporary, root, write, git, run, collect };
 }
 
-test("Git inventory uses current bytes, retains ignored tracked files and explicit non-analysis statuses", (t) => {
+await test("Git inventory uses current bytes, retains ignored tracked files and explicit non-analysis statuses", (t) => {
   const f = fixture(t, true);
   f.write(".gitignore", "ignored/\n*.cache\n");
   f.write("src/current.py", "def old():\n    pass\n");
@@ -80,7 +331,7 @@ test("Git inventory uses current bytes, retains ignored tracked files and explic
   assert.equal(evidence.inventory, "git");
   const files = new Map(evidence.files.map((file) => [file.path, file]));
   assert.deepEqual(
-    [...files.keys()].sort(),
+    [...files.keys()].sort(compareStrings),
     [
       ".gitignore",
       ".maintained/new.py",
@@ -94,9 +345,10 @@ test("Git inventory uses current bytes, retains ignored tracked files and explic
       "src/current.py",
       "src/deleted.py",
       "undecodable.py",
-    ].sort(),
+    ].sort(compareStrings),
   );
   const source = files.get("src/current.py");
+  assert.ok(source !== undefined);
   assert.equal(source.sha256, createHash("sha256").update(current).digest("hex"));
   assert.equal(source.bytes, Buffer.byteLength(current));
   assert.equal(source.lines, 9);
@@ -116,17 +368,17 @@ test("Git inventory uses current bytes, retains ignored tracked files and explic
       { name: "tiny", start: 8, end: 9, ccn: 1, parameters: [], parameterCount: 0, nloc: 2 },
     ],
   );
-  assert.equal(files.get("src/deleted.py").status, "deleted");
-  assert.equal(files.get("ignored/tracked.py").status, "analyzed");
-  assert.equal(files.get("logic.hs").status, "unsupported");
-  assert.equal(files.get("logic.hs").parser, null);
-  assert.equal(files.get("logic.hs").lines, 1);
-  assert.equal(files.get("binary.py").status, "binary");
-  assert.equal(files.get("undecodable.py").status, "decode_error");
+  assert.equal(files.get("src/deleted.py")?.status, "deleted");
+  assert.equal(files.get("ignored/tracked.py")?.status, "analyzed");
+  assert.equal(files.get("logic.hs")?.status, "unsupported");
+  assert.equal(files.get("logic.hs")?.parser, null);
+  assert.equal(files.get("logic.hs")?.lines, 1);
+  assert.equal(files.get("binary.py")?.status, "binary");
+  assert.equal(files.get("undecodable.py")?.status, "decode_error");
   for (const name of ["external.py", "external-directory", "broken.py"]) {
-    assert.equal(files.get(name).status, "symlink");
-    assert.equal(files.get(name).sha256, null);
-    assert.deepEqual(files.get(name).functions, []);
+    assert.equal(files.get(name)?.status, "symlink");
+    assert.equal(files.get(name)?.sha256, null);
+    assert.deepEqual(files.get(name)?.functions, []);
   }
   assert.ok(
     evidence.exclusions.some(({ path: name, reason }) => name === "ignored/skip.py" && reason === "git_ignored"),
@@ -138,7 +390,7 @@ test("Git inventory uses current bytes, retains ignored tracked files and explic
   assert.equal(readFileSync(path.join(f.root, "src/current.py"), "utf8"), current);
 });
 
-test("default Git root and repeated scopes differ from an explicit subtree root", (t) => {
+await test("default Git root and repeated scopes differ from an explicit subtree root", (t) => {
   const f = fixture(t, true);
   f.write("one/a.py", "def a():\n    pass\n");
   f.write("one/nested/b.py", "def b():\n    pass\n");
@@ -150,7 +402,7 @@ test("default Git root and repeated scopes differ from an explicit subtree root"
 
   const scoped = f.run(["--scope", "one/a.py", "--scope", "two"], cwd, path.join(f.temporary, "scoped.json"));
   assert.equal(scoped.status, 0, scoped.stderr);
-  const selected = JSON.parse(readFileSync(scoped.output, "utf8"));
+  const selected = parseEvidence(JSON.parse(readFileSync(scoped.output, "utf8")));
   assert.deepEqual(selected.scopes, ["one/a.py", "two"]);
   assert.deepEqual(
     selected.files.map(({ path: name }) => name),
@@ -159,7 +411,7 @@ test("default Git root and repeated scopes differ from an explicit subtree root"
 
   const subtree = f.run(["--root", cwd], f.root, path.join(f.temporary, "subtree.json"));
   assert.equal(subtree.status, 0, subtree.stderr);
-  const subEvidence = JSON.parse(readFileSync(subtree.output, "utf8"));
+  const subEvidence = parseEvidence(JSON.parse(readFileSync(subtree.output, "utf8")));
   assert.equal(subEvidence.root, cwd);
   assert.deepEqual(
     subEvidence.files.map(({ path: name }) => name),
@@ -167,7 +419,7 @@ test("default Git root and repeated scopes differ from an explicit subtree root"
   );
 });
 
-test("a scope inside a tracked submodule retains its unexpanded repository boundary", (t) => {
+await test("a scope inside a tracked submodule retains its unexpanded repository boundary", (t) => {
   const f = fixture(t, true);
   f.write("packages/module/src/logic.py", "def maintained():\n    return 1\n");
   f.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},packages/module`);
@@ -181,7 +433,7 @@ test("a scope inside a tracked submodule retains its unexpanded repository bound
   assert.equal(evidence.coverage.functions, 0, "The parent must expand the recorded repository separately");
 });
 
-test("non-Git traversal honors nested ignore rules, negation and hidden maintained sources", (t) => {
+await test("non-Git traversal honors nested ignore rules, negation and hidden maintained sources", (t) => {
   const f = fixture(t);
   f.write(".gitignore", "ignored/\n*.tmp\nsrc/*.py\n!src/keep.py\n");
   f.write("src/.gitignore", "!local.py\n/nested-only/\n");
@@ -217,16 +469,19 @@ test("non-Git traversal honors nested ignore rules, negation and hidden maintain
   assert.equal(evidence.coverage.functions, 5);
 });
 
-test("collection retains all simple functions and files, including a large source file", (t) => {
+await test("collection retains all simple functions and files, including a large source file", (t) => {
   const f = fixture(t);
   const names = Array.from({ length: 1201 }, (_, i) => `small_${i}`);
   const functions = names.map((name) => `def ${name}():\n    return 1\n`).join("\n");
   const large = `# ${"large comment ".repeat(100000)}\n${functions}`;
   f.write("large.py", large);
-  for (let i = 0; i < 151; i++) f.write(`src/file-${i}.py`, `def member_${i}():\n    pass\n`);
+  for (let i = 0; i < 151; i++) {
+    f.write(`src/file-${i}.py`, `def member_${i}():\n    pass\n`);
+  }
   const evidence = f.collect();
   assert.equal(evidence.files.length, 152);
   const source = evidence.files.find(({ path: name }) => name === "large.py");
+  assert.ok(source !== undefined);
   assert.equal(source.bytes, Buffer.byteLength(large));
   assert.equal(source.sha256, createHash("sha256").update(large).digest("hex"));
   assert.deepEqual(
@@ -238,7 +493,7 @@ test("collection retains all simple functions and files, including a large sourc
   assert.equal(evidence.coverage.statuses.analyzed, 152);
 });
 
-test("invalid scopes and unsafe evidence paths fail without replacing existing data", (t) => {
+await test("invalid scopes and unsafe evidence paths fail without replacing existing data", (t) => {
   const f = fixture(t, true);
   f.write("src/a.py", "def a():\n    pass\n");
   const cases = [
@@ -259,7 +514,7 @@ test("invalid scopes and unsafe evidence paths fail without replacing existing d
   cases.push({ args: [], output: path.join(f.temporary, "alias.json"), error: /Output already exists/ });
   for (const [index, { args, output = path.join(f.temporary, `failed-${index}.json`), error }] of cases.entries()) {
     const result = f.run(args, f.root, output);
-    assert.notEqual(result.status, 0, `${args}: ${result.stdout}`);
+    assert.notEqual(result.status, 0, `${args.join(",")}: ${result.stdout}`);
     assert.match(result.stderr, error);
     if (output !== stable && !output.endsWith("a.py") && !output.endsWith("alias.json")) {
       assert.equal(existsSync(output), false);
@@ -272,15 +527,15 @@ test("invalid scopes and unsafe evidence paths fail without replacing existing d
   const scoped = f.run(["--scope", "src"], f.root, inside);
   assert.equal(scoped.status, 0, scoped.stderr);
   assert.deepEqual(
-    JSON.parse(readFileSync(inside, "utf8")).files.map(({ path: name }) => name),
+    parseEvidence(JSON.parse(readFileSync(inside, "utf8"))).files.map(({ path: name }) => name),
     ["src/a.py"],
   );
 });
 
-test(
+await test(
   "unreadable files are explicit coverage gaps while accessible siblings still receive metrics",
   {
-    skip: process.platform === "win32" || process.getuid() === 0,
+    skip: process.platform === "win32" || process.getuid?.() === 0,
   },
   (t) => {
     const f = fixture(t);
@@ -294,15 +549,18 @@ test(
     try {
       const evidence = f.collect();
       const failure = evidence.files.find(({ path: name }) => name === "unreadable.py");
+      assert.ok(failure !== undefined);
       assert.equal(failure.status, "unreadable");
-      assert.match(failure.error, /Permission denied/);
+      assert.match(expectString(failure.error, "failure.error"), /Permission denied/);
       assert.equal(failure.sha256, null);
       assert.equal(evidence.coverage.statuses.unreadable, 1);
       assert.equal(evidence.coverage.functions, 1);
       assert.equal(evidence.coverage.inventory_complete, false);
       assert.equal(evidence.inventory_errors.length, 1);
-      assert.equal(evidence.inventory_errors[0].path, "private");
-      assert.match(evidence.inventory_errors[0].error, /Permission denied/);
+      const inventoryError = evidence.inventory_errors[0];
+      assert.ok(inventoryError !== undefined);
+      assert.equal(inventoryError.path, "private");
+      assert.match(inventoryError.error, /Permission denied/);
     } finally {
       chmodSync(unreadable, 0o600);
       chmodSync(privateDirectory, 0o700);

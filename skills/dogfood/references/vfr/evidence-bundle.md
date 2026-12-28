@@ -36,7 +36,7 @@ Console, page-error, HAR, trace, profile, and terminal-buffer files are correlat
 Use action order as the baseline. Add a sync marker near recording start when precise timing matters:
 
 ```json
-{"kind":"sync","wall":1770000000000,"video_t":0,"url":"https://app-under-test.local/"}
+{ "kind": "sync", "wall": 1770000000000, "video_t": 0, "url": "https://app-under-test.local/" }
 ```
 
 `wall` is epoch milliseconds. `video_t` is seconds since recording start. Browser `performance.now()` is optional. Exact synchronization is useful but not worth losing the visual evidence.
@@ -82,6 +82,7 @@ For each transient finding include:
 
 ```markdown
 ### High: Main content flashes blank after submit
+
 - Repro: exact user steps
 - Expected: existing content remains visible while processing
 - Actual: main content blanks briefly after submit

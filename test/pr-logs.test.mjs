@@ -41,10 +41,354 @@ const annotation = {
   message: "Expected 200, got 500",
 };
 
+/**
+ * @typedef {{
+ *   code?: number | undefined,
+ *   stderr?: string | undefined,
+ *   text?: string | undefined,
+ *   data?: unknown,
+ *   pages?: unknown[] | undefined,
+ *   delayMs?: number | undefined,
+ *   sequence?: MockResponse[] | undefined,
+ * }} MockResponse
+ * @typedef {Record<string, Record<string, MockResponse>>} FixtureResponses
+ * @typedef {{ cli: string, key: string, argv: string[], finished?: boolean | undefined }} RecordedCall
+ * @typedef {{ key: string, cert: string, certPath: string }} CertBundle
+ * @typedef {{ method: string | undefined, url: string | undefined, headers: import("node:http").IncomingHttpHeaders }} RecordedRequest
+ * @typedef {{
+ *   id?: string | undefined,
+ *   name?: string | undefined,
+ *   status?: string | undefined,
+ *   omitted?: string | undefined,
+ *   failedSteps: string[],
+ *   logTail: string[],
+ * }} PrLogsJob
+ * @typedef {{
+ *   name: string,
+ *   runId: string,
+ *   annotations: Array<{ message: string }>,
+ *   jobs: PrLogsJob[],
+ *   rerunCommands: string[][],
+ *   errors: string[],
+ * }} PrLogsReport
+ * @typedef {{ head: string, pr: string, results: PrLogsReport[] }} PrLogsPayload
+ * @typedef {{
+ *   number: number | null,
+ *   name: string,
+ *   status: string,
+ *   conclusion: string,
+ * }} ActionsStep
+ * @typedef {{
+ *   id: number,
+ *   name: string,
+ *   path: string,
+ *   event: string,
+ *   check_suite_id: number,
+ *   status: string,
+ *   conclusion: string,
+ *   html_url: string,
+ *   pull_requests?: Array<{ number: number }> | undefined,
+ * }} ActionsRun
+ * @typedef {{
+ *   run_id: string,
+ *   repo?: string | undefined,
+ *   sha: string,
+ *   head_sha: string,
+ *   status: string,
+ *   trigger: string,
+ * }} DepotRunMetadata
+ * @typedef {{
+ *   argv: string[],
+ *   hasGhToken: boolean,
+ *   hasGithubToken: boolean,
+ * }} FakeGhCall
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is unknown[]}
+ */
+function isUnknownArray(value) {
+  return Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {Record<string, unknown>}
+ */
+function requireRecord(value) {
+  if (!isRecord(value)) {
+    assert.fail(`expected object, got ${typeof value}`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {unknown[]}
+ */
+function requireArray(value) {
+  if (!isUnknownArray(value)) {
+    assert.fail(`expected array, got ${typeof value}`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} field
+ * @returns {string}
+ */
+function requireString(value, field) {
+  if (typeof value !== "string") {
+    assert.fail(`expected string for ${field}, got ${value === null ? "null" : typeof value}`);
+  }
+  return value;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function requireStringArray(value) {
+  const arr = requireArray(value);
+  /** @type {string[]} */
+  const out = [];
+  for (const item of arr) {
+    if (typeof item !== "string") {
+      assert.fail(`expected string array item, got ${typeof item}`);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * @param {string} line
+ * @returns {string[]}
+ */
+function parseStringArrayLine(line) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(line);
+  return requireStringArray(parsed);
+}
+
+/**
+ * @param {string} line
+ * @returns {RecordedCall}
+ */
+function parseRecordedCall(line) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(line);
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.cli !== "string" ||
+    typeof parsed.key !== "string" ||
+    !isUnknownArray(parsed.argv)
+  ) {
+    assert.fail(`unexpected recorded call line: ${line}`);
+  }
+  return {
+    cli: parsed.cli,
+    key: parsed.key,
+    argv: requireStringArray(parsed.argv),
+    finished: typeof parsed.finished === "boolean" ? parsed.finished : undefined,
+  };
+}
+
+/**
+ * @param {string} line
+ * @returns {FakeGhCall}
+ */
+function parseFakeGhCall(line) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(line);
+  if (
+    !isRecord(parsed) ||
+    !isUnknownArray(parsed.argv) ||
+    typeof parsed.hasGhToken !== "boolean" ||
+    typeof parsed.hasGithubToken !== "boolean"
+  ) {
+    assert.fail(`unexpected fake gh call line: ${line}`);
+  }
+  return {
+    argv: requireStringArray(parsed.argv),
+    hasGhToken: parsed.hasGhToken,
+    hasGithubToken: parsed.hasGithubToken,
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {PrLogsJob}
+ */
+function parsePrLogsJob(value) {
+  const obj = requireRecord(value);
+  return {
+    id: typeof obj.id === "string" ? obj.id : undefined,
+    name: typeof obj.name === "string" ? obj.name : undefined,
+    status: typeof obj.status === "string" ? obj.status : undefined,
+    omitted: obj.omitted === undefined ? undefined : requireString(obj.omitted, "omitted"),
+    failedSteps: requireStringArray(obj.failedSteps),
+    logTail: requireStringArray(obj.logTail),
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {PrLogsReport}
+ */
+function parsePrLogsReport(value) {
+  const obj = requireRecord(value);
+  const annotations = requireArray(obj.annotations).map((entry) => {
+    const rec = requireRecord(entry);
+    if (typeof rec.message !== "string") {
+      assert.fail("expected annotation message string");
+    }
+    return { message: rec.message };
+  });
+  const rerunCommands = requireArray(obj.rerunCommands).map((cmd) => requireStringArray(cmd));
+  return {
+    name: typeof obj.name === "string" ? obj.name : "",
+    runId: typeof obj.runId === "string" ? obj.runId : "",
+    annotations,
+    jobs: requireArray(obj.jobs).map(parsePrLogsJob),
+    rerunCommands,
+    errors: requireStringArray(obj.errors),
+  };
+}
+
+/**
+ * @param {string} stdout
+ * @returns {PrLogsPayload}
+ */
+function parsePrLogsPayload(stdout) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(stdout);
+  const obj = requireRecord(parsed);
+  return {
+    head: typeof obj.head === "string" ? obj.head : "",
+    pr: typeof obj.pr === "string" ? obj.pr : "",
+    results: requireArray(obj.results).map(parsePrLogsReport),
+  };
+}
+
+/**
+ * @param {readonly PrLogsReport[]} results
+ * @param {number} index
+ * @returns {PrLogsReport}
+ */
+function reportAt(results, index) {
+  const report = results[index];
+  if (report === undefined) {
+    assert.fail(`expected report at index ${index}`);
+  }
+  return report;
+}
+
+/**
+ * @param {readonly PrLogsJob[]} list
+ * @param {number} index
+ * @returns {PrLogsJob}
+ */
+function prLogsJobAt(list, index) {
+  const job = list[index];
+  if (job === undefined) {
+    assert.fail(`expected job at index ${index}`);
+  }
+  return job;
+}
+
+/**
+ * Matches JS default lexicographical UTF-16 code-unit order.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+function compareStrings(a, b) {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+/**
+ * @param {readonly string[]} a
+ * @param {readonly string[]} b
+ * @returns {number}
+ */
+function compareStringArrays(a, b) {
+  return compareStrings(a.join(","), b.join(","));
+}
+
+/**
+ * @param {FixtureResponses} responses
+ * @param {string} cli
+ * @param {string} key
+ * @returns {Record<string, unknown>}
+ */
+function responseData(responses, cli, key) {
+  return requireRecord(responses[cli]?.[key]?.data);
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @param {MockResponse} outcome
+ * @returns {{ code: number, stdout: string, stderr: string }}
+ */
+function formatMockOutcome(argv, outcome) {
+  const stderr = outcome.stderr !== undefined && outcome.stderr.length > 0 ? `${outcome.stderr}\n` : "";
+  if (outcome.code !== undefined && outcome.code !== 0) {
+    return { code: outcome.code, stdout: "", stderr };
+  }
+  let stdout = "";
+  if (argv.includes("--include")) {
+    for (const page of outcome.pages ?? [outcome.data]) {
+      stdout += `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(page)}\n`;
+    }
+  } else {
+    stdout = outcome.text ?? JSON.stringify(outcome.data);
+  }
+  return { code: 0, stdout, stderr };
+}
+
+/**
+ * @param {string} cli
+ * @param {readonly string[]} argv
+ * @returns {string}
+ */
+function cliCallKey(cli, argv) {
+  if (cli === "depot") {
+    return argv.join(" ");
+  }
+  if (argv[0] === "api") {
+    const idx = argv[1] === "--allow-escape-sequences" ? 2 : 1;
+    return argv[idx] ?? "";
+  }
+  return argv.join(" ");
+}
+
+/**
+ * @param {...string} args
+ * @returns {string}
+ */
 const depotCommand = (...args) => ["ci", ...args, "--org", org, "--output", "json"].join(" ");
+/**
+ * @param {number} id
+ * @returns {string}
+ */
 const anno = (id) => `${base}/check-runs/${id}/annotations?per_page=100`;
 const checkPath = `${base}/commits/${sha}/check-runs?per_page=100`;
 const ghLogs = `run view --repo github.com/acme/app --job ${actionsJobId} --log-failed`;
+/** @type {DepotRunMetadata} */
 const metadata = {
   run_id: runId,
   repo: "acme/app",
@@ -54,6 +398,11 @@ const metadata = {
   trigger: "pull_request",
 };
 const workflow = { workflow_id: workflowId, workflow_path: "ci.yml", name: "Depot CI", status: "failed" };
+/**
+ * @param {string} id
+ * @param {string} attempt
+ * @param {string} name
+ */
 const depotJob = (id, attempt, name) => ({
   job_id: id,
   job_display_name: name,
@@ -65,6 +414,7 @@ const depotJob = (id, attempt, name) => ({
 });
 const jobs = [depotJob(jobId, attemptId, "test (shard=6)"), depotJob(jobId2, attemptId2, "verify")];
 const depotStatus = { org_id: org, run_id: runId, status: "failed", workflows: [{ ...workflow, jobs }] };
+/** @type {ActionsRun} */
 const actionsRun = {
   id: 5101128009,
   name: "CI",
@@ -75,6 +425,10 @@ const actionsRun = {
   conclusion: "failure",
   html_url: actionsUrl,
 };
+/** @type {ActionsStep} */
+const checkoutStep = { number: 1, name: "Check out", status: "completed", conclusion: "success" };
+/** @type {ActionsStep} */
+const runTestsStep = { number: 2, name: "Run tests", status: "completed", conclusion: "failure" };
 const actionsJob = {
   id: actionsJobId,
   name: "test",
@@ -83,11 +437,17 @@ const actionsJob = {
   conclusion: "failure",
   html_url: actionsJobUrl,
   check_run_url: `https://api.github.com/${base}/check-runs/${actionsJobId}`,
-  steps: [
-    { number: 1, name: "Check out", status: "completed", conclusion: "success" },
-    { number: 2, name: "Run tests", status: "completed", conclusion: "failure" },
-  ],
+  steps: [checkoutStep, runTestsStep],
 };
+/**
+ * @param {number} id
+ * @param {string} name
+ * @param {string} provider
+ * @param {number} suite
+ * @param {string} details_url
+ * @param {string} html_url
+ * @param {string} [conclusion]
+ */
 const check = (id, name, provider, suite, details_url, html_url, conclusion = "failure") => ({
   id,
   name,
@@ -118,6 +478,10 @@ const secondCheck = check(
 const failedActions = check(actionsJobId, "test", "github-actions", 420, actionsJobUrl, actionsJobUrl);
 const passedActions = check(actionsJobId + 1, "lint", "github-actions", 420, actionsUrl, actionsUrl, "success");
 
+/**
+ * @param {string} dir
+ * @returns {CertBundle}
+ */
 function createTestCert(dir) {
   const keyPath = join(dir, "key.pem");
   const certPath = join(dir, "cert.pem");
@@ -145,39 +509,60 @@ function createTestCert(dir) {
   return { key: readFileSync(keyPath, "utf8"), cert: readFileSync(certPath, "utf8"), certPath };
 }
 
+/**
+ * @param {CertBundle} certBundle
+ * @param {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, requests: RecordedRequest[]) => void} handler
+ */
 async function startHttpsServer(certBundle, handler) {
+  /** @type {RecordedRequest[]} */
   const requests = [];
   const server = https.createServer({ key: certBundle.key, cert: certBundle.cert }, (req, res) => {
     requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
     handler(req, res, requests);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
+  await new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve(undefined));
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    assert.fail("expected TCP server address");
+  }
   return {
-    baseUrl: `https://127.0.0.1:${port}`,
+    baseUrl: `https://127.0.0.1:${address.port}`,
     requests,
     close: () =>
       new Promise((resolve) => {
-        server.closeAllConnections?.();
+        server.closeAllConnections();
         server.close(resolve);
       }),
   };
 }
 
+/**
+ * @param {import("node:http").ServerResponse} res
+ * @param {number} status
+ * @param {unknown} body
+ * @param {import("node:http").OutgoingHttpHeaders} [headers]
+ */
 function sendJson(res, status, body, headers = {}) {
   res.writeHead(status, { "Content-Type": "application/json", ...headers });
   res.end(JSON.stringify(body));
 }
 
+/**
+ * @param {readonly string[]} args
+ * @param {import("node:child_process").SpawnOptionsWithoutStdio} options
+ * @returns {Promise<{ status: number | null, stdout: string, stderr: string }>}
+ */
 function runNodeAsync(args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    child.stdout.setEncoding("utf8").on("data", (/** @type {string} */ chunk) => {
       stdout += chunk;
     });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    child.stderr.setEncoding("utf8").on("data", (/** @type {string} */ chunk) => {
       stderr += chunk;
     });
     child.on("error", reject);
@@ -185,7 +570,11 @@ function runNodeAsync(args, options) {
   });
 }
 
+/**
+ * @returns {FixtureResponses}
+ */
 function fixture() {
+  /** @type {Record<string, MockResponse>} */
   const gh = {
     graphql: { data: { data: { repository: { pullRequest: { headRefOid: sha } } } } },
     [checkPath]: { data: { check_runs: [depotCheck, secondCheck, failedActions, passedActions] } },
@@ -200,6 +589,7 @@ function fixture() {
     [anno(actionsJobId)]: { data: [annotation] },
     [ghLogs]: { text: "test\tRun tests\tfirst log line\ntest\tRun tests\tfailure one\ntest\tRun tests\tfailure two\n" },
   };
+  /** @type {Record<string, MockResponse>} */
   const depot = {
     [depotCommand("workflow", "show", workflowId)]: { data: { org_id: org, run: metadata, workflow, jobs } },
     [depotCommand("workflow", "show", runId)]: {
@@ -241,14 +631,27 @@ function fixture() {
     data: {
       state: "grouped_failures",
       failure_groups: [{ omitted_representative_count: 0 }],
-      representative_attempts: [attemptId, attemptId2].flatMap(
-        (id) => depot[depotCommand("diagnose", "--attempt", id)].data.representative_attempts,
-      ),
+      representative_attempts: [attemptId, attemptId2].flatMap((id) => {
+        const entry = requireRecord(depot[depotCommand("diagnose", "--attempt", id)]?.data);
+        return requireArray(entry.representative_attempts);
+      }),
     },
   };
   return { "gh-work": gh, "gh-personal": gh, depot };
 }
 
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {"pr-logs.mjs" | "watch-run.mjs"} script
+ * @param {readonly string[]} args
+ * @param {FixtureResponses} [responses]
+ * @param {{
+ *   clock?: boolean | undefined,
+ *   subprocess?: boolean | undefined,
+ *   env?: NodeJS.ProcessEnv | undefined,
+ *   settings?: Record<string, unknown> | undefined,
+ * }} [options]
+ */
 async function run(
   t,
   script,
@@ -282,7 +685,7 @@ async function run(
       timeout: 15_000,
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
         WATCH_PR_CONFIG: config,
         WATCH_PR_GH: "",
         PR_LOGS_FIXTURE: responsesPath,
@@ -296,54 +699,43 @@ async function run(
     assert.ifError(result.error);
     return {
       ...result,
-      calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse),
+      calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(parseRecordedCall),
       sleeps: readFileSync(sleepLog, "utf8").split("\n").filter(Boolean).map(Number),
     };
   }
 
+  /** @type {RecordedCall[]} */
   const calls = [];
   const allowedClis = new Set(Object.keys(responses));
+  /** @type {import("../test-support/watch-pr-harness.mjs").MockCliHandler} */
   const cliHandler = {
     accept(command) {
-      const cli = command.split("/").at(-1);
+      const cli = command.split("/").at(-1) ?? "";
       return allowedClis.has(cli);
     },
     async invoke(command, argv, options) {
-      const cli = command.split("/").at(-1);
-      if (argv[0] === "auth") return { code: 1, stdout: "", stderr: "" };
-      const childEnv = options?.env ?? {};
+      const cli = command.split("/").at(-1) ?? "";
+      if (argv[0] === "auth") {
+        return { code: 1, stdout: "", stderr: "" };
+      }
+      const childEnv = isRecord(options?.env) ? options.env : {};
       if (cli !== "depot" && ("GH_TOKEN" in childEnv || "GITHUB_TOKEN" in childEnv)) {
         throw new Error("Unexpected ambient GitHub credentials");
       }
-      const key =
-        cli === "depot"
-          ? argv.join(" ")
-          : argv[0] === "api"
-            ? argv[argv[1] === "--allow-escape-sequences" ? 2 : 1]
-            : argv.join(" ");
-      const call = { cli, key, argv };
-      const prior = calls.filter((entry) => entry.cli === cli && entry.key === key && !entry.finished).length;
+      const key = cliCallKey(cli, argv);
+      const call = { cli, key, argv: [...argv] };
+      const prior = calls.filter((entry) => entry.cli === cli && entry.key === key && entry.finished !== true).length;
       calls.push(call);
       const response = responses[cli]?.[key];
-      if (!response) {
+      if (response === undefined) {
         return { code: 1, stdout: "", stderr: `Unexpected ${cli} invocation: ${key}\n` };
       }
       const outcome = response.sequence?.[prior] ?? response;
-      if (outcome.delayMs) {
+      if (outcome.delayMs !== undefined && outcome.delayMs > 0) {
         await realDelay(outcome.delayMs);
         calls.push({ ...call, finished: true });
       }
-      const stderr = outcome.stderr ? `${outcome.stderr}\n` : "";
-      if (outcome.code) return { code: outcome.code, stdout: "", stderr };
-      let stdout = "";
-      if (argv.includes("--include")) {
-        for (const page of outcome.pages ?? [outcome.data]) {
-          stdout += `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(page)}\n`;
-        }
-      } else {
-        stdout = outcome.text ?? JSON.stringify(outcome.data);
-      }
-      return { code: 0, stdout, stderr };
+      return formatMockOutcome(argv, outcome);
     },
   };
 
@@ -363,7 +755,20 @@ async function run(
   return { status: code, stdout, stderr, calls, sleeps };
 }
 
-test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", async (t) => {
+/**
+ * @param {FixtureResponses} responses
+ * @param {string} cli
+ * @returns {Record<string, MockResponse>}
+ */
+function cliMap(responses, cli) {
+  const map = responses[cli];
+  if (map === undefined) {
+    assert.fail(`missing fixture CLI map: ${cli}`);
+  }
+  return map;
+}
+
+await test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", async (t) => {
   const { status, stdout, stderr, calls } = await run(
     t,
     "pr-logs.mjs",
@@ -372,17 +777,19 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
     { subprocess: true },
   );
   assert.equal(status, 0, `${stderr}\n${stdout}`);
-  const payload = JSON.parse(stdout);
+  const payload = parsePrLogsPayload(stdout);
   assert.equal(payload.head, sha);
   const reads = calls.filter(({ key }) => key === "graphql");
   assert.equal(reads.length, 1);
-  const query = reads[0].argv.find((arg) => arg.startsWith("query="));
+  const query = reads[0]?.argv.find((arg) => arg.startsWith("query=")) ?? "";
   assert.match(query, /pullRequest\(number:\$number\)\{\s*headRefOid\b/);
   assert.match(query, /\bheadRefName\b/);
   assert.match(query, /\bheadRepository\{nameWithOwner\}/);
   assert.match(query, /\bbaseRefName\b/);
   assert.equal(payload.pr, `${browser}/pull/221`);
-  const [depot, verify, actions] = payload.results;
+  const depot = reportAt(payload.results, 0);
+  const verify = reportAt(payload.results, 1);
+  const actions = reportAt(payload.results, 2);
   assert.equal(payload.results.length, 3);
   assert.equal(depot.name, "Depot CI / test (6)");
   assert.equal(depot.runId, runId);
@@ -390,13 +797,16 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
     depot.annotations.map(({ message }) => message),
     [annotation.message, "Second page"],
   );
-  assert.deepEqual(depot.jobs[0].failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(depot.jobs[0].logTail, ["assertion failed", "exit 1"]);
+  assert.deepEqual(prLogsJobAt(depot.jobs, 0).failedSteps, ["Run workspace tests"]);
+  assert.deepEqual(prLogsJobAt(depot.jobs, 0).logTail, ["assertion failed", "exit 1"]);
   assert.deepEqual(depot.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId]]);
   assert.deepEqual(verify.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId2]]);
-  assert.deepEqual(verify.jobs[0].failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(actions.jobs[0].failedSteps, ["Run tests"]);
-  assert.deepEqual(actions.jobs[0].logTail, ["test\tRun tests\tfailure one", "test\tRun tests\tfailure two"]);
+  assert.deepEqual(prLogsJobAt(verify.jobs, 0).failedSteps, ["Run workspace tests"]);
+  assert.deepEqual(prLogsJobAt(actions.jobs, 0).failedSteps, ["Run tests"]);
+  assert.deepEqual(prLogsJobAt(actions.jobs, 0).logTail, [
+    "test\tRun tests\tfailure one",
+    "test\tRun tests\tfailure two",
+  ]);
   assert.deepEqual(actions.rerunCommands, [
     ["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "github.com/acme/app"],
   ]);
@@ -413,12 +823,11 @@ test("pr-logs selects failed checks on the PR head and prints bounded evidence a
   assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
 });
 
-test("pr-logs reads a failing job only for its own PR when two PRs share a head commit", async (t) => {
+await test("pr-logs reads a failing job only for its own PR when two PRs share a head commit", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
   const passedUrl = `${browser}/actions/runs/${actionsRun.id - 1}`;
   const passedJobUrl = `${passedUrl}/job/${actionsJobId - 1}`;
-  github[`${base}/actions/runs?head_sha=${sha}&per_page=100`].data.workflow_runs = [
+  responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs = [
     { ...actionsRun, pull_requests: [{ number: 222 }] },
     {
       ...actionsRun,
@@ -429,30 +838,29 @@ test("pr-logs reads a failing job only for its own PR when two PRs share a head 
       pull_requests: [{ number: 221 }],
     },
   ];
-  github[checkPath].data.check_runs = [
+  responseData(responses, "gh-work", checkPath).check_runs = [
     failedActions,
     check(actionsJobId - 1, "test", "github-actions", 419, passedJobUrl, passedJobUrl, "success"),
   ];
-
   const failed = await run(t, "pr-logs.mjs", ["222", "--repo", "acme/app", "--json"], responses);
   assert.equal(failed.status, 0, failed.stdout);
   assert.deepEqual(
-    JSON.parse(failed.stdout).results.map(({ runId }) => runId),
+    parsePrLogsPayload(failed.stdout).results.map(({ runId: id }) => id),
     [String(actionsRun.id)],
   );
   assert.ok(failed.calls.some(({ key }) => key === ghLogs));
 
   const passed = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
   assert.equal(passed.status, 0, passed.stdout);
-  assert.deepEqual(JSON.parse(passed.stdout).results, []);
+  assert.deepEqual(parsePrLogsPayload(passed.stdout).results, []);
   assert.ok(
     !passed.calls.some(({ key }) => [ghLogs, anno(actionsJobId), `${base}/actions/jobs/${actionsJobId}`].includes(key)),
   );
 });
 
-test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", async (t) => {
+await test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", async (t) => {
   const responses = fixture();
-  responses["gh-personal"][ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
+  cliMap(responses, "gh-personal")[ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
   const { status, stdout, calls } = await run(
     t,
     "pr-logs.mjs",
@@ -473,24 +881,28 @@ test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other re
     calls
       .filter(({ argv }) => argv[1] === "diagnose")
       .map(({ key }) => key)
-      .sort(),
-    [depotCommand("diagnose", "--attempt", attemptId), depotCommand("diagnose", "--run", runId)].sort(),
+      .sort(compareStrings),
+    [depotCommand("diagnose", "--attempt", attemptId), depotCommand("diagnose", "--run", runId)].sort(compareStrings),
   );
 });
 
-test("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
+await test("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
   const responses = fixture();
-  const depot = responses.depot;
-  const diagnosis = depot[depotCommand("diagnose", "--run", runId)].data;
-  diagnosis.representative_attempts = diagnosis.representative_attempts.slice(0, 1);
-  depot[depotCommand("steps", attemptId2)].data.steps[0].name = "Verify workspace";
-  depot[depotCommand("diagnose", "--attempt", attemptId2)].data.representative_attempts[0].relevant_lines = [
-    { content: "Verify failed after a dependency failed" },
-  ];
+  const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
+  diagnosis.representative_attempts = requireArray(diagnosis.representative_attempts).slice(0, 1);
+  const steps = requireArray(responseData(responses, "depot", depotCommand("steps", attemptId2)).steps);
+  requireRecord(steps[0]).name = "Verify workspace";
+  const attempts = requireArray(
+    responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId2)).representative_attempts,
+  );
+  requireRecord(attempts[0]).relevant_lines = [{ content: "Verify failed after a dependency failed" }];
 
   const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
-  const verify = JSON.parse(result.stdout).results[0].jobs.find(({ id }) => id === jobId2);
+  const verify = reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs.find(({ id }) => id === jobId2);
+  if (verify === undefined) {
+    assert.fail("expected verify job in report");
+  }
   assert.equal(verify.name, "verify");
   assert.equal(verify.omitted, undefined);
   assert.deepEqual(verify.failedSteps, ["Verify workspace"]);
@@ -501,7 +913,7 @@ test("pr-logs reads attempt details for an ungrouped Depot job absent from run d
   );
 });
 
-test("pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps", async (t) => {
+await test("pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps", async (t) => {
   const responses = fixture();
   const otherId = "0workflow2";
   const otherUrl = `https://depot.dev/orgs/${org}/workflows/${otherId}`;
@@ -509,10 +921,11 @@ test("pr-logs calls Depot once for grouped jobs across workflows and reads only 
   const cancelled = {
     ...jobs[1],
     status: "cancelled",
-    attempts: [{ ...jobs[1].attempts[0], status: "cancelled" }],
+    attempts: [{ ...jobs[1]?.attempts[0], status: "cancelled" }],
   };
   const other = { ...workflow, workflow_id: otherId, jobs: shards };
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
+  const depot = cliMap(responses, "depot");
   const shardChecks = shards.map((job, i) => {
     const id = checkId2 + i + 1;
     github[anno(id)] = { data: [] };
@@ -525,63 +938,80 @@ test("pr-logs calls Depot once for grouped jobs across workflows and reads only 
       `${browser}/runs/${id}`,
     );
   });
-  github[checkPath].data.check_runs = [depotCheck, { ...secondCheck, conclusion: "cancelled" }, ...shardChecks];
-  github[`${base}/actions/runs?head_sha=${sha}&per_page=100`].data.workflow_runs = [];
-  responses.depot[depotCommand("workflow", "show", otherId)] = { data: { run: metadata, workflow: other } };
-  responses.depot[depotCommand("status", runId)].data.workflows = [{ ...workflow, jobs: [jobs[0], cancelled] }, other];
-  const diagnosis = responses.depot[depotCommand("diagnose", "--run", runId)].data;
-  diagnosis.representative_attempts = diagnosis.representative_attempts.slice(0, 1);
-  diagnosis.failure_groups[0].omitted_representative_count = shards.length;
+  responseData(responses, "gh-work", checkPath).check_runs = [
+    depotCheck,
+    { ...secondCheck, conclusion: "cancelled" },
+    ...shardChecks,
+  ];
+  responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs = [];
+  depot[depotCommand("workflow", "show", otherId)] = { data: { run: metadata, workflow: other } };
+  responseData(responses, "depot", depotCommand("status", runId)).workflows = [
+    { ...workflow, jobs: [jobs[0], cancelled] },
+    other,
+  ];
+  const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
+  diagnosis.representative_attempts = requireArray(diagnosis.representative_attempts).slice(0, 1);
+  requireRecord(requireArray(diagnosis.failure_groups)[0]).omitted_representative_count = shards.length;
 
   const grouped = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
   assert.equal(grouped.status, 0, grouped.stdout);
-  const results = JSON.parse(grouped.stdout).results;
+  const results = parsePrLogsPayload(grouped.stdout).results;
   assert.deepEqual(
     results.map((report) => report.name),
     [depotCheck.name, ...shardChecks.map((item) => item.name)],
   );
-  assert.deepEqual(results[0].jobs[0].failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(results[0].jobs[0].logTail, ["start test", "assertion failed", "exit 1"]);
-  assert.ok(results.slice(1).every((report) => report.jobs[0].omitted && !report.jobs[0].logTail.length));
+  assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).failedSteps, ["Run workspace tests"]);
+  assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).logTail, ["start test", "assertion failed", "exit 1"]);
+  assert.ok(
+    results.slice(1).every((report) => {
+      const job = prLogsJobAt(report.jobs, 0);
+      return job.omitted !== undefined && job.omitted.length > 0 && job.logTail.length === 0;
+    }),
+  );
   assert.deepEqual(
-    grouped.calls.filter(({ argv }) => ["diagnose", "steps"].includes(argv[1])).map(({ key }) => key),
+    grouped.calls.filter(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")).map(({ key }) => key),
     [depotCommand("diagnose", "--run", runId), depotCommand("steps", attemptId)],
   );
 
-  github[checkPath].data.check_runs = [{ ...secondCheck, conclusion: "cancelled" }];
+  responseData(responses, "gh-work", checkPath).check_runs = [{ ...secondCheck, conclusion: "cancelled" }];
   const onlyCancelled = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
   assert.equal(onlyCancelled.status, 0, onlyCancelled.stdout);
-  const [report] = JSON.parse(onlyCancelled.stdout).results;
-  assert.equal(report.jobs[0].status, "cancelled");
-  assert.ok(!onlyCancelled.calls.some(({ argv }) => ["diagnose", "steps"].includes(argv[1])));
+  const report = reportAt(parsePrLogsPayload(onlyCancelled.stdout).results, 0);
+  assert.equal(prLogsJobAt(report.jobs, 0).status, "cancelled");
+  assert.ok(!onlyCancelled.calls.some(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")));
 });
 
-test("pr-logs falls back to numbered step logs or the job log while a run is in progress", async (t) => {
+await test("pr-logs falls back to numbered step logs or the job log while a run is in progress", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   const jobPath = `${base}/actions/jobs/${actionsJobId}`;
-  const { steps } = actionsJob;
   github[ghLogs] = { code: 1, stderr: "log not yet available: workflow run is still in progress" };
-  github[jobPath] = { data: { ...actionsJob, steps: [...steps, { ...steps[1], number: 3 }] } };
+  github[jobPath] = { data: { ...actionsJob, steps: [checkoutStep, runTestsStep, { ...runTestsStep, number: 3 }] } };
   github[`${jobPath}/steps/2/logs`] = { text: "first line\nsecond line\n" };
   github[`${jobPath}/steps/3/logs`] = { text: "third line\n" };
   const args = [actionsJobUrl, "--max-lines", "2", "--json"];
   const numbered = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(numbered.status, 0, numbered.stdout);
-  assert.deepEqual(JSON.parse(numbered.stdout).results[0].jobs[0].logTail, ["second line", "third line"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(numbered.stdout).results, 0).jobs, 0).logTail, [
+    "second line",
+    "third line",
+  ]);
   assert.deepEqual(
     numbered.calls
       .filter(({ argv }) => argv[1] === "--allow-escape-sequences")
       .map(({ key }) => key)
-      .sort(),
+      .sort(compareStrings),
     [`${jobPath}/steps/2/logs`, `${jobPath}/steps/3/logs`],
   );
 
-  github[jobPath] = { data: { ...actionsJob, steps: [{ ...steps[1], number: null }] } };
+  github[jobPath] = { data: { ...actionsJob, steps: [{ ...runTestsStep, number: null }] } };
   github[`${jobPath}/logs`] = { text: "setup\nfailure\nfinal line\n" };
   const unnumbered = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(unnumbered.status, 0, unnumbered.stdout);
-  assert.deepEqual(JSON.parse(unnumbered.stdout).results[0].jobs[0].logTail, ["failure", "final line"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(unnumbered.stdout).results, 0).jobs, 0).logTail, [
+    "failure",
+    "final line",
+  ]);
   assert.deepEqual(
     unnumbered.calls.filter(({ argv }) => argv[1] === "--allow-escape-sequences").map(({ key }) => key),
     [`${jobPath}/logs`],
@@ -592,13 +1022,17 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[`${jobPath}/steps/2/logs`] = { text: "not available fallback\n" };
   const notAvailable = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notAvailable.status, 0, notAvailable.stdout);
-  assert.deepEqual(JSON.parse(notAvailable.stdout).results[0].jobs[0].logTail, ["not available fallback"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(notAvailable.stdout).results, 0).jobs, 0).logTail, [
+    "not available fallback",
+  ]);
 
   github[ghLogs] = { code: 1, stderr: "failed to get run log: log not found" };
   github[`${jobPath}/steps/2/logs`] = { text: "log not found fallback\n" };
   const logNotFound = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(logNotFound.status, 0, logNotFound.stdout);
-  assert.deepEqual(JSON.parse(logNotFound.stdout).results[0].jobs[0].logTail, ["log not found fallback"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(logNotFound.stdout).results, 0).jobs, 0).logTail, [
+    "log not found fallback",
+  ]);
 
   github[ghLogs] = { code: 1, stderr: "HTTP 403: log not found" };
   const forbiddenLogNotFound = await run(t, "pr-logs.mjs", args, responses);
@@ -612,7 +1046,9 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[`${jobPath}/steps/2/logs`] = { text: "404 fallback\n" };
   const notFound = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notFound.status, 0, notFound.stdout);
-  assert.deepEqual(JSON.parse(notFound.stdout).results[0].jobs[0].logTail, ["404 fallback"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(notFound.stdout).results, 0).jobs, 0).logTail, [
+    "404 fallback",
+  ]);
 
   github[ghLogs] = {
     code: 1,
@@ -621,7 +1057,9 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[`${jobPath}/steps/2/logs`] = { text: "404 expired auth-url fallback\n" };
   const notFoundExpired = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notFoundExpired.status, 0, notFoundExpired.stdout);
-  assert.deepEqual(JSON.parse(notFoundExpired.stdout).results[0].jobs[0].logTail, ["404 expired auth-url fallback"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(notFoundExpired.stdout).results, 0).jobs, 0).logTail, [
+    "404 expired auth-url fallback",
+  ]);
 
   github[ghLogs] = {
     code: 1,
@@ -631,9 +1069,11 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[`${jobPath}/steps/2/logs`] = { text: "url-scrubbed fallback\n" };
   const urlScrubbed = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(urlScrubbed.status, 0, urlScrubbed.stdout);
-  assert.deepEqual(JSON.parse(urlScrubbed.stdout).results[0].jobs[0].logTail, ["url-scrubbed fallback"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(urlScrubbed.stdout).results, 0).jobs, 0).logTail, [
+    "url-scrubbed fallback",
+  ]);
 
-  github[jobPath] = { data: { ...actionsJob, steps: [{ ...steps[1], number: null }] } };
+  github[jobPath] = { data: { ...actionsJob, steps: [{ ...runTestsStep, number: null }] } };
   const notFoundUnnumbered = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(notFoundUnnumbered.status, 7, notFoundUnnumbered.stdout);
   assert.equal(
@@ -645,7 +1085,9 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   github[ghLogs] = { code: 1, stderr: "HTTP 403: log not available" };
   const forbidden = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(forbidden.status, 7, forbidden.stdout);
-  assert.ok(JSON.parse(forbidden.stdout).results[0].errors.some((error) => error.includes("HTTP 403")));
+  assert.ok(
+    reportAt(parsePrLogsPayload(forbidden.stdout).results, 0).errors.some((error) => error.includes("HTTP 403")),
+  );
   assert.equal(
     forbidden.calls.some(({ argv }) => argv[1] === "--allow-escape-sequences"),
     false,
@@ -655,7 +1097,7 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   const rateLimited = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(rateLimited.status, 7, rateLimited.stdout);
   assert.match(
-    JSON.parse(rateLimited.stdout).results[0].errors[0],
+    reportAt(parsePrLogsPayload(rateLimited.stdout).results, 0).errors[0] ?? "",
     /^GitHub primary rate limit; retry no earlier than \d{4}-\d{2}-\d{2}T/,
   );
   assert.equal(
@@ -670,7 +1112,7 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   const samlUrlRateLimited = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(samlUrlRateLimited.status, 7, samlUrlRateLimited.stdout);
   assert.match(
-    JSON.parse(samlUrlRateLimited.stdout).results[0].errors[0],
+    reportAt(parsePrLogsPayload(samlUrlRateLimited.stdout).results, 0).errors[0] ?? "",
     /^GitHub primary rate limit; retry no earlier than \d{4}-\d{2}-\d{2}T/,
   );
 
@@ -678,7 +1120,7 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   const secondaryLimited = await run(t, "pr-logs.mjs", args, responses);
   assert.equal(secondaryLimited.status, 7, secondaryLimited.stdout);
   assert.match(
-    JSON.parse(secondaryLimited.stdout).results[0].errors[0],
+    reportAt(parsePrLogsPayload(secondaryLimited.stdout).results, 0).errors[0] ?? "",
     /^GitHub secondary rate limit; retry no earlier than \d{4}-\d{2}-\d{2}T/,
   );
   assert.equal(
@@ -687,9 +1129,9 @@ test("pr-logs falls back to numbered step logs or the job log while a run is in 
   );
 });
 
-test("pr-logs keeps log tails scoped to failed steps via run view --log-failed even with noisy trailing cleanup", async (t) => {
+await test("pr-logs keeps log tails scoped to failed steps via run view --log-failed even with noisy trailing cleanup", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   const cleanup = Array.from({ length: 25 }, (_, i) => `test\tPost Run tests\tcleanup line ${i + 1}`).join("\n");
   github[`${base}/actions/jobs/${actionsJobId}/logs`] = {
     text: `test\tRun tests\tfailure detail\n${cleanup}\n`,
@@ -697,32 +1139,34 @@ test("pr-logs keeps log tails scoped to failed steps via run view --log-failed e
   github[ghLogs] = { text: "test\tRun tests\tfailure detail\n" };
   const result = await run(t, "pr-logs.mjs", [actionsJobUrl, "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout).results[0].jobs[0].logTail, ["test\tRun tests\tfailure detail"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs, 0).logTail, [
+    "test\tRun tests\tfailure detail",
+  ]);
   assert.equal(
     result.calls.some(({ key }) => key === `${base}/actions/jobs/${actionsJobId}/logs`),
     false,
   );
 });
 
-test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
+await test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   const runIds = [actionsRun.id, actionsRun.id + 1];
-  const names = runIds.map((runId, runIndex) => {
-    const path = `${base}/actions/runs/${runId}`;
-    const jobs = Array.from({ length: 6 }, (_, i) => ({
+  const names = runIds.map((currentRunId, runIndex) => {
+    const path = `${base}/actions/runs/${currentRunId}`;
+    const runJobs = Array.from({ length: 6 }, (_, i) => ({
       ...actionsJob,
-      run_id: runId,
+      run_id: currentRunId,
       id: actionsJobId + runIndex * 6 + i,
       name: `run ${runIndex} (shard=${i})`,
     }));
-    github[path] = { data: { ...actionsRun, id: runId } };
-    github[`${path}/jobs?per_page=100`] = { data: { jobs } };
-    for (const [i, job] of jobs.entries()) {
+    github[path] = { data: { ...actionsRun, id: currentRunId } };
+    github[`${path}/jobs?per_page=100`] = { data: { jobs: runJobs } };
+    for (const [i, job] of runJobs.entries()) {
       github[anno(job.id)] = { data: [] };
       github[ghLogs.replace(String(actionsJobId), String(job.id))] = { text: job.name, delayMs: 60 - 3 * i };
     }
-    return jobs.map(({ name }) => [name, name]);
+    return runJobs.map(({ name }) => [name, name]);
   });
   const result = await run(
     t,
@@ -732,22 +1176,24 @@ test("pr-logs shares the job concurrency bound across two run URLs and preserves
   );
   assert.equal(result.status, 0, result.stdout);
   assert.deepEqual(
-    JSON.parse(result.stdout).results.map(({ jobs }) => jobs.map(({ name, logTail }) => [name, logTail[0]])),
+    parsePrLogsPayload(result.stdout).results.map(({ jobs: reportJobs }) =>
+      reportJobs.map(({ name, logTail }) => [name, logTail[0]]),
+    ),
     names,
   );
   let active = 0;
   let peak = 0;
   for (const call of result.calls.filter(({ key }) => key.startsWith("run view "))) {
-    active += call.finished ? -1 : 1;
+    active += call.finished === true ? -1 : 1;
     peak = Math.max(active, peak);
   }
   assert.equal(active, 0);
   assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
 });
 
-test("pr-logs shares the job concurrency bound across multiple Depot run URLs", async (t) => {
+await test("pr-logs shares the job concurrency bound across multiple Depot run URLs", async (t) => {
   const responses = fixture();
-  const { depot } = responses;
+  const depot = cliMap(responses, "depot");
   const runIds = ["0depotrunA", "0depotrunB"];
   const urls = runIds.map((id) => `https://depot.dev/orgs/${org}/workflows/${id}`);
   for (const [runIndex, id] of runIds.entries()) {
@@ -769,7 +1215,7 @@ test("pr-logs shares the job concurrency bound across multiple Depot run URLs", 
         state: "grouped_failures",
         failure_groups: [{ omitted_representative_count: 0 }],
         representative_attempts: runJobs.map((job) => ({
-          attempt_id: job.attempts[0].attempt_id,
+          attempt_id: job.attempts[0]?.attempt_id,
           run_id: id,
           error_message: "failed",
           relevant_lines: [{ content: job.job_display_name, line_number: 1 }],
@@ -777,7 +1223,10 @@ test("pr-logs shares the job concurrency bound across multiple Depot run URLs", 
       },
     };
     for (const job of runJobs) {
-      const attId = job.attempts[0].attempt_id;
+      const attId = job.attempts[0]?.attempt_id;
+      if (attId === undefined) {
+        assert.fail("expected attempt id");
+      }
       depot[depotCommand("steps", attId)] = {
         data: { attempt_id: attId, attempt_status: "failed", available: true, steps: [] },
         delayMs: 50,
@@ -789,16 +1238,16 @@ test("pr-logs shares the job concurrency bound across multiple Depot run URLs", 
   let active = 0;
   let peak = 0;
   for (const call of result.calls.filter(({ argv }) => argv[1] === "steps")) {
-    active += call.finished ? -1 : 1;
+    active += call.finished === true ? -1 : 1;
     peak = Math.max(active, peak);
   }
   assert.equal(active, 0);
   assert.ok(peak > 1 && peak <= 6, `peak depot step reads: ${peak}`);
 });
 
-test("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", async (t) => {
+await test("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   const otherRunId = actionsRun.id + 77;
   const otherJob = { ...actionsJob, run_id: otherRunId, id: actionsJobId + 100, name: "other job" };
   const otherUrl = `${browser}/actions/runs/${otherRunId}`;
@@ -813,16 +1262,16 @@ test("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", as
   let active = 0;
   let peak = 0;
   for (const call of result.calls.filter(({ key }) => key.startsWith("run view "))) {
-    active += call.finished ? -1 : 1;
+    active += call.finished === true ? -1 : 1;
     peak = Math.max(active, peak);
   }
   assert.equal(active, 0);
   assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
 });
 
-test("pr-logs deduplicates annotations by check ID and Action run metadata by repo and run ID", async (t) => {
+await test("pr-logs deduplicates annotations by check ID and Action run metadata by repo and run ID", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   github[`${base}/check-runs/${actionsJobId}`] = {
     data: {
       id: actionsJobId,
@@ -846,7 +1295,7 @@ test("pr-logs deduplicates annotations by check ID and Action run metadata by re
   assert.equal(keys.filter((key) => key === `${base}/actions/runs/${actionsRun.id}/jobs?per_page=100`).length, 1);
 });
 
-test("pr-logs fallback step logs use authenticated HTTPS and drop auth on cross-origin redirects", async (t) => {
+await test("pr-logs fallback step logs use authenticated HTTPS and drop auth on cross-origin redirects", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -880,15 +1329,16 @@ process.exit(1);
   });
   t.after(() => storage.close());
   const api = await startHttpsServer(cert, (req, res) => {
-    if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
+    const reqUrl = req.url ?? "";
+    if (reqUrl === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
       sendJson(res, 200, actionsJob);
-    } else if (req.url === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
+    } else if (reqUrl === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
       sendJson(res, 200, []);
-    } else if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}/steps/2/logs`) {
+    } else if (reqUrl === `/repos/acme/app/actions/jobs/${actionsJobId}/steps/2/logs`) {
       res.writeHead(302, { Location: `${storage.baseUrl}/signed/log.txt?sig=ok` });
       res.end();
     } else {
-      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+      sendJson(res, 404, { message: `Unhandled ${reqUrl}` });
     }
   });
   t.after(() => api.close());
@@ -902,10 +1352,9 @@ process.exit(1);
       "--json",
     ],
     {
-      encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -916,26 +1365,33 @@ process.exit(1);
     },
   );
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout).results[0].jobs[0].logTail, ["step line 1", "failure detail"]);
+  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs, 0).logTail, [
+    "step line 1",
+    "failure detail",
+  ]);
   assert.equal(
-    api.requests.find((request) => request.url.endsWith("/steps/2/logs")).headers.authorization,
+    api.requests.find((request) => (request.url ?? "").endsWith("/steps/2/logs"))?.headers.authorization,
     "Bearer tok_prlogs",
   );
   assert.equal(storage.requests.length, 1);
-  assert.equal(storage.requests[0].url, "/signed/log.txt?sig=ok");
-  assert.equal(storage.requests[0].headers.authorization, undefined);
-  const cliCalls = readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const storageReq = storage.requests[0];
+  if (storageReq === undefined) {
+    assert.fail("expected storage request");
+  }
+  assert.equal(storageReq.url, "/signed/log.txt?sig=ok");
+  assert.equal(storageReq.headers.authorization, undefined);
+  const cliCalls = readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(parseFakeGhCall);
   assert.deepEqual(
-    cliCalls.map(({ argv }) => argv).sort(),
+    cliCalls.map(({ argv }) => argv).sort(compareStringArrays),
     [
       ["auth", "token", "--hostname", "github.com"],
       ["run", "view", "--repo", "github.com/acme/app", "--job", String(actionsJobId), "--log-failed"],
-    ].sort(),
+    ].sort(compareStringArrays),
   );
   assert.ok(cliCalls.every(({ hasGhToken, hasGithubToken }) => !hasGhToken && !hasGithubToken));
 });
 
-test("pr-logs preserves structured rate-limit details on HTTPS fallback step logs", async (t) => {
+await test("pr-logs preserves structured rate-limit details on HTTPS fallback step logs", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-ratelimit-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -957,11 +1413,12 @@ process.exit(1);
   );
   const resetEpoch = Math.floor(Date.now() / 1000) + 120;
   const api = await startHttpsServer(cert, (req, res) => {
-    if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
+    const reqUrl = req.url ?? "";
+    if (reqUrl === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
       sendJson(res, 200, actionsJob);
-    } else if (req.url === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
+    } else if (reqUrl === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
       sendJson(res, 200, []);
-    } else if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}/steps/2/logs`) {
+    } else if (reqUrl === `/repos/acme/app/actions/jobs/${actionsJobId}/steps/2/logs`) {
       sendJson(
         res,
         403,
@@ -969,7 +1426,7 @@ process.exit(1);
         { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetEpoch) },
       );
     } else {
-      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+      sendJson(res, 404, { message: `Unhandled ${reqUrl}` });
     }
   });
   t.after(() => api.close());
@@ -983,10 +1440,9 @@ process.exit(1);
       "--json",
     ],
     {
-      encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -995,7 +1451,7 @@ process.exit(1);
     },
   );
   assert.equal(result.status, 7, result.stderr + result.stdout);
-  const [report] = JSON.parse(result.stdout).results;
+  const report = reportAt(parsePrLogsPayload(result.stdout).results, 0);
   assert.deepEqual(report.errors, [
     `GitHub primary rate limit; retry no earlier than ${new Date(resetEpoch * 1000).toISOString()}`,
   ]);
@@ -1005,7 +1461,7 @@ process.exit(1);
   );
 });
 
-test("pr-logs preserves the original job log error string and never falls back to raw job logs", async (t) => {
+await test("pr-logs preserves the original job log error string and never falls back to raw job logs", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-expired-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -1030,12 +1486,13 @@ process.exit(1);
     { mode: 0o755 },
   );
   const api = await startHttpsServer(cert, (req, res) => {
-    if (req.url === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
+    const reqUrl = req.url ?? "";
+    if (reqUrl === `/repos/acme/app/actions/jobs/${actionsJobId}`) {
       sendJson(res, 200, actionsJob);
-    } else if (req.url === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
+    } else if (reqUrl === `/repos/acme/app/check-runs/${actionsJobId}/annotations?per_page=100`) {
       sendJson(res, 200, []);
     } else {
-      sendJson(res, 404, { message: `Unhandled ${req.url}` });
+      sendJson(res, 404, { message: `Unhandled ${reqUrl}` });
     }
   });
   t.after(() => api.close());
@@ -1048,10 +1505,9 @@ process.exit(1);
       actionsJobUrl,
     ],
     {
-      encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: `${dir}:${process.env.PATH ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -1062,26 +1518,31 @@ process.exit(1);
   assert.equal(result.status, 7);
   assert.match(result.stdout, /Read failed: gh-work run view --job 15390650321: failed to get job log: expired/);
   assert.equal(
-    api.requests.some((request) => request.url.includes("/logs")),
+    api.requests.some((request) => (request.url ?? "").includes("/logs")),
     false,
   );
   assert.deepEqual(
-    readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse).sort(),
+    readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(parseStringArrayLine)
+      .sort(compareStringArrays),
     [
       ["auth", "token", "--hostname", "github.com"],
       ["run", "view", "--repo", "github.com/acme/app", "--job", String(actionsJobId), "--log-failed"],
-    ].sort(),
+    ].sort(compareStringArrays),
   );
 });
 
-test("pr-logs reports failed annotation and log reads without double-formatting", async (t) => {
+await test("pr-logs reports failed annotation and log reads without double-formatting", async (t) => {
   const responses = fixture();
-  const github = responses["gh-work"];
+  const github = cliMap(responses, "gh-work");
   github[anno(actionsJobId)] = { code: 1, stderr: "annotation backend failed" };
   github[ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
   const result = await run(t, "pr-logs.mjs", [actionsJobUrl, "--json"], responses);
   assert.equal(result.status, 7);
-  const [report] = JSON.parse(result.stdout).results;
+  const report = reportAt(parsePrLogsPayload(result.stdout).results, 0);
   assert.equal(report.errors.length, 2);
   assert.ok(
     report.errors.every((error) => typeof error === "string" && error.length > 0),
@@ -1101,7 +1562,7 @@ test("pr-logs reports failed annotation and log reads without double-formatting"
   );
 });
 
-test("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {
+await test("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-text-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const executable = join(dir, "gh");
@@ -1119,7 +1580,7 @@ process.exitCode = 1;
   await assert.rejects(client.text(`${base}/actions/jobs/${actionsJobId}/logs`), { status: 404, retryable: false });
 });
 
-test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", async (t) => {
+await test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", async (t) => {
   const failed = await run(t, "watch-run.mjs", ["--once", `${depotUrl}?job=${jobId}&attempt=${attemptId}`]);
   assert.equal(failed.status, 4, failed.stdout);
   assert.match(failed.stdout, /test \(shard=6\)/);
@@ -1130,9 +1591,10 @@ test("watch-run uses Depot's parent run ID and keeps the native watcher exit cod
   );
 
   const responses = fixture();
+  const depot = cliMap(responses, "depot");
   const running = { ...depotStatus, status: "running", workflows: [] };
   const finished = { ...depotStatus, status: "finished", workflows: [] };
-  responses.depot[depotCommand("status", runId)] = { sequence: [{ data: running }, { data: finished }] };
+  depot[depotCommand("status", runId)] = { sequence: [{ data: running }, { data: finished }] };
   const pending = await run(t, "watch-run.mjs", ["--once", depotRunUrl], responses);
   assert.equal(pending.status, 8, pending.stdout);
   assert.match(pending.stdout, /^PENDING:/);
@@ -1143,12 +1605,13 @@ test("watch-run uses Depot's parent run ID and keeps the native watcher exit cod
   assert.equal(polled.calls.filter(({ key }) => key === depotCommand("run", "show", runId)).length, 1);
 });
 
-test("watch-run matches Workflow / Job targets on a Depot run URL", async (t) => {
+await test("watch-run matches Workflow / Job targets on a Depot run URL", async (t) => {
   const responses = fixture();
+  const depot = cliMap(responses, "depot");
   const key = depotCommand("status", runId);
   const finished = { ...workflow, status: "finished", jobs: [{ ...jobs[0], status: "finished" }] };
   const args = ["--once", depotRunUrl, "--until-job", "Depot CI / test (shard=6)"];
-  responses.depot[key] = { data: { ...depotStatus, status: "finished", workflows: [finished] } };
+  depot[key] = { data: { ...depotStatus, status: "finished", workflows: [finished] } };
   const passed = await run(t, "watch-run.mjs", args, responses);
   assert.equal(passed.status, 0, passed.stdout);
   assert.match(passed.stdout, /^PASSED\n/);
@@ -1160,20 +1623,21 @@ test("watch-run matches Workflow / Job targets on a Depot run URL", async (t) =>
     status: "running",
     jobs: [{ ...jobs[0], job_id: "0deployjob", status: "waiting" }],
   };
-  responses.depot[key] = { data: { ...depotStatus, status: "running", workflows: [finished, downstream] } };
+  depot[key] = { data: { ...depotStatus, status: "running", workflows: [finished, downstream] } };
   const settled = await run(t, "watch-run.mjs", args, responses);
   assert.equal(settled.status, 0, settled.stdout);
   assert.match(settled.stdout, /^SETTLED: 1 target job passed/);
 });
 
-test("watch-run uses the global Depot timeout until the run identifies a repository", async (t) => {
+await test("watch-run uses the global Depot timeout until the run identifies a repository", async (t) => {
   const responses = fixture();
-  responses.depot[depotCommand("status", runId)] = { data: { ...depotStatus, status: "running", workflows: [] } };
+  const depot = cliMap(responses, "depot");
+  depot[depotCommand("status", runId)] = { data: { ...depotStatus, status: "running", workflows: [] } };
   const settings = { "*": { timeoutSeconds: 110 }, "acme/app": { timeoutSeconds: 47 } };
   const scoped = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(scoped.status, 8, scoped.stdout);
   assert.match(scoped.stdout, /^TIMEOUT: timed out after 47 s/m);
-  delete responses.depot[depotCommand("run", "show", runId)].data.repo;
+  delete responseData(responses, "depot", depotCommand("run", "show", runId)).repo;
   const global = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(global.status, 8, global.stdout);
   assert.match(global.stdout, /^TIMEOUT: timed out after 110 s/m);

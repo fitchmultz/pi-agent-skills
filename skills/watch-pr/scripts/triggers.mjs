@@ -180,7 +180,7 @@ function classifyEvent(filters, baseRef, diff) {
  *
  * @param {{ text: string | null, event: string }} file The revision and event to examine.
  * @param {string} baseRef Pull request base branch.
- * @param {WorkflowDiff} [diff] Complete PR diff.
+ * @param {WorkflowDiff | { changedFiles: null }} [diff] Complete PR diff, or null files when the diff is unavailable.
  * @returns {WorkflowTriggerResult}
  */
 export function classifyWorkflow({ text, event }, baseRef, diff = {}) {
@@ -189,7 +189,9 @@ export function classifyWorkflow({ text, event }, baseRef, diff = {}) {
   }
   try {
     const on = readOn(text, event);
-    return on.has(event) ? classifyEvent(on.get(event) ?? {}, baseRef, diff) : "never";
+    return on.has(event)
+      ? classifyEvent(on.get(event) ?? {}, baseRef, diff.changedFiles === null ? {} : diff)
+      : "never";
   } catch (error) {
     if (error instanceof Unreadable) {
       return "unreadable";

@@ -30,6 +30,10 @@ globalThis.fetch = async (input) => {
 `,
 );
 
+/**
+ * @param {readonly string[]} args
+ * @param {Record<string, { status: number, body: unknown }>} routes
+ */
 function runLyrics(args, routes) {
   return spawnSync(process.execPath, ["--import", pathToFileURL(preloadFile).href, script, ...args], {
     encoding: "utf8",
@@ -37,7 +41,7 @@ function runLyrics(args, routes) {
   });
 }
 
-test("lyrics CLI enforces artist matching, Unicode titles, free-text queries, and fallback contracts", () => {
+await test("lyrics CLI enforces artist matching, Unicode titles, free-text queries, and fallback contracts", () => {
   // 1. Artist-specified fallback must not return a different artist's song when /get misses.
   const wrongArtist = runLyrics(["--title", "Hurt", "--artist", "Johnny Cash"], {
     "/api/get": { status: 404, body: null },

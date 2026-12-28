@@ -18,11 +18,11 @@ The stamp records the verified minimum official release and fork commit. The ski
 
 No other place records the pair. These places repeat a stamp value, and `npm test` fails when one of them differs from the stamp:
 
-| Place | Value |
-| --- | --- |
-| `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table | Official release, fork commit |
-| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent` | Official release |
-| Mentions of `Pi X.Y.Z` in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below | Official release |
+| Place                                                                                                                                                          | Value                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `skills/pi-development/SKILL.md` and `skills/pi-development/references/**/*.md`: every version and every commit ID outside the Component table                 | Official release, fork commit |
+| `package.json` (`devDependencies`) and `package-lock.json`: `@earendil-works/pi-coding-agent`                                                                  | Official release              |
+| Mentions of `Pi X.Y.Z` in `README.md`, `AGENTS.md`, and Markdown files under `docs/` and `skills/` outside `skills/pi-development/`, with the exclusions below | Official release              |
 
 `CHANGELOG.md`, `docs/evaluation-results.md`, and the prompts in `skills/pi-development/evals/*.json` keep the versions that they describe. The tests do not read them.
 
@@ -57,23 +57,23 @@ The refreshed text keeps two rules from the owner:
 
 `test/pi-development-facts.test.mjs` reads every code span in the Markdown files under `skills/pi-development/`, outside fenced code. It looks up each fact in the Pi package of one host:
 
-| Fact in a code span | Examples | The host has the fact when |
-| --- | --- | --- |
-| A fully qualified coding-agent or TUI subpath | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-tui/primitives` | The selected package's `package.json` lists that exact subpath in `exports` with a non-null target. |
-| A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1` | A declaration file (`*.d.ts`) contains the name as an identifier, or a JavaScript file contains it as a whole quoted string or as an upper-case identifier, or a file in `schemas/` has it as a property name. The files are those of the coding agent and of the `@earendil-works` packages that it depends on. The TypeBox that Pi bundles adds its declaration files. |
-| A documentation file, with or without a heading | `docs/extensions.md`, `docs/extensions.md#background-tool-runs` | `docs/` in the coding-agent package has the file, and the file has the heading. |
-| A schema file | `schemas/settings.schema.json` | `schemas/` in the coding-agent package has the file. |
-| The bundled TypeBox pin and the Node requirement in the Component table | `dependencies.typebox`, `engines.node` | The selected coding-agent package pins the exact TypeBox version it resolves. Its Node requirement matches the value in the row for that host. |
+| Fact in a code span                                                                                     | Examples                                                                        | The host has the fact when                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A fully qualified coding-agent or TUI subpath                                                           | `@earendil-works/pi-coding-agent/headless`, `@earendil-works/pi-tui/primitives` | The selected package's `package.json` lists that exact subpath in `exports` with a non-null target.                                                                                                                                                                                                                                                                      |
+| A name in camelCase or PascalCase, or with an underscore. In a dotted path, each such part is one name. | `ctx.managedHost`, `session_shutdown`, `PI_OFFLINE=1`                           | A declaration file (`*.d.ts`) contains the name as an identifier, or a JavaScript file contains it as a whole quoted string or as an upper-case identifier, or a file in `schemas/` has it as a property name. The files are those of the coding agent and of the `@earendil-works` packages that it depends on. The TypeBox that Pi bundles adds its declaration files. |
+| A documentation file, with or without a heading                                                         | `docs/extensions.md`, `docs/extensions.md#background-tool-runs`                 | `docs/` in the coding-agent package has the file, and the file has the heading.                                                                                                                                                                                                                                                                                          |
+| A schema file                                                                                           | `schemas/settings.schema.json`                                                  | `schemas/` in the coding-agent package has the file.                                                                                                                                                                                                                                                                                                                     |
+| The bundled TypeBox pin and the Node requirement in the Component table                                 | `dependencies.typebox`, `engines.node`                                          | The selected coding-agent package pins the exact TypeBox version it resolves. Its Node requirement matches the value in the row for that host.                                                                                                                                                                                                                           |
 
 The check does not read a plain lowercase word such as `read`, an acronym, fenced code, or a statement about behavior. Step 4 covers those.
 
 Each run has one host:
 
-| Run | Host | What must be true |
-| --- | --- | --- |
-| `npm test` in your clone | The development SDK: the official release in `package.json` | The same as the `official` qualification lane. The output shows the fork rule as skipped. |
-| `official` lane (under `compatibility / compatibility`) | The latest official release | The host has every fact that has no fork-only mark, and has no fact that has the mark. |
-| `fork` lane (under `compatibility / compatibility`) | The `main` commit of `fitchmultz/pi` at the time of the check | The host has every fact. |
+| Run                                                     | Host                                                          | What must be true                                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `npm test` in your clone                                | The development SDK: the official release in `package.json`   | The same as the `official` qualification lane. The output shows the fork rule as skipped. |
+| `official` lane (under `compatibility / compatibility`) | The latest official release                                   | The host has every fact that has no fork-only mark, and has no fact that has the mark.    |
+| `fork` lane (under `compatibility / compatibility`)     | The `main` commit of `fitchmultz/pi` at the time of the check | The host has every fact.                                                                  |
 
 ### The fork-only mark
 
@@ -102,15 +102,15 @@ git -C "$fork_dir" grep -n 'someName' "$fork" -- packages          # the fork
 git -C "$fork_dir" grep -n 'someName' "v$official" -- packages     # official Pi
 ```
 
-| Message | Cause | Action |
-| --- | --- | --- |
-| `The skill cites facts that the fork X.Y.Z does not have` | The fork removed or renamed the fact, or the skill line was wrong. | Correct the line, or remove the statement. Do not add the mark. |
-| `The skill cites facts that official Pi X.Y.Z does not have` | The fork has the fact and official Pi does not. | Add the mark to one mention, and make sure that the statement says that only the fork has the fact. |
-| The same message | No host has the fact. | Correct the line, or remove the statement. |
-| The same message | The name does not belong to Pi: a tool of another package, a field of `package.json`, a shell variable of a recipe, or a name that the skill says no host has. | Add the name to `notHostNames` in the test file. Use the group whose reason fits, or add a group with its reason. |
-| `The skill marks facts as fork-only that official Pi X.Y.Z has` | Official Pi released the fact. | Remove every mark from the fact, and move its statement to the shared contracts. |
-| `The skill states bundled versions that differ from` the host | The Node row is stale, or the installed TypeBox differs from the coding agent's pin. | For Node, correct the host's value in the row. For TypeBox, check the selected SDK and its install against the host manifest and lockfile. Keep the row tied to the host's manifest, not a release number. |
-| `a mark does not directly follow a code span`, or `the mark covers no fact that this check reads` | The mark is in the wrong place. | Move the mark to a code span that holds a fact from the first table, or remove the mark. |
+| Message                                                                                           | Cause                                                                                                                                                          | Action                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The skill cites facts that the fork X.Y.Z does not have`                                         | The fork removed or renamed the fact, or the skill line was wrong.                                                                                             | Correct the line, or remove the statement. Do not add the mark.                                                                                                                                            |
+| `The skill cites facts that official Pi X.Y.Z does not have`                                      | The fork has the fact and official Pi does not.                                                                                                                | Add the mark to one mention, and make sure that the statement says that only the fork has the fact.                                                                                                        |
+| The same message                                                                                  | No host has the fact.                                                                                                                                          | Correct the line, or remove the statement.                                                                                                                                                                 |
+| The same message                                                                                  | The name does not belong to Pi: a tool of another package, a field of `package.json`, a shell variable of a recipe, or a name that the skill says no host has. | Add the name to `notHostNames` in the test file. Use the group whose reason fits, or add a group with its reason.                                                                                          |
+| `The skill marks facts as fork-only that official Pi X.Y.Z has`                                   | Official Pi released the fact.                                                                                                                                 | Remove every mark from the fact, and move its statement to the shared contracts.                                                                                                                           |
+| `The skill states bundled versions that differ from` the host                                     | The Node row is stale, or the installed TypeBox differs from the coding agent's pin.                                                                           | For Node, correct the host's value in the row. For TypeBox, check the selected SDK and its install against the host manifest and lockfile. Keep the row tied to the host's manifest, not a release number. |
+| `a mark does not directly follow a code span`, or `the mark covers no fact that this check reads` | The mark is in the wrong place.                                                                                                                                | Move the mark to a code span that holds a fact from the first table, or remove the mark.                                                                                                                   |
 
 Never add to `notHostNames` a name that a Pi package holds. Never add the mark to a fact that the fork does not have.
 
@@ -154,11 +154,11 @@ git ls-remote --exit-code origin refs/heads/refresh/pi-development
 gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state open --json number,url,headRefOid
 ```
 
-| Branch on `origin` | Open pull request | Action |
-| --- | --- | --- |
-| No | No | If both hosts match `from_official` and `from_fork` and there is no known correction or floor change, report `current` and stop. Otherwise continue at step 3 before creating a branch. |
-| Yes | Yes | Continue that pull request. Follow the steps below this table. |
-| Yes | No | Read the newest pull request from the branch: `gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state all --limit 1 --json number,state`. If there is none, an earlier run stopped before it opened the pull request: continue the branch. If its state is `MERGED`, delete the branch with `git push origin --delete refresh/pi-development` and use the first row. If its state is `CLOSED`, a person closed it: report `blocked` and change nothing. |
+| Branch on `origin` | Open pull request | Action                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No                 | No                | If both hosts match `from_official` and `from_fork` and there is no known correction or floor change, report `current` and stop. Otherwise continue at step 3 before creating a branch.                                                                                                                                                                                                                                                                                             |
+| Yes                | Yes               | Continue that pull request. Follow the steps below this table.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Yes                | No                | Read the newest pull request from the branch: `gh pr list --repo fitchmultz/pi-agent-skills --head refresh/pi-development --state all --limit 1 --json number,state`. If there is none, an earlier run stopped before it opened the pull request: continue the branch. If its state is `MERGED`, delete the branch with `git push origin --delete refresh/pi-development` and use the first row. If its state is `CLOSED`, a person closed it: report `blocked` and change nothing. |
 
 To continue a branch:
 
@@ -225,14 +225,14 @@ grep -rn 'someName' skills/pi-development
 
 Then apply the first case that fits:
 
-| The entry | Change |
-| --- | --- |
-| Makes a statement in the skill wrong | Correct the statement. |
-| Removes something that the skill names | Remove the statement. Do not describe what the older host did. |
+| The entry                                                                                                                                    | Change                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Makes a statement in the skill wrong                                                                                                         | Correct the statement.                                                                            |
+| Removes something that the skill names                                                                                                       | Remove the statement. Do not describe what the older host did.                                    |
 | Ships in official Pi something that the skill marks as fork-only, or lists in the "After" section of `references/current-version-hazards.md` | Move the statement to the shared contracts. Remove every `<!-- fork-only -->` mark from the fact. |
-| Adds or changes an API, event, setting, tool, or behavior that an extension author must know | Add it to the reference that owns the topic. `SKILL.md` lists the references and their topics. |
-| Changes a minimum requirement | Update the affected floor and its repeats. |
-| Affects no extension author | Change nothing. Record `no change needed` with a reason of a few words. |
+| Adds or changes an API, event, setting, tool, or behavior that an extension author must know                                                 | Add it to the reference that owns the topic. `SKILL.md` lists the references and their topics.    |
+| Changes a minimum requirement                                                                                                                | Update the affected floor and its repeats.                                                        |
+| Affects no extension author                                                                                                                  | Change nothing. Record `no change needed` with a reason of a few words.                           |
 
 Use the [compatibility checks](maintaining-skills.md#minimum-and-current-official-hosts) on the latest hosts to catch missing or newly shared facts. Check the host identities in the receipts. A passing check on the pinned SDK alone says nothing about newer hosts. Investigate any [fact failure](#answer-a-failure-of-the-check) before concluding that nothing changed.
 
@@ -299,10 +299,10 @@ Checked `pi-development` against official Pi `<official>` and fork `<fork>`. <Wh
 
 ## Changelog entries
 
-| Source | Entry | Skill change |
-| --- | --- | --- |
+| Source                                         | Entry                   | Skill change                                  |
+| ---------------------------------------------- | ----------------------- | --------------------------------------------- |
 | fork `packages/coding-agent/FORK_CHANGELOG.md` | <the entry in one line> | `references/<file>.md:<line>`: <what changed> |
-| official `packages/ai/CHANGELOG.md` | <the entry in one line> | no change needed: <reason> |
+| official `packages/ai/CHANGELOG.md`            | <the entry in one line> | no change needed: <reason>                    |
 
 ## Docs, schemas, and FORK.md
 
@@ -323,10 +323,10 @@ List every entry, including each entry that needs no change. If both diffs in st
 
 Two required checks must complete on the head commit of the pull request:
 
-| Check | App that reports it |
-| --- | --- |
+| Check                           | App that reports it      |
+| ------------------------------- | ------------------------ |
 | `compatibility / compatibility` | GitHub Actions (`15368`) |
-| `Pi Durable Review` | Pi Durable (`5180273`) |
+| `Pi Durable Review`             | Pi Durable (`5180273`)   |
 
 ```bash
 pr=<number of the pull request>
@@ -359,11 +359,11 @@ gh api graphql -f id='<id of the conversation>' -f query='mutation($id:ID!){reso
 
 For a required check that completed without `success`:
 
-| Check result on `$head` | Action |
-| --- | --- |
-| `compatibility / compatibility` failed because of your change | Read the failing lane log with `gh run view --job <job id> --log-failed`. Fix the cause. For a failure in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). |
-| `compatibility / compatibility` failed for a reason outside your scope, such as a test of another skill or the runner | Run `gh run rerun <run id> --failed` once. If the check fails again, comment the cause on the pull request once, leave the pull request open, and report `blocked`. |
-| `Pi Durable Review` ended without `success`. `Pi Durable Review` reports `failure` when it filed findings; `neutral` or `cancelled` is an error in the reviewer. | Answer every open finding first. If you then have no fix to push, push an empty commit to get a new review: `git commit --allow-empty -m "Request a new review"`. |
+| Check result on `$head`                                                                                                                                          | Action                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `compatibility / compatibility` failed because of your change                                                                                                    | Read the failing lane log with `gh run view --job <job id> --log-failed`. Fix the cause. For a failure in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). |
+| `compatibility / compatibility` failed for a reason outside your scope, such as a test of another skill or the runner                                            | Run `gh run rerun <run id> --failed` once. If the check fails again, comment the cause on the pull request once, leave the pull request open, and report `blocked`.                                                     |
+| `Pi Durable Review` ended without `success`. `Pi Durable Review` reports `failure` when it filed findings; `neutral` or `cancelled` is an error in the reviewer. | Answer every open finding first. If you then have no fix to push, push an empty commit to get a new review: `git commit --allow-empty -m "Request a new review"`.                                                       |
 
 After a fix, run the gate again, commit, and push without force. Then repeat this step for the new head commit.
 
@@ -406,12 +406,12 @@ GitHub deletes the branch on merge. If `refresh/pi-development` still exists on 
 
 End the run with one of these results, as the first word of your answer:
 
-| Result | Meaning |
-| --- | --- |
+| Result    | Meaning                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------ |
 | `current` | The skill needs no change and no relevant work remains. The checked hosts may be newer than the stamp. |
-| `merged` | The pull request merged and the stamp on `main` matches the reviewed floors. |
-| `waiting` | The pull request is open and a check did not complete in time. |
-| `blocked` | The run could not continue. Name the step, the cause, and what must change. |
+| `merged`  | The pull request merged and the stamp on `main` matches the reviewed floors.                           |
+| `waiting` | The pull request is open and a check did not complete in time.                                         |
+| `blocked` | The run could not continue. Name the step, the cause, and what must change.                            |
 
 After the result, state these facts where applicable:
 

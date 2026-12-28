@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const skillDir = fileURLToPath(new URL("../skills/ssh-unix-ops/", import.meta.url));
 
-test(
+await test(
   "SSH helper file workflows and refusals work through a local transport substitute",
   { skip: process.platform === "win32" },
   async (t) => {
@@ -30,7 +30,7 @@ exec /bin/sh -c "$4"
       );
       const env = {
         ...process.env,
-        PATH: `${transportDir}:${process.env.PATH}`,
+        PATH: `${transportDir}:${process.env.PATH ?? ""}`,
         HOME: transportDir,
         PYTHONIOENCODING: "utf-8",
       };
@@ -39,16 +39,22 @@ exec /bin/sh -c "$4"
         const profile = spawnSync("bash", ["-lc", "true"], { env, encoding: "utf8" });
         assert.equal(profile.status, 0, profile.stderr);
         assert.match(profile.stdout, /LOGIN_BANNER/, "fixture must exercise an actual login profile");
-        for (const [script, args] of [
+        /** @type {readonly [string, readonly string[]][]} */
+        const runs = [
           ["scripts/self-test.sh", ["--workdir", workdir]],
           ["tests/negative-tests.sh", []],
-        ]) {
+        ];
+        for (const [script, args] of runs) {
           const result = spawnSync("bash", [join(skillDir, script), "--host", "fixture.invalid", ...args], {
             env,
             encoding: "utf8",
             timeout: 90_000,
           });
-          assert.equal(result.status, 0, `${script}\n${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);
+          assert.equal(
+            result.status,
+            0,
+            `${script}\n${result.error?.message ?? ""}\n${result.stdout}\n${result.stderr}`,
+          );
         }
       });
       await t.test("stdin diff honors the selected encoding rather than Python's locale", () => {
@@ -75,7 +81,7 @@ exec /bin/sh -c "$4"
             timeout: 10_000,
           },
         );
-        assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stderr}`);
+        assert.equal(result.status, 0, `${result.error?.message ?? ""}\n${result.stderr}`);
         assert.equal(result.stdout, "");
       });
       await t.test("bounded remote reads stream only the needed prefix while preserving splitlines semantics", () => {
@@ -185,7 +191,7 @@ with tempfile.TemporaryDirectory() as directory:
           ],
           { env, encoding: "utf8", timeout: 20_000 },
         );
-        assert.equal(probe.status, 0, `${probe.error ?? ""}\n${probe.stdout}\n${probe.stderr}`);
+        assert.equal(probe.status, 0, `${probe.error?.message ?? ""}\n${probe.stdout}\n${probe.stderr}`);
       });
     } finally {
       rmSync(workdir, { recursive: true, force: true });

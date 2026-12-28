@@ -3,30 +3,25 @@
   "version": "0.9.2",
   "private": true,
   "description": "Source-managed Pi skills for reusable agent workflows.",
-  "type": "module",
+  "keywords": [
+    "agent-skills",
+    "pi-package"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fitchmultz/pi-agent-skills.git"
   },
-  "keywords": [
-    "pi-package",
-    "agent-skills"
-  ],
-  "pi": {
-    "skills": [
-      "./skills"
-    ]
-  },
+  "type": "module",
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "smoke": "node --test test/discovery.test.mjs",
     "lint": "oxlint --type-aware --deny-warnings .",
-    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.browser.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.render-html.json",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.browser.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/diagram-creation/scripts/tsconfig.json",
     "lint:shell": "bash test-support/lint-shell.sh",
     "lint:python": "bash test-support/lint-python.sh",
     "lint:workflows": "bash test-support/lint-workflows.sh",
-    "format:check": "oxfmt --check \"**/*.{js,mjs,cjs}\"",
+    "format:check": "oxfmt --check .",
     "check:static": "npm run lint && npm run typecheck && npm run format:check && npm run lint:shell && npm run lint:python && npm run lint:workflows && node test-support/run-lane.mjs static",
     "check:runtime": "node test-support/run-lane.mjs runtime",
     "check:compat": "npm test",
@@ -50,11 +45,16 @@
     "tsrs": "7.1.0",
     "typescript": "6.0.3"
   },
-  "engines": {
-    "node": ">=24.22.3 <25 || >=26.13.1"
-  },
   "overrides": {
     "glob@>=10.0.0 <=14.0.5": "^14.0.6",
     "minimatch@9": "^11.0.10"
+  },
+  "engines": {
+    "node": ">=24.22.3 <25 || >=26.13.1"
+  },
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
   }
 }

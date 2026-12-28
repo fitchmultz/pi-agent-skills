@@ -145,9 +145,14 @@ function errorMessage(error) {
  * @returns {Promise<R[]>}
  */
 async function mapConcurrent(items, concurrency, fn) {
-  const result = await Readable.from(items).map(fn, { concurrency }).toArray();
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Readable.map preserves element type R.
-  return /** @type {R[]} */ (result);
+  /** @type {R[]} */
+  const results = [];
+  /** @param {[number, T]} entry */
+  async function mapEntry([index, item]) {
+    results[index] = await fn(item);
+  }
+  await Readable.from(items.entries()).forEach(mapEntry, { concurrency });
+  return results;
 }
 
 /**

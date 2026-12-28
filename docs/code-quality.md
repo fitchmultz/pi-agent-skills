@@ -9,11 +9,11 @@ This repository adopts the following pinned engineering standards (canonical lat
 ## Owned paths and configurations
 
 - **Node JS/MJS (`evals/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` (`allowJs`, `checkJs`, `noEmit`, `ESNext.Disposable`, strict family), `.oxlintrc.json` (type-aware, warnings denied), `.oxfmtrc.json`.
-- **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` (`lib: ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"]`, `types: []`, `skipLibCheck: false`).
-- **Node + DOM page-evaluation helper (`skills/diagram-creation/scripts/render_html.mjs`):** `tsconfig.render-html.json` (`skipLibCheck: false`), mirrored by `skills/diagram-creation/scripts/tsconfig.json` so `tsrs-lint` discovers the DOM-enabled project automatically during `oxlint .`.
-- **Python (`skills/**/*.py`):** `.python-version`, `ruff.toml`, `ty.toml`, plus locked PEP 723 metadata for `skills/code-smells/scripts/collect.py.lock` and `skills/dogfood/scripts/analyze-video.py.lock`. Checked via `test-support/lint-python.sh`.
-- **Shell (5 scripts under `skills/` and `test-support/`):** hardened with `INT` (130) and `TERM` (143) handlers paired with `EXIT` cleanup, owned child tracking, and `mktemp -d` temporary directories. Checked via `test-support/lint-shell.sh`.
-- **Workflows (`.github/workflows/pi-compatibility.yml`):** checked via `test-support/lint-workflows.sh` (`actionlint` paired with `shellcheck`). First-party reusable workflow `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main` intentionally tracks `@main` rather than a raw Git commit SHA.
+- **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` uses DOM libraries with no Node globals. `skills/dogfood/assets/tsconfig.json` extends it for type-aware lint discovery.
+- **Node + DOM renderer (`skills/diagram-creation/scripts/render_html.mjs`):** `skills/diagram-creation/scripts/tsconfig.json` extends the browser project with Node types for the CLI and DOM types for its page script. The HTML test imports only the Node helpers in `html_setup.mjs`, so all tests use the root Node project.
+- **Python (`*.py`):** `test-support/lint-python.sh` discovers scripts through Git and checks each with ty. For PEP 723 scripts it also verifies the lockfile and uses the locked environment. Ruff targets Python 3.9, the oldest supported script runtime.
+- **Shell (`*.sh`):** `test-support/lint-shell.sh` checks all shell scripts. The shell and workflow checks share ShellCheck discovery and temporary tool cleanup in `test-support/lint-common.sh`.
+- **Workflows (`.github/workflows/pi-compatibility.yml`):** `test-support/lint-workflows.sh` requires actionlint 1.7.12 or newer and ShellCheck 0.12.0 or newer locally and in CI.
 
 ## Toolchain verified locally
 
@@ -36,13 +36,16 @@ npm test
 
 ## Documented exceptions
 
-- **`tsconfig.json#compilerOptions.skipLibCheck: true`:** scoped only to the root Node project because the transitive dependency `@google/genai/dist/node/node.d.ts` (pulled in by `@earendil-works/pi-coding-agent`) references DOM types absent from a pure Node `lib`. This repository owns zero `.d.ts` files, and both `tsconfig.browser.json` and `tsconfig.render-html.json` keep `skipLibCheck: false`. Remove this exception once `@google/genai` stops referencing DOM globals in its Node declaration entry point.
-- **`evals/runtime.mjs` `typescript/no-unsafe-assignment` on `customTools`:** single `oxlint-disable-next-line` because `@earendil-works/pi-coding-agent@1.12.0` declares `createReadToolDefinition()` (and sibling tool factories) as `ToolDefinition<ConcreteSchema, ...>` (`dist/core/tools/read.d.ts:68`) while `createAgentSession()` accepts `ToolDefinition<TSchema, unknown, any>[]` (`dist/core/sdk.d.ts:56`, `dist/core/extensions/types.d.ts:491`), failing contravariance under `strictFunctionTypes` and `exactOptionalPropertyTypes` (`TS2375`). Remove once upstream Pi widens `CreateAgentSessionOptions.customTools`.
-- **`skills/diagram-creation/scripts/render_html.mjs` `no-unmodified-loop-condition`:** single `oxlint-disable-next-line` where the injected page script polls `window.__DIAGRAM_READY` set asynchronously across animation frames.
+- **Reusable workflow:** first-party `fitchmultz/*` workflows track `@main` by policy, so `.github/workflows/pi-compatibility.yml` uses `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main` rather than a commit SHA.
+
+- **`tsconfig.json#compilerOptions.skipLibCheck: true`:** scoped only to the root Node project because the transitive dependency `@google/genai/dist/node/node.d.ts` (pulled in by `@earendil-works/pi-coding-agent`) references DOM types absent from a pure Node `lib`. This repository owns zero `.d.ts` files, and both `tsconfig.browser.json` and `skills/diagram-creation/scripts/tsconfig.json` keep `skipLibCheck: false`. Remove this exception once `@google/genai` stops referencing DOM globals in its Node declaration entry point.
 - **`typescript` `6.0.3` alongside `@typescript/native` (`npm:typescript@7.1.2`):** `precinct@13.0.1`, `filing-cabinet@6.0.0`, and `ts-api-utils@2.5.0` require the TypeScript 6 JS compiler API (`ts.TypeFlags.Intrinsic` is absent in TypeScript 7.1.2). `npm run typecheck` runs `node node_modules/@typescript/native/bin/tsc` (7.1.2), while `node_modules/typescript` stays `6.0.3` for the code-smells analyzer dependencies per Oxlint/Oxfmt v6.2 §5.1. Remove the split once those analyzer dependencies support TypeScript 7.
-- **Formatting scope (`package.json#scripts.format:check`):** keeps `oxfmt --check "**/*.{js,mjs,cjs}"` so existing Markdown skill prose, HTML starter templates, and TOML configs are not swept outside their owning tools.
 
-## Outstanding migration work
+## Repository-wide verification
 
-- All 26 non-test JS/MJS files (`evals/`, `skills/`, `test-support/`), all Python scripts, all 5 shell scripts, and `.github/workflows/pi-compatibility.yml` pass strict type-checking and linting with zero errors.
-- Test files under `test/*.test.mjs` and `test/fixtures/https-api-redirect.mjs` remain to be annotated and cleaned up under the strict `tsconfig.json`, `tsconfig.render-html.json`, and `.oxlintrc.json` test override profiles (currently 998 `tsc` diagnostics across 21 files in `tsconfig.json`, 9 `tsc` diagnostics in `test/diagram-html-render.test.mjs` under `tsconfig.render-html.json`, and 3,425 `oxlint` diagnostics across 21 files in `test/`, led by `test/watch-pr-verdict.test.mjs`). `npm run typecheck` and `npm run lint` therefore still fail until that test-file pass lands.
+Verified locally on 2026-12-27:
+
+- TypeScript reported zero diagnostics across the Node, browser, and HTML renderer projects. Together they cover 50 JavaScript files: 27 under `evals/`, `skills/`, and `test-support/`, all 21 test suites, and two test fixtures.
+- Type-aware Oxlint reported zero errors and zero warnings, with no `oxlint-disable` directives in source or tests.
+- `oxfmt --check .` passed on 155 files, including JavaScript, JSON, Markdown, and YAML. The only ignore patterns are `package-lock.json` and `test/fixtures/*.mjs.tmpl`.
+- Python checks passed for all five scripts and their locked environments. ShellCheck passed on all eight shell scripts, and actionlint passed on the compatibility workflow.

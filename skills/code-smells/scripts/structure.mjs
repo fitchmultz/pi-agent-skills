@@ -203,32 +203,47 @@ async function run(command, args, directory, prefix) {
 
 /**
  * @param {unknown} value
- * @returns {value is (input: unknown, options: Record<string, unknown>) => unknown}
- */
-function isCallable(value) {
-  return typeof value === "function";
-}
-
-/**
- * @param {unknown} value
  * @param {string} label
- * @returns {value is Record<string, unknown>}
+ * @returns {Record<string, unknown>}
  */
 function requireRecord(value, label) {
   if (!isRecord(value)) {
     throw new Error(`Invalid ${label} module`);
   }
-  return true;
+  return value;
+}
+
+/** @param {unknown} cabinet */
+function isCabinet(cabinet) {
+  return (
+    typeof cabinet === "function" &&
+    "getLookup" in cabinet &&
+    typeof cabinet.getLookup === "function" &&
+    "register" in cabinet &&
+    typeof cabinet.register === "function"
+  );
 }
 
 /**
- * @param {Record<string, unknown>} obj
- * @param {string} key
- * @param {string} label
+ * @param {Record<keyof ToolModules, unknown>} tools
+ * @returns {asserts tools is ToolModules}
  */
-function requireCallable(obj, key, label) {
-  if (!isCallable(obj[key])) {
-    throw new Error(`Invalid ${label} module`);
+function assertToolModules(tools) {
+  const { precinct, cabinet, Walker, Graph, findCycles, XMLParser, XMLValidator, iconv } = tools;
+  if (typeof precinct !== "function" || typeof Walker !== "function") {
+    throw new Error("Invalid precinct or node-source-walk module");
+  }
+  if (!isCabinet(cabinet)) {
+    throw new Error("Invalid filing-cabinet module");
+  }
+  if (typeof Graph !== "function" || typeof findCycles !== "function") {
+    throw new Error("Invalid @dagrejs/graphlib module");
+  }
+  if (typeof XMLParser !== "function" || !isRecord(XMLValidator) || typeof XMLValidator.validate !== "function") {
+    throw new Error("Invalid fast-xml-parser module");
+  }
+  if (!isRecord(iconv) || typeof iconv.encodingExists !== "function" || typeof iconv.decode !== "function") {
+    throw new Error("Invalid iconv-lite module");
   }
 }
 
@@ -237,58 +252,21 @@ function requireCallable(obj, key, label) {
  * @returns {ToolModules}
  */
 function validateTools(raw) {
-  const precinct = raw.precinct;
-  const cabinet = raw["filing-cabinet"];
-  const graphlib = raw["@dagrejs/graphlib"];
-  const walker = raw["node-source-walk"];
-  const xml = raw["fast-xml-parser"];
-  const iconv = raw["iconv-lite"];
-  if (!isCallable(precinct) || !isCallable(walker)) {
-    throw new Error("Invalid precinct or node-source-walk module");
-  }
-  if (!isCallable(cabinet) || !("getLookup" in cabinet) || !("register" in cabinet)) {
-    throw new Error("Invalid filing-cabinet module");
-  }
-  requireRecord(graphlib, "@dagrejs/graphlib");
-  requireRecord(xml, "fast-xml-parser");
-  requireRecord(iconv, "iconv-lite");
-  const graphObj = isRecord(graphlib) ? graphlib : {};
-  const algObj = isRecord(graphObj.alg) ? graphObj.alg : {};
-  const xmlObj = isRecord(xml) ? xml : {};
-  const validatorObj = isRecord(xmlObj.XMLValidator) ? xmlObj.XMLValidator : {};
-  const iconvObj = isRecord(iconv) ? iconv : {};
-  requireCallable(graphObj, "Graph", "@dagrejs/graphlib");
-  requireCallable(algObj, "findCycles", "@dagrejs/graphlib");
-  requireCallable(xmlObj, "XMLParser", "fast-xml-parser");
-  requireCallable(validatorObj, "validate", "fast-xml-parser");
-  requireCallable(iconvObj, "encodingExists", "iconv-lite");
-  requireCallable(iconvObj, "decode", "iconv-lite");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime shape of dynamically loaded npm analyzer packages.
-  const typedCabinet = /** @type {ToolModules["cabinet"]} */ (cabinet);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime constructor shape for Graph.
-  const GraphCtor = /** @type {ToolModules["Graph"]} */ (graphObj.Graph);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime function shape for alg.findCycles.
-  const findCycles = /** @type {ToolModules["findCycles"]} */ (algObj.findCycles);
-  /** @type {unknown} */
-  const rawWalker = walker;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime constructor shape for Walker.
-  const WalkerCtor = /** @type {ToolModules["Walker"]} */ (rawWalker);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime constructor shape for XMLParser.
-  const XMLParserCtor = /** @type {ToolModules["XMLParser"]} */ (xmlObj.XMLParser);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime shape for XMLValidator.
-  const XMLValidator = /** @type {ToolModules["XMLValidator"]} */ (validatorObj);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated runtime shape for iconv-lite.
-  const typedIconv = /** @type {ToolModules["iconv"]} */ (iconvObj);
-  return {
-    precinct,
-    cabinet: typedCabinet,
-    Graph: GraphCtor,
-    findCycles,
-    Walker: WalkerCtor,
-    XMLParser: XMLParserCtor,
-    XMLValidator,
-    iconv: typedIconv,
+  const graphlib = requireRecord(raw["@dagrejs/graphlib"], "@dagrejs/graphlib");
+  const alg = requireRecord(graphlib.alg, "@dagrejs/graphlib");
+  const xml = requireRecord(raw["fast-xml-parser"], "fast-xml-parser");
+  const tools = {
+    precinct: raw.precinct,
+    cabinet: raw["filing-cabinet"],
+    Graph: graphlib.Graph,
+    findCycles: alg.findCycles,
+    Walker: raw["node-source-walk"],
+    XMLParser: xml.XMLParser,
+    XMLValidator: xml.XMLValidator,
+    iconv: raw["iconv-lite"],
   };
+  assertToolModules(tools);
+  return tools;
 }
 
 /**

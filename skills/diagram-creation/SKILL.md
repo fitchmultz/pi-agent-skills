@@ -43,13 +43,13 @@ Check ownership, order, concurrency, retry identity, and the success and failure
 
 Choose the display width, aspect ratio, entry point and reading direction. Reserve connector lanes before placing labels.
 
-| Question | Visual grammar |
-| --- | --- |
-| How does work move? | A primary spine with explicit handoffs and side branches |
-| Who acts when? | Swimlanes with one event per row, or a shared-axis timeline for overlap |
-| What changes? | Before/after small multiples with matching positions and scale |
-| Who owns what? | A system map with real boundaries or an exploded stack for layers |
-| Which transitions are legal? | A clean state-machine corridor with separate retry and failure lanes |
+| Question                     | Visual grammar                                                          |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| How does work move?          | A primary spine with explicit handoffs and side branches                |
+| Who acts when?               | Swimlanes with one event per row, or a shared-axis timeline for overlap |
+| What changes?                | Before/after small multiples with matching positions and scale          |
+| Who owns what?               | A system map with real boundaries or an exploded stack for layers       |
+| Which transitions are legal? | A clean state-machine corridor with separate retry and failure lanes    |
 
 Make **one centerpiece materially richer** than the periphery. Show the mechanism: a ledger that adds up, scaled time tracks, an SLO threshold gate, a routing table or a segmented traffic meter. Never invent measurements.
 

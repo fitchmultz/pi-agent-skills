@@ -27,7 +27,36 @@ const expectedSkills = [
   "watch-pr",
 ];
 
-test("skill inventory ignores Finder metadata but retains other hidden assets", (t) => {
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {string} text
+ * @returns {unknown}
+ */
+function parseJson(text) {
+  /** @type {unknown} */
+  const value = JSON.parse(text);
+  return value;
+}
+
+/**
+ * @param {string} a
+ * @param {string} b
+ */
+function compareStrings(a, b) {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+await test("skill inventory ignores Finder metadata but retains other hidden assets", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "skill-inventory-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, "example"));
@@ -39,17 +68,24 @@ test("skill inventory ignores Finder metadata but retains other hidden assets", 
   assert.deepEqual(filesUnder(dir), [path.join(dir, "example", ".config")]);
 });
 
-test("package exposes the source-managed skills and disjoint static/runtime test lanes", () => {
+await test("package exposes the source-managed skills and disjoint static/runtime test lanes", () => {
   assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
   assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
-  const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-  const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  const manifest = parseJson(readFileSync(path.join(root, "package.json"), "utf8"));
+  const lock = parseJson(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  assert.ok(isRecord(manifest), "package.json must be an object");
+  assert.ok(isRecord(lock), "package-lock.json must be an object");
+  assert.ok(isRecord(manifest.pi), "package.json must declare a pi object");
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
   assert.equal(manifest.private, true);
   assert.equal(lock.version, manifest.version);
+  assert.ok(isRecord(lock.packages) && isRecord(lock.packages[""]), "package-lock.json must include root package");
   assert.equal(lock.packages[""].version, manifest.version);
+  assert.ok(isRecord(manifest.devDependencies), "package.json must declare devDependencies");
+  const piDep = manifest.devDependencies["@earendil-works/pi-coding-agent"];
+  assert.ok(typeof piDep === "string", "package.json must declare @earendil-works/pi-coding-agent");
   assert.match(
-    manifest.devDependencies["@earendil-works/pi-coding-agent"],
+    piDep,
     /^\d+\.\d+\.\d+$/,
     "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp",
   );
@@ -69,13 +105,63 @@ test("package exposes the source-managed skills and disjoint static/runtime test
     "static and runtime lanes must not overlap",
   );
   assert.deepEqual(
-    [...staticLane, ...runtimeLane].sort(),
+    [...staticLane, ...runtimeLane].sort(compareStrings),
     allTests,
     "static and runtime lanes must cover all test/*.test.mjs files",
   );
 });
 
-test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
+/**
+ * @param {string} file
+ * @param {unknown} data
+ */
+function validateEvalsFile(file, data) {
+  assert.ok(
+    isRecord(data) && Array.isArray(data.evals) && data.evals.length > 0,
+    `${file}: expected non-empty evals array`,
+  );
+  /** @type {string[]} */
+  const ids = [];
+  for (const entry of data.evals) {
+    assert.ok(isRecord(entry), `${file}: eval entry must be an object`);
+    const id = typeof entry.id === "string" ? entry.id : "";
+    assert.ok(id.trim().length > 0, `${file}: missing eval id`);
+    ids.push(id);
+    assert.ok(typeof entry.prompt === "string" && entry.prompt.trim().length > 0, `${file}: missing prompt: ${id}`);
+    assert.ok(
+      typeof entry.expected_output === "string" && entry.expected_output.trim().length > 0,
+      `${file}: missing expectation: ${id}`,
+    );
+  }
+  assert.equal(new Set(ids).size, data.evals.length, `${file}: duplicate eval IDs`);
+}
+
+/**
+ * @param {string} file
+ * @param {unknown} data
+ */
+function validateTriggerEvalsFile(file, data) {
+  assert.ok(Array.isArray(data) && data.length > 0, `${file}: expected non-empty array`);
+  let hasPositive = false;
+  let hasNegative = false;
+  for (const [index, entry] of data.entries()) {
+    assert.ok(isRecord(entry), `${file}[${index}]: entry must be an object`);
+    assert.ok(typeof entry.query === "string", `${file}[${index}]: query must be a string`);
+    assert.ok(entry.query.trim().length > 0, `${file}[${index}]: missing query`);
+    assert.ok(typeof entry.should_trigger === "boolean", `${file}[${index}]: should_trigger must be boolean`);
+    assert.ok(typeof entry.reason === "string", `${file}[${index}]: reason must be a string`);
+    assert.ok(entry.reason.trim().length > 0, `${file}[${index}]: missing reason`);
+    if (entry.should_trigger) {
+      hasPositive = true;
+    } else {
+      hasNegative = true;
+    }
+  }
+  assert.ok(hasPositive, `${file}: expected positive routing triggers`);
+  assert.ok(hasNegative, `${file}: expected negative routing triggers`);
+}
+
+await test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
   const markdownFiles = ["README.md", "AGENTS.md"];
 
   for (const skill of expectedSkills) {
@@ -88,36 +174,17 @@ test("bundled skills and docs have valid source surfaces and unbroken local mark
 
     for (const file of filesUnder(dir)) {
       if (file.endsWith(".json")) {
-        const data = JSON.parse(readFileSync(file, "utf8"));
+        const data = parseJson(readFileSync(file, "utf8"));
         if (path.basename(file) === "evals.json") {
-          assert.ok(Array.isArray(data.evals) && data.evals.length > 0, `${file}: expected non-empty evals array`);
-          assert.equal(new Set(data.evals.map(({ id }) => id)).size, data.evals.length, `${file}: duplicate eval IDs`);
-          for (const entry of data.evals) {
-            assert.ok(entry.id?.trim(), `${file}: missing eval id`);
-            assert.ok(entry.prompt?.trim(), `${file}: missing prompt: ${entry.id}`);
-            assert.ok(entry.expected_output?.trim(), `${file}: missing expectation: ${entry.id}`);
-          }
+          validateEvalsFile(file, data);
         }
         if (path.basename(file) === "trigger-evals.json") {
-          assert.ok(Array.isArray(data) && data.length > 0, `${file}: expected non-empty array`);
-          for (const [index, entry] of data.entries()) {
-            assert.equal(typeof entry.query, "string", `${file}[${index}]: query must be a string`);
-            assert.ok(entry.query.trim(), `${file}[${index}]: missing query`);
-            assert.equal(typeof entry.should_trigger, "boolean", `${file}[${index}]: should_trigger must be boolean`);
-            assert.equal(typeof entry.reason, "string", `${file}[${index}]: reason must be a string`);
-            assert.ok(entry.reason.trim(), `${file}[${index}]: missing reason`);
-          }
-          assert.ok(
-            data.some((entry) => entry.should_trigger === true),
-            `${file}: expected positive routing triggers`,
-          );
-          assert.ok(
-            data.some((entry) => entry.should_trigger === false),
-            `${file}: expected negative routing triggers`,
-          );
+          validateTriggerEvalsFile(file, data);
         }
       }
-      if (/\.(?:py|sh)$/.test(file)) assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);
+      if (/\.(?:py|sh)$/.test(file)) {
+        assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);
+      }
       if (/\.(?:js|json|md|mjs|py|sh|ya?ml)$/.test(file)) {
         const text = readFileSync(file, "utf8");
         assert.doesNotMatch(text, /\/Users\/mitchfultz/);

@@ -22,7 +22,7 @@ const renderer = path.join(root, "skills/diagram-creation/scripts/render_svg.sh"
 const verifier = path.join(root, "skills/diagram-creation/scripts/verify_png.mjs");
 const toolsAvailable = process.platform !== "win32" && spawnSync("sh", ["-c", "command -v rsvg-convert"]).status === 0;
 
-test("SVG renderer creates verified review images and rejects truncated PNGs", { skip: !toolsAvailable }, () => {
+await test("SVG renderer creates verified review images and rejects truncated PNGs", { skip: !toolsAvailable }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-render-test-"));
   try {
     const input = path.join(tmp, "flow.svg");
@@ -43,7 +43,8 @@ test("SVG renderer creates verified review images and rejects truncated PNGs", {
 
     const badCrc = path.join(tmp, "bad-crc.png");
     const bytes = Buffer.from(readFileSync(output));
-    bytes[8 + 4 + 4 + 13] ^= 0xff; // IHDR CRC byte
+    const ihdrCrcOffset = 8 + 4 + 4 + 13;
+    bytes.writeUInt8(bytes.readUInt8(ihdrCrcOffset) ^ 0xff, ihdrCrcOffset); // IHDR CRC byte
     writeFileSync(badCrc, bytes);
     assert.throws(() => verifyPng(badCrc), /CRC mismatch/);
 
@@ -58,10 +59,11 @@ test("SVG renderer creates verified review images and rejects truncated PNGs", {
   }
 });
 
-test("SVG renderer rejects unsupported content split across lines", { skip: !toolsAvailable }, () => {
+await test("SVG renderer rejects unsupported content split across lines", { skip: !toolsAvailable }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-active-test-"));
   try {
-    for (const [name, svg, error = /active SVG content is not allowed/] of [
+    /** @type {readonly (readonly [string, string, RegExp?])[]} */
+    const cases = [
       [
         "onload",
         `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"
@@ -84,7 +86,8 @@ type="application/ecmascript">document.documentElement.setAttribute('data-execut
 width="120" height="80"><div xmlns="http://www.w3.org/1999/xhtml">Essential label</div></foreignObject></svg>`,
         /foreignObject content is not portable/,
       ],
-    ]) {
+    ];
+    for (const [name, svg, error = /active SVG content is not allowed/] of cases) {
       const input = path.join(tmp, `${name}.svg`);
       const output = path.join(tmp, `${name}.png`);
       writeFileSync(input, svg);
@@ -98,7 +101,7 @@ width="120" height="80"><div xmlns="http://www.w3.org/1999/xhtml">Essential labe
   }
 });
 
-test("SVG review publication failure preserves the prior final PNG", { skip: !toolsAvailable }, () => {
+await test("SVG review publication failure preserves the prior final PNG", { skip: !toolsAvailable }, () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-publication-test-"));
   try {
     const input = path.join(tmp, "flow.svg");
@@ -132,7 +135,7 @@ exec "$REAL_INSTALL" "$@"
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
         REAL_INSTALL: spawnSync("sh", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim(),
         TEST_FAIL_REVIEW_DIR: review,
         TEST_INSTALL_FAILURE_MARKER: path.join(tmp, "install-failed"),

@@ -146,6 +146,7 @@ Verdict: [approve | request changes | blocked on evidence]
 Journey checked: [goal → interaction/work → feedback/receipt → outcome]
 
 Findings:
+
 - [blocker|high|medium] `path:line` or design surface: [user consequence]. Evidence: [fact]. Smallest fix: [change]. Acceptance: [check].
 
 Evidence gaps: [none or specific gaps]

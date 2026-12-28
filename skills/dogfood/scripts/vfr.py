@@ -395,14 +395,20 @@ def terminal_metadata_path(run: Path) -> Path:
     return run / "terminal.json"
 
 
+def port_is_listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
 def wait_for_port(port: int, timeout: float) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return True
-        except OSError:
-            time.sleep(0.025)
+        if port_is_listening(port):
+            return True
+        time.sleep(0.025)
     return False
 
 

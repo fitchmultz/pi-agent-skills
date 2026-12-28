@@ -21,8 +21,123 @@ const fixture = readFileSync(new URL("./fixtures/watch-pr-verdict-gh.mjs.tmpl", 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
 const BASE = "000000000000000000000000000000000000base";
+/**
+ * @typedef {Record<string, unknown>} JsonObject
+ * @typedef {Record<string, number | string>} Headers
+ * @typedef {{
+ *   stderr: string, status?: number, headers?: Headers, body?: JsonObject,
+ *   endpoint?: string, query?: string, firstPage?: JsonObject, firstHeaders?: Headers
+ * }} Failure
+ * @typedef {{
+ *   id?: string, databaseId?: number | string, author?: unknown, user?: {login?: string} | null,
+ *   body: string, html_url?: string, url?: string, createdAt?: string, updatedAt?: string,
+ *   updated_at?: string, isMinimized?: boolean
+ * }} IssueComment
+ * @typedef {JsonObject & {
+ *   id?: string, headRefOid?: string, baseRefOid?: string, baseRef?: ReturnType<typeof ref> | null,
+ *   mergeQueueEntry?: JsonObject & {headCommit?: {oid: string} | null} | null
+ * }} PullRequest
+ * @typedef {Record<string, string | null>} Workflows
+ * @typedef {{
+ *   pullRequest?: PullRequest, fail?: Failure, defaultHead?: string, missingHeadRef?: boolean,
+ *   issueComments?: unknown[], allIssueComments?: unknown[], issueCommentsHasPreviousPage?: boolean,
+ *   comments?: IssueComment[], threads?: unknown[], dispositions?: Record<string, unknown[]>,
+ *   workflowHistory?: Record<string, unknown[]>, workflowTrees?: Record<string, string | null>,
+ *   workflows?: Workflows, workflowsByRevision?: Record<string, Workflows>, commitObjects?: JsonObject,
+ *   mergeRef?: unknown, confirmMergeState?: string, confirmMerge?: unknown, confirmHead?: string,
+ *   confirmBaseRef?: string, confirmBaseHead?: string, confirmDefaultHead?: string,
+ *   replyComment?: unknown, resolveConfirmed?: boolean, comparison?: unknown,
+ *   runs?: (JsonObject & {id: number})[], runDetails?: Record<number, unknown>, workflowPages?: unknown[][],
+ *   checkRuns?: unknown[], statuses?: unknown[], queueHead?: string, queueCheckRuns?: unknown[],
+ *   queueStatuses?: unknown[], queueRuns?: unknown[], rules?: unknown[], branch?: unknown,
+ *   reviews?: unknown[], prFiles?: unknown[]
+ * }} Poll
+ * @typedef {{
+ *   args?: string[], config?: JsonObject | string | null, env?: NodeJS.ProcessEnv,
+ *   fail?: Failure, subprocess?: boolean
+ * }} CliOptions
+ * @typedef {{
+ *   program: string, argv: readonly string[], at: number, input: JsonObject | null,
+ *   env: {hasGhToken: boolean, hasGithubToken: boolean}
+ * }} CliCall
+ */
+
+/** @template T
+ * @param {T | undefined} value
+ * @returns {T}
+ */
+function defined(value) {
+  assert.ok(value !== undefined);
+  return value;
+}
+
+/** @param {unknown} value
+ * @returns {value is JsonObject}
+ */
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** @param {unknown} value */
+function object(value) {
+  assert.ok(isObject(value));
+  return value;
+}
+
+/** @param {unknown} value */
+function objects(value) {
+  assert.ok(Array.isArray(value));
+  return value.map(object);
+}
+
+/** @param {unknown} value */
+function stringValue(value) {
+  assert.ok(typeof value === "string");
+  return value;
+}
+
+/** @param {string} text */
+function parseObject(text) {
+  return object(JSON.parse(text));
+}
+
+/** @param {string} log
+ * @returns {CliCall[]}
+ */
+function readCalls(log) {
+  return readFileSync(log, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const { program, argv, at, input, env } = parseObject(line);
+      assert.ok(Array.isArray(argv));
+      assert.ok(typeof at === "number");
+      const { hasGhToken, hasGithubToken } = object(env);
+      assert.ok(typeof hasGhToken === "boolean" && typeof hasGithubToken === "boolean");
+      return {
+        program: stringValue(program),
+        argv: argv.map(stringValue),
+        at,
+        input: input === null ? null : object(input),
+        env: { hasGhToken, hasGithubToken },
+      };
+    });
+}
+
+/** @param {string[]} lines
+ * @returns {[string, ...string[]]}
+ */
+function nonempty(lines) {
+  const [first, ...rest] = lines;
+  return [defined(first), ...rest];
+}
+
+/** @param {string} oid */
 const ref = (oid) => ({ target: { oid } });
+/** @param {string} oid */
 const merge = (oid, base = BASE, head = HEAD) => ({ oid, parents: { nodes: [{ oid: base }, { oid: head }] } });
+/** @param {number} behind_by */
 const comparison = (behind_by, sha = BASE) => ({ base_commit: { sha }, behind_by });
 const DURABLE = "Pi Durable Review";
 const CURSOR = "Cursor Automation: PR Bug Review - Maintained Repos";
@@ -62,6 +177,12 @@ const PI_WORKFLOWS = {
 };
 
 let nextId = 1;
+/**
+ * @param {string} name
+ * @param {string | null} conclusion
+ * @param {number} [suite]
+ * @param {string} [status]
+ */
 const check = (name, conclusion, suite = nextId, status) => ({
   id: nextId++,
   name,
@@ -71,6 +192,7 @@ const check = (name, conclusion, suite = nextId, status) => ({
   check_suite: { id: suite },
   app: { slug: "app" },
 });
+/** @param {PullRequest} [overrides] */
 const open = (overrides = {}) => ({
   url: "https://github.com/fitchmultz/pi/pull/418",
   state: "OPEN",
@@ -87,6 +209,11 @@ const open = (overrides = {}) => ({
   mergeCommit: null,
   ...overrides,
 });
+/**
+ * @param {string} path
+ * @param {number | null} line
+ * @param {string} body
+ */
 const thread = (path, line, body) => ({
   id: `PRRT_${nextId++}`,
   isResolved: false,
@@ -95,6 +222,7 @@ const thread = (path, line, body) => ({
   originalLine: line,
   comments: { nodes: [{ id: `PRRC_${nextId++}`, author: { login: "cursor" }, body }] },
 });
+/** @param {{id?: string, isResolved?: boolean, isOutdated?: boolean, path?: string, line?: number | null, originalLine?: number | null, comments?: unknown[]}} [options] */
 const richThread = ({
   id = "PRRT_thread_1",
   isResolved = false,
@@ -114,12 +242,19 @@ const richThread = ({
 });
 const reviewersPassed = () => [check(DURABLE, "success"), check(CURSOR, "success")];
 const CI_SUITE = 116071010177;
+/** @param {string | null} last */
 const ciJobs = (last) => [
   check("build-check", "success", CI_SUITE),
   check("test (coding-agent)", "success", CI_SUITE),
   check("macos-restart-background", last, CI_SUITE),
 ];
 const CI_RUN = "https://github.com/fitchmultz/pi/actions/runs/42858443183";
+const watchedPr = { number: 418, base: { ref: "main" }, head: { sha: HEAD } };
+/**
+ * @param {string} event
+ * @param {string | null} [conclusion]
+ * @param {{number: number, base: {ref: string}, head?: {sha: string}}[]} [pullRequests]
+ */
 const ciRun = (event, conclusion = "success", pullRequests) => ({
   id: 42858443183,
   path: ".github/workflows/ci.yml",
@@ -128,14 +263,307 @@ const ciRun = (event, conclusion = "success", pullRequests) => ({
   status: conclusion === null ? "in_progress" : "completed",
   conclusion,
   html_url: CI_RUN,
-  ...(pullRequests !== undefined
-    ? { pull_requests: pullRequests }
-    : event === "pull_request" || event === "pull_request_target"
-      ? { pull_requests: [{ number: 418, base: { ref: "main" }, head: { sha: HEAD } }] }
-      : {}),
+  ...(pullRequests !== undefined ? { pull_requests: pullRequests } : {}),
+  ...(pullRequests === undefined && (event === "pull_request" || event === "pull_request_target")
+    ? { pull_requests: [watchedPr] }
+    : {}),
 });
 
+/** @param {Poll} state */
+function issueCommentsFor(state) {
+  return (
+    state.issueComments ??
+    (state.comments ?? []).map((comment, index) => ({
+      id: comment.id ?? `IC_fixture_${index}`,
+      fullDatabaseId: comment.databaseId,
+      author:
+        comment.author ??
+        (comment.user?.login !== undefined && comment.user.login !== ""
+          ? { __typename: /\[bot\]$/i.test(comment.user.login) ? "Bot" : "User", login: comment.user.login }
+          : null),
+      body: comment.body,
+      url: comment.html_url ?? comment.url ?? null,
+      createdAt: comment.createdAt ?? comment.updated_at ?? null,
+      updatedAt: comment.updatedAt ?? comment.updated_at ?? comment.createdAt ?? null,
+      isMinimized: Boolean(comment.isMinimized),
+    }))
+  );
+}
+
+/** @param {Poll} state */
+function defaultBranchHead(state) {
+  return state.defaultHead ?? state.pullRequest?.baseRef?.target.oid;
+}
+
+/** @typedef {(name: string) => string} Field */
+
+/** @param {Poll} state
+ * @param {Field} field
+ */
+function workflowTrees(state, field) {
+  /** @param {string} key */
+  const tree = (key) => {
+    const sha = defined(field(key).split(":")[0]);
+    if (state.workflowTrees?.[sha] === null) {
+      return null;
+    }
+    const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
+    const entries = Object.entries(workflows)
+      .sort(([left], [right]) => {
+        if (left === right) {
+          return 0;
+        }
+        return left < right ? -1 : 1;
+      })
+      .map(([name, text]) => ({ name, type: "blob", object: { text } }));
+    return { oid: state.workflowTrees?.[sha], entries };
+  };
+  return {
+    data: {
+      repository: {
+        ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
+        ...(field("checkStale") === "true" ? { stale: { oid: tree("stale")?.oid } } : {}),
+        pull_request: tree("source"),
+        pull_request_target: tree("target"),
+        ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
+      },
+    },
+  };
+}
+
+/** @param {Poll} state
+ * @param {unknown} node
+ */
+function pullRequestResponse(state, node, defaultHead = defaultBranchHead(state)) {
+  return { data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } } };
+}
+
+/** @param {Poll} state */
+function confirmedPullRequest(state) {
+  const pr = defined(state.pullRequest);
+  return pullRequestResponse(
+    state,
+    {
+      state: pr.state,
+      mergeable: pr.mergeable,
+      mergeStateStatus: state.confirmMergeState ?? pr.mergeStateStatus,
+      potentialMergeCommit: state.confirmMerge ?? pr.potentialMergeCommit,
+      headRefOid: state.confirmHead ?? pr.headRefOid,
+      baseRefName: state.confirmBaseRef ?? pr.baseRefName,
+      baseRefOid: pr.baseRefOid,
+      baseRef: state.confirmBaseHead !== undefined ? ref(state.confirmBaseHead) : pr.baseRef,
+    },
+    state.confirmDefaultHead,
+  );
+}
+
+/** @param {Poll} state
+ * @param {string} query
+ * @param {Field} field
+ * @param {CliCall[]} calls
+ * @param {JsonObject | null} input
+ */
+function graphqlResponse(state, query, field, calls, input) {
+  if (query.includes("reviewThreads")) {
+    const missing = state.missingHeadRef === true && query.includes("compare(");
+    const response = pullRequestResponse(state, {
+      ...state.pullRequest,
+      ...(missing ? { baseRef: { compare: null } } : {}),
+      comments: {
+        pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
+        nodes: issueCommentsFor(state),
+      },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
+    });
+    if (!missing) {
+      return response;
+    }
+    return {
+      ...response,
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository", "pullRequest", "baseRef", "compare"],
+          message: "GitHub could not find the requested resource",
+        },
+      ],
+    };
+  } else if (query.includes("comments(first:100")) {
+    return pullRequestResponse(state, {
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: state.allIssueComments ?? issueCommentsFor(state),
+      },
+    });
+  } else if (query.includes("history(first:")) {
+    const nodes = state.workflowHistory?.[field("tip")]?.slice(0, Number(field("count")));
+    return { data: { repository: { object: { history: { nodes } } } } };
+  } else if (query.includes("pull_request:object(expression")) {
+    return workflowTrees(state, field);
+  } else if (query.includes("object(expression")) {
+    return { data: { repository: { object: state.mergeRef ?? null } } };
+  } else if (query.includes("object(oid:$oid)")) {
+    const oid = field("oid");
+    const commit = state.commitObjects?.[oid] ?? null;
+    return { data: { repository: { object: commit } } };
+  } else if (query.includes("headRefOid")) {
+    return confirmedPullRequest(state);
+  }
+  return threadResponse(state, query, field, calls, input);
+}
+
+/** @param {Poll} state
+ * @param {string} query
+ * @param {Field} field
+ * @param {CliCall[]} calls
+ * @param {JsonObject | null} input
+ */
+function threadResponse(state, query, field, calls, input) {
+  if (query.includes("node(id:$id)")) {
+    const id = field("id");
+    const priorLookups = calls.filter(
+      (call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")),
+    ).length;
+    return { data: { node: defined(state.dispositions)[id]?.[priorLookups - 1] ?? null } };
+  } else if (query.includes("updatePullRequest")) {
+    if (!input || object(input.variables).id !== defined(state.pullRequest).id) {
+      throw new Error("Expected the PR ID and updated body on stdin");
+    }
+    return { data: { updatePullRequest: { pullRequest: input.variables } } };
+  } else if (query.includes("{id body}")) {
+    return pullRequestResponse(state, state.pullRequest);
+  } else if (query.includes("addPullRequestReviewThreadReply")) {
+    const threadId = field("threadId");
+    const body = field("body");
+    return {
+      data: {
+        addPullRequestReviewThreadReply: {
+          comment: state.replyComment ?? {
+            id: "PRRC_reply_1",
+            fullDatabaseId: "999001",
+            url: "https://github.com/example/repo/pull/418#discussion_r999001",
+            createdAt: "2026-11-20T00:00:00Z",
+            author: { login: "author" },
+            threadId,
+            body,
+          },
+        },
+      },
+    };
+  } else if (query.includes("resolveReviewThread")) {
+    const threadId = field("threadId");
+    return {
+      data: {
+        resolveReviewThread: {
+          thread: { id: threadId, isResolved: state.resolveConfirmed ?? true },
+        },
+      },
+    };
+  } else if (query.includes("minimizeComment")) {
+    return {
+      data: {
+        minimizeComment: {
+          minimizedComment: { isMinimized: state.resolveConfirmed ?? true },
+        },
+      },
+    };
+  }
+  throw new Error("Unexpected GraphQL query");
+}
+
+/** @typedef {(value: unknown, status?: number, headers?: Headers) => void} Print */
+
+/** @param {Poll} state
+ * @param {string} path
+ * @param {boolean} paginate
+ * @param {Print} print
+ */
+function printRest(state, path, paginate, print) {
+  const pr = defined(state.pullRequest);
+  const base = pr.baseRef?.target.oid;
+  const sha = defined(pr.headRefOid);
+  if (path.endsWith(`/compare/${String(base)}...${sha}?per_page=1`)) {
+    if (paginate) {
+      throw new Error(`Paginated comparison: ${path}`);
+    }
+    print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
+  } else if (/\/actions\/runs\/\d+$/.test(path)) {
+    if (paginate) {
+      throw new Error(`Paginated workflow run: ${path}`);
+    }
+    const id = Number(path.split("/").at(-1));
+    print(state.runDetails?.[id] ?? defined(state.runs).find((run) => run.id === id));
+  } else if (!paginate) {
+    throw new Error(`REST read without --paginate: ${path}`);
+  } else if (path.includes(`/commits/${sha}/check-runs`)) {
+    print({ check_runs: state.checkRuns ?? [] });
+  } else if (path.includes(`/commits/${sha}/status`)) {
+    print({ statuses: state.statuses ?? [] });
+  } else if (path.includes(`/actions/runs?head_sha=${sha}`)) {
+    print({ workflow_runs: state.runs ?? [] });
+  } else if (path.endsWith("/actions/workflows?per_page=100")) {
+    for (const workflows of state.workflowPages ?? [[]]) {
+      print({ workflows });
+    }
+  } else {
+    printOtherRest(state, path, print);
+  }
+}
+
+/** @param {Poll} state
+ * @param {string} path
+ * @param {Print} print
+ */
+function printOtherRest(state, path, print) {
+  const queueSha = state.queueHead ?? state.pullRequest?.mergeQueueEntry?.headCommit?.oid;
+  if (queueSha !== undefined && path.includes(`/commits/${queueSha}/check-runs`)) {
+    print({ check_runs: state.queueCheckRuns ?? [] });
+  } else if (queueSha !== undefined && path.includes(`/commits/${queueSha}/status`)) {
+    print({ statuses: state.queueStatuses ?? [] });
+  } else if (queueSha !== undefined && path.includes(`/actions/runs?head_sha=${queueSha}`)) {
+    print({ workflow_runs: state.queueRuns ?? [] });
+  } else {
+    printRepository(state, path, print);
+  }
+}
+
+/** @param {Poll} state
+ * @param {string} path
+ * @param {Print} print
+ */
+function printRepository(state, path, print) {
+  if (path.includes("/rules/branches/")) {
+    print(state.rules ?? []);
+  } else if (path.includes("/branches/")) {
+    print(state.branch ?? { protection: { enabled: false } });
+  } else if (/\/issues\/\d+\/comments/.test(path)) {
+    print(state.comments ?? []);
+  } else if (/\/pulls\/\d+\/reviews/.test(path)) {
+    print(state.reviews ?? []);
+  } else if (/\/pulls\/\d+\/files/.test(path)) {
+    print(state.prFiles ?? []);
+  } else {
+    throw new Error(`Unexpected REST path: ${path}`);
+  }
+}
+
+/** @param {string} path
+ * @param {string} query
+ * @param {Failure} fail
+ */
+function shouldFail(path, query, fail) {
+  return (
+    (fail.endpoint === undefined || path.includes(fail.endpoint)) &&
+    (fail.query === undefined || query.includes(fail.query))
+  );
+}
+
+/** @param {Poll[]} polls
+ * @param {Failure} [fail]
+ * @returns {{calls: CliCall[], handler: import("../test-support/watch-pr-harness.mjs").MockCliHandler}}
+ */
 function createVerdictCliHandler(polls = [], fail) {
+  /** @type {CliCall[]} */
   const calls = [];
   const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-other"]);
   let poll = -1;
@@ -150,8 +578,9 @@ function createVerdictCliHandler(polls = [], fail) {
         if (argv[0] === "auth" && argv[1] === "token") {
           return { code: 1, stdout: "", stderr: "" };
         }
-        const input = argv.includes("--input") && stdinText ? JSON.parse(stdinText) : null;
-        const childEnv = options?.env ?? {};
+        const input =
+          argv.includes("--input") && stdinText !== undefined && stdinText !== "" ? parseObject(stdinText) : null;
+        const childEnv = isObject(options?.env) ? options.env : {};
         calls.push({
           program,
           argv,
@@ -166,205 +595,50 @@ function createVerdictCliHandler(polls = [], fail) {
           throw new Error("The fixture only supports gh api --jq . output.");
         }
         let stdout = "";
+        /** @type {Print} */
         const print = (value, status = 200, headers = {}) => {
           if (argv.includes("--include")) {
             stdout += `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}\n`;
-            for (const [name, headerVal] of Object.entries(headers)) stdout += `${name}: ${headerVal}\r\n`;
+            for (const [name, headerVal] of Object.entries(headers)) {
+              stdout += `${name}: ${headerVal}\r\n`;
+            }
             stdout += "\r\n";
           }
-          if (value !== undefined) stdout += `${JSON.stringify(value)}\n`;
+          if (value !== undefined) {
+            stdout += `${JSON.stringify(value)}\n`;
+          }
         };
+        /** @param {Failure} error */
         const failure = ({ stderr, body, status, headers }) => {
-          if (status || body) print(body, status, headers);
+          if (status !== undefined || body !== undefined) {
+            print(body, status, headers);
+          }
           return { code: 1, stdout, stderr: `${stderr}\n` };
         };
-        if (fail) return failure(fail);
-        const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
-        const query = input?.query ?? field("query") ?? "";
-        if (query.includes("reviewThreads")) poll += 1;
-        const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
-        if (
-          state.fail &&
-          (!state.fail.endpoint || argv[1].includes(state.fail.endpoint)) &&
-          (!state.fail.query || query.includes(state.fail.query))
-        ) {
-          if (state.fail.firstPage) print(state.fail.firstPage, 200, state.fail.firstHeaders);
+        if (fail) {
+          return failure(fail);
+        }
+        /** @type {Field} */
+        const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
+        const query = input?.query === undefined ? field("query") : stringValue(input.query);
+        if (query.includes("reviewThreads")) {
+          poll += 1;
+        }
+        const state = polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {};
+        const path = defined(argv[1]);
+        if (state.fail && shouldFail(path, query, state.fail)) {
+          if (state.fail.firstPage) {
+            print(state.fail.firstPage, 200, state.fail.firstHeaders);
+          }
           return failure(state.fail);
         }
-        const base = state.pullRequest?.baseRef?.target?.oid;
-        const pullRequest = (node, defaultHead = state.defaultHead ?? base) => ({
-          data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } },
-        });
-        const issueComments =
-          state.issueComments ??
-          (state.comments ?? []).map((comment, index) => ({
-            id: comment.id ?? `IC_fixture_${index}`,
-            fullDatabaseId: comment.databaseId,
-            author:
-              comment.author ??
-              (comment.user?.login
-                ? { __typename: /\[bot\]$/i.test(comment.user.login) ? "Bot" : "User", login: comment.user.login }
-                : null),
-            body: comment.body,
-            url: comment.html_url ?? comment.url ?? null,
-            createdAt: comment.createdAt ?? comment.updated_at ?? null,
-            updatedAt: comment.updatedAt ?? comment.updated_at ?? comment.createdAt ?? null,
-            isMinimized: Boolean(comment.isMinimized),
-          }));
-        if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
-        if (argv[1] === "graphql") {
-          if (query.includes("reviewThreads")) {
-            const response = pullRequest({
-              ...state.pullRequest,
-              comments: {
-                pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
-                nodes: issueComments,
-              },
-              reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
-            });
-            if (state.missingHeadRef && query.includes("compare(")) {
-              response.data.repository.pullRequest.baseRef = { compare: null };
-              response.errors = [
-                {
-                  type: "NOT_FOUND",
-                  path: ["repository", "pullRequest", "baseRef", "compare"],
-                  message: "GitHub could not find the requested resource",
-                },
-              ];
-            }
-            print(response);
-          } else if (query.includes("comments(first:100")) {
-            print(
-              pullRequest({
-                comments: {
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes: state.allIssueComments ?? issueComments,
-                },
-              }),
-            );
-          } else if (query.includes("history(first:")) {
-            const nodes = state.workflowHistory?.[field("tip")]?.slice(0, Number(field("count")));
-            print({ data: { repository: { object: { history: { nodes } } } } });
-          } else if (query.includes("pull_request:object(expression")) {
-            const tree = (key) => {
-              const sha = field(key).split(":")[0];
-              if (state.workflowTrees?.[sha] === null) return null;
-              const workflows = state.workflowsByRevision?.[sha] ?? state.workflows ?? {};
-              const entries = Object.entries(workflows)
-                .sort()
-                .map(([name, text]) => ({ name, type: "blob", object: { text } }));
-              return { oid: state.workflowTrees?.[sha], entries };
-            };
-            print({
-              data: {
-                repository: {
-                  ...(field("canInferPr") === "false" ? { head: tree("head") } : {}),
-                  ...(field("checkStale") === "true" ? { stale: { oid: tree("stale")?.oid } } : {}),
-                  pull_request: tree("source"),
-                  pull_request_target: tree("target"),
-                  ...(field("checkBase") === "true" ? { base: tree("base") } : {}),
-                },
-              },
-            });
-          } else if (query.includes("object(expression")) {
-            print({ data: { repository: { object: state.mergeRef ?? null } } });
-          } else if (query.includes("object(oid:$oid)")) {
-            const oid = field("oid");
-            const commit = state.commitObjects && oid in state.commitObjects ? state.commitObjects[oid] : null;
-            print({ data: { repository: { object: commit } } });
-          } else if (query.includes("headRefOid")) {
-            print(
-              pullRequest(
-                {
-                  state: state.pullRequest.state,
-                  mergeable: state.pullRequest.mergeable,
-                  mergeStateStatus: state.confirmMergeState ?? state.pullRequest.mergeStateStatus,
-                  potentialMergeCommit: state.confirmMerge ?? state.pullRequest.potentialMergeCommit,
-                  headRefOid: state.confirmHead ?? state.pullRequest.headRefOid,
-                  baseRefName: state.confirmBaseRef ?? state.pullRequest.baseRefName,
-                  baseRefOid: state.pullRequest.baseRefOid,
-                  baseRef: state.confirmBaseHead ? ref(state.confirmBaseHead) : state.pullRequest.baseRef,
-                },
-                state.confirmDefaultHead,
-              ),
-            );
-          } else if (query.includes("node(id:$id)")) {
-            const id = field("id");
-            const priorLookups = calls.filter(
-              (call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")),
-            ).length;
-            print({ data: { node: state.dispositions[id]?.[priorLookups - 1] ?? null } });
-          } else if (query.includes("updatePullRequest")) {
-            if (!input || input.variables.id !== state.pullRequest.id)
-              throw new Error("Expected the PR ID and updated body on stdin");
-            print({ data: { updatePullRequest: { pullRequest: input.variables } } });
-          } else if (query.includes("{id body}")) {
-            print(pullRequest(state.pullRequest));
-          } else if (query.includes("addPullRequestReviewThreadReply")) {
-            const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";
-            const body = argv.find((arg) => arg.startsWith("body="))?.slice("body=".length) ?? "";
-            print({
-              data: {
-                addPullRequestReviewThreadReply: {
-                  comment: state.replyComment ?? {
-                    id: "PRRC_reply_1",
-                    fullDatabaseId: "999001",
-                    url: "https://github.com/example/repo/pull/418#discussion_r999001",
-                    createdAt: "2026-11-20T00:00:00Z",
-                    author: { login: "author" },
-                    threadId,
-                    body,
-                  },
-                },
-              },
-            });
-          } else if (query.includes("resolveReviewThread")) {
-            const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";
-            print({
-              data: {
-                resolveReviewThread: {
-                  thread: { id: threadId, isResolved: state.resolveConfirmed ?? true },
-                },
-              },
-            });
-          } else if (query.includes("minimizeComment")) {
-            print({
-              data: {
-                minimizeComment: {
-                  minimizedComment: { isMinimized: state.resolveConfirmed ?? true },
-                },
-              },
-            });
-          } else throw new Error("Unexpected GraphQL query");
+        if (argv[0] !== "api") {
+          throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+        }
+        if (path === "graphql") {
+          print(graphqlResponse(state, query, field, calls, input));
         } else {
-          const path = argv[1];
-          const sha = state.pullRequest.headRefOid;
-          const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
-          if (path.endsWith(`/compare/${base}...${sha}?per_page=1`)) {
-            if (argv.includes("--paginate")) throw new Error(`Paginated comparison: ${path}`);
-            print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
-          } else if (/\/actions\/runs\/\d+$/.test(path)) {
-            if (argv.includes("--paginate")) throw new Error(`Paginated workflow run: ${path}`);
-            const id = Number(path.split("/").at(-1));
-            print(state.runDetails?.[id] ?? state.runs.find((run) => run.id === id));
-          } else if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
-          else if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
-          else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
-          else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
-          else if (path.endsWith("/actions/workflows?per_page=100")) {
-            for (const workflows of state.workflowPages ?? [[]]) print({ workflows });
-          } else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`))
-            print({ check_runs: state.queueCheckRuns ?? [] });
-          else if (queueSha && path.includes(`/commits/${queueSha}/status`))
-            print({ statuses: state.queueStatuses ?? [] });
-          else if (queueSha && path.includes(`/actions/runs?head_sha=${queueSha}`))
-            print({ workflow_runs: state.queueRuns ?? [] });
-          else if (path.includes("/rules/branches/")) print(state.rules ?? []);
-          else if (path.includes("/branches/")) print(state.branch ?? { protection: { enabled: false } });
-          else if (/\/issues\/\d+\/comments/.test(path)) print(state.comments ?? []);
-          else if (/\/pulls\/\d+\/reviews/.test(path)) print(state.reviews ?? []);
-          else if (/\/pulls\/\d+\/files/.test(path)) print(state.prFiles ?? []);
-          else throw new Error(`Unexpected REST path: ${path}`);
+          printRest(state, path, argv.includes("--paginate"), print);
         }
         return { code: 0, stdout, stderr: "" };
       },
@@ -372,7 +646,10 @@ function createVerdictCliHandler(polls = [], fail) {
   };
 }
 
-/** Runs the watcher against a scenario. `gh` records which executable ran each read. */
+/** Runs the watcher against a scenario. `gh` records which executable ran each read.
+ * @param {Poll[]} polls
+ * @param {CliOptions & {repo?: string, fastClock?: boolean, cwd?: string}} [options]
+ */
 async function watch(
   polls,
   {
@@ -389,7 +666,9 @@ async function watch(
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-verdict-"));
   try {
     const configFile = join(temp, "watch-pr.json");
-    if (config !== null) writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
+    if (config !== null) {
+      writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
+    }
 
     if (subprocess) {
       for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
@@ -406,9 +685,9 @@ async function watch(
         : [script, "418", "--repo", repo, ...args];
       const result = spawnSync(process.execPath, nodeArgs, {
         encoding: "utf8",
-        ...(cwd ? { cwd } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
         env: {
-          PATH: `${temp}:${process.env.PATH}`,
+          PATH: `${temp}:${process.env.PATH ?? ""}`,
           WATCH_PR_CONFIG: configFile,
           WATCH_PR_SCENARIO: scenario,
           WATCH_PR_FIXTURE_LOG: log,
@@ -416,13 +695,13 @@ async function watch(
           ...env,
         },
       });
-      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const calls = readCalls(log);
       const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
       return {
         code: result.status,
         out: result.stdout,
         err: result.stderr,
-        lines: result.stdout.trimEnd().split("\n"),
+        lines: nonempty(result.stdout.trimEnd().split("\n")),
         gh: [...new Set(calls.map((call) => basename(call.program)))],
         calls,
         sleeps,
@@ -443,7 +722,7 @@ async function watch(
       code,
       out: stdout,
       err: stderr,
-      lines: stdout.trimEnd().split("\n"),
+      lines: nonempty(stdout.trimEnd().split("\n")),
       gh: [...new Set(calls.map((call) => basename(call.program)))],
       calls,
       sleeps,
@@ -453,7 +732,10 @@ async function watch(
   }
 }
 
-/** Runs `pr-threads.mjs` against the offline GitHub CLI fixture. */
+/** Runs `pr-threads.mjs` against the offline GitHub CLI fixture.
+ * @param {Poll[]} polls
+ * @param {CliOptions & {bodyFileContent?: string, input?: unknown, inputFile?: unknown}} [options]
+ */
 async function runThreads(
   polls,
   { args = [], config = CONFIG, env = {}, fail, bodyFileContent, input, inputFile, subprocess = false } = {},
@@ -461,7 +743,9 @@ async function runThreads(
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-threads-"));
   try {
     const configFile = join(temp, "watch-pr.json");
-    if (config !== null) writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
+    if (config !== null) {
+      writeFileSync(configFile, typeof config === "string" ? config : JSON.stringify(config));
+    }
     let resolvedArgs = args;
     if (bodyFileContent !== undefined) {
       const bodyFile = join(temp, "reply.md");
@@ -486,19 +770,19 @@ async function runThreads(
         encoding: "utf8",
         input: input === undefined ? undefined : JSON.stringify(input),
         env: {
-          PATH: `${temp}:${process.env.PATH}`,
+          PATH: `${temp}:${process.env.PATH ?? ""}`,
           WATCH_PR_CONFIG: configFile,
           WATCH_PR_SCENARIO: scenario,
           WATCH_PR_FIXTURE_LOG: log,
           ...env,
         },
       });
-      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const calls = readCalls(log);
       return {
         code: result.status,
         out: result.stdout,
         err: result.stderr,
-        lines: result.stdout.trimEnd().split("\n"),
+        lines: nonempty(result.stdout.trimEnd().split("\n")),
         gh: [...new Set(calls.map((call) => basename(call.program)))],
         calls,
       };
@@ -508,7 +792,9 @@ async function runThreads(
       const stdinFile = join(temp, "stdin-input.json");
       writeFileSync(stdinFile, JSON.stringify(input));
       resolvedArgs = resolvedArgs.map((arg, index) =>
-        arg === "-" && ["--batch", "--patch-body", "--body-file"].includes(resolvedArgs[index - 1]) ? stdinFile : arg,
+        arg === "-" && ["--batch", "--patch-body", "--body-file"].includes(resolvedArgs[index - 1] ?? "")
+          ? stdinFile
+          : arg,
       );
     }
 
@@ -526,7 +812,7 @@ async function runThreads(
       code,
       out: stdout,
       err: stderr,
-      lines: stdout.trimEnd().split("\n"),
+      lines: nonempty(stdout.trimEnd().split("\n")),
       gh: [...new Set(calls.map((call) => basename(call.program)))],
       calls,
     };
@@ -534,10 +820,12 @@ async function runThreads(
     rmSync(temp, { recursive: true, force: true });
   }
 }
-/** The verdict block: everything after the timestamped progress lines. */
-const verdict = (result) => result.lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line));
+/** The verdict block: everything after the timestamped progress lines.
+ * @param {{lines: string[]}} result
+ */
+const verdict = (result) => nonempty(result.lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line)));
 
-test("--once reports each PR through its own GitHub CLI and returns the highest blocking code", async () => {
+await test("--once reports each PR through its own GitHub CLI and returns the highest blocking code", async () => {
   const first = { pullRequest: open(), checkRuns: [...reviewersPassed(), ...ciJobs("failure")] };
   const secondUrl = "https://github.com/acme/app/pull/197";
   const second = { pullRequest: open({ url: secondUrl, state: "MERGED", mergedAt: "2026-12-03T18:00:00Z" }) };
@@ -549,25 +837,27 @@ test("--once reports each PR through its own GitHub CLI and returns the highest 
   assert.deepEqual(text.gh, ["gh-personal", "gh-work"]);
   assert.equal(text.lines.length, 3);
   assert.match(text.lines[0], /\/pull\/418 +BLOCKED: 1 check failed/);
-  assert.match(text.lines[1], /\/pull\/197 +MERGED/);
+  assert.match(defined(text.lines[1]), /\/pull\/197 +MERGED/);
   const json = await watch([first, second, third], { args: [...targets, "--json"] });
   assert.equal(json.code, text.code, json.err);
-  const [failed, merged, closed] = JSON.parse(json.out);
+  const [failed, merged, closed] = objects(JSON.parse(json.out));
+  assert.ok(failed && merged && closed);
   assert.equal(failed.head, HEAD);
-  assert.equal(failed.checks.failed[0].name, "macos-restart-background");
-  assert.equal(failed.reviewers[0].name, DURABLE);
-  assert.equal(failed.merge.mergeState, "CLEAN");
+  assert.equal(defined(objects(object(failed.checks).failed)[0]).name, "macos-restart-background");
+  assert.equal(defined(objects(failed.reviewers)[0]).name, DURABLE);
+  assert.equal(object(failed.merge).mergeState, "CLEAN");
   assert.equal(merged.mergedAt, second.pullRequest.mergedAt);
   assert.equal(closed.exitCode, 6);
   const single = await watch([first], { args: ["--once", "--json"] });
-  assert.equal(JSON.parse(single.out).verdict, (await watch([first])).lines[0]);
+  assert.equal(parseObject(single.out).verdict, (await watch([first])).lines[0]);
   const bothMerged = await watch([{ pullRequest: open({ state: "MERGED" }) }, second], { args: ["--once", secondUrl] });
   assert.equal(bothMerged.code, 0, bothMerged.err);
   assert.equal((await watch([], { args: [secondUrl] })).code, 64);
   assert.equal((await watch([], { args: ["--json"] })).code, 64);
 });
 
-test("pr-threads --batch preserves order and refuses a reply that arrived during disposition", async () => {
+await test("pr-threads --batch preserves order and refuses a reply that arrived during disposition", async () => {
+  /** @param {string[]} ids */
   const target = (ids, repo = "acme/app") => ({
     pullRequest: { number: 418, repository: { nameWithOwner: repo } },
     root: { nodes: [{ id: "PRRC_root" }] },
@@ -599,18 +889,18 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
     env: { GH_TOKEN: "leaked", GITHUB_TOKEN: "leaked" },
   });
   assert.equal(result.code, 7, result.err);
-  const { items } = JSON.parse(result.out);
+  const items = objects(parseObject(result.out).items);
   assert.deepEqual(
     items.map(({ status }) => status),
     ["ok", "partial", "blocked", "blocked", "ok"],
   );
-  assert.equal(items[0].resolved, true);
-  assert.equal(items[1].reply.id, "PRRC_reply_1");
-  assert.equal(items[1].resolved, false);
-  assert.match(items[1].error, /changed while replying/);
-  assert.match(items[2].error, /PRRC_new/);
-  assert.match(items[3].error, /not on the selected pull request/);
-  assert.equal(items[4].minimized, true);
+  assert.equal(defined(items[0]).resolved, true);
+  assert.equal(object(defined(items[1]).reply).id, "PRRC_reply_1");
+  assert.equal(defined(items[1]).resolved, false);
+  assert.match(stringValue(defined(items[1]).error), /changed while replying/);
+  assert.match(stringValue(defined(items[2]).error), /PRRC_new/);
+  assert.match(stringValue(defined(items[3]).error), /not on the selected pull request/);
+  assert.equal(defined(items[4]).minimized, true);
   assert.deepEqual(result.gh, ["gh-work"]);
   assert.ok(result.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
   const mutations = result.calls.filter(({ argv }) => argv.some((arg) => arg.startsWith("query=mutation")));
@@ -618,7 +908,7 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
     mutations.map(({ argv }) => argv.find((arg) => /^(?:thread|subject)Id=/.test(arg))),
     ["threadId=PRRT_fixed", "threadId=PRRT_fixed", "threadId=PRRT_raced", "subjectId=IC_flag"],
   );
-  assert.ok(mutations[0].argv.includes(`body=${body}`));
+  assert.ok(defined(mutations[0]).argv.includes(`body=${body}`));
 
   const uncertain = await runThreads([{ ...poll, resolveConfirmed: false }], {
     args: ["--repo", "acme/app", "--batch", "-"],
@@ -629,7 +919,7 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
   });
   assert.equal(uncertain.code, 7);
   assert.deepEqual(
-    JSON.parse(uncertain.out).items.map(({ status, uncertainAction }) => [status, uncertainAction]),
+    objects(parseObject(uncertain.out).items).map(({ status, uncertainAction }) => [status, uncertainAction]),
     [
       ["uncertain", "resolve"],
       ["notAttempted", undefined],
@@ -638,7 +928,8 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
   assert.equal(uncertain.calls.length, 2);
 });
 
-test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", async () => {
+await test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", async () => {
+  /** @param {string[]} ids */
   const target = (ids) => ({
     pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" } },
     root: { nodes: [{ id: "PRRC_root" }] },
@@ -661,20 +952,21 @@ test("pr-threads --batch reports a confirmed reply when resolution is unconfirme
     },
   );
   assert.equal(result.code, 7, result.err);
-  const [partial, later] = JSON.parse(result.out).items;
+  const [partial, later] = objects(parseObject(result.out).items);
+  assert.ok(partial && later);
   assert.equal(partial.status, "partial");
-  assert.equal(partial.reply.id, "PRRC_reply_1");
+  assert.equal(object(partial.reply).id, "PRRC_reply_1");
   assert.equal(partial.resolved, false);
   assert.equal(partial.uncertainAction, "resolve");
-  assert.match(partial.error, /did not confirm resolution/);
+  assert.match(stringValue(partial.error), /did not confirm resolution/);
   assert.equal(later.status, "notAttempted");
   const mutations = result.calls.flatMap(({ argv }) => argv.filter((arg) => arg.startsWith("query=mutation")));
   assert.equal(mutations.length, 2);
-  assert.match(mutations[0], /addPullRequestReviewThreadReply/);
-  assert.match(mutations[1], /resolveReviewThread/);
+  assert.match(defined(mutations[0]), /addPullRequestReviewThreadReply/);
+  assert.match(defined(mutations[1]), /resolveReviewThread/);
 });
 
-test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", async () => {
+await test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", async () => {
   const body = "## Plan\r\n\r\nUse `old`.\r\nKeep keep.\r\nTail 😀\r\n";
   const pullRequest = open({ id: "PR_example", body });
   const args = ["--pr", "418", "--repo", "acme/app", "--patch-body", "-"];
@@ -689,7 +981,7 @@ test("pr-threads --patch-body sends one literal ordered update only after every 
   assert.equal(result.code, 0, result.err);
   assert.deepEqual(result.gh, ["gh-work"]);
   assert.equal(result.calls.length, 2);
-  assert.deepEqual(result.calls[1].input.variables, {
+  assert.deepEqual(object(defined(result.calls[1]).input).variables, {
     id: pullRequest.id,
     body: "## Plan\r\n\r\nRun `$(whoami)`.\r\nKeep keep $&.\r\nTail 😀\r\n",
   });
@@ -707,7 +999,7 @@ test("pr-threads --patch-body sends one literal ordered update only after every 
   }
 });
 
-test("pr-threads --patch-body treats null and empty PR descriptions as having no anchors", async () => {
+await test("pr-threads --patch-body treats null and empty PR descriptions as having no anchors", async () => {
   for (const body of [null, ""]) {
     const result = await runThreads([{ pullRequest: open({ id: "PR_example", body }) }], {
       args: ["https://github.com/acme/app/pull/418", "--patch-body", "-"],
@@ -722,7 +1014,7 @@ test("pr-threads --patch-body treats null and empty PR descriptions as having no
 // fitchmultz/pi#418 on 2026-11-10: GitHub had not created the pull_request run
 // of CI. The pull request showed two passed reviewer checks and merge state
 // CLEAN for 14 minutes, and a hand-made watcher reported it green.
-test("a commit whose CI has not started is never READY", async () => {
+await test("a commit whose CI has not started is never READY", async () => {
   const unregistered = { pullRequest: open(), workflows: PI_WORKFLOWS, checkRuns: reviewersPassed() };
   const once = await watch([unregistered]);
   assert.equal(once.code, 5);
@@ -751,6 +1043,7 @@ test("a commit whose CI has not started is never READY", async () => {
   assert.equal(verdict(failed)[0], "BLOCKED: 1 check failed");
 
   // CI then ran through workflow_dispatch, which the pull request's own check list does not show.
+  /** @param {string | null} last */
   const dispatched = (last) => ({
     ...unregistered,
     checkRuns: [...reviewersPassed(), ...ciJobs(last)],
@@ -935,7 +1228,7 @@ test("a commit whose CI has not started is never READY", async () => {
   assert.equal(onceHeadMoved.code, 5, onceHeadMoved.out);
   assert.equal(onceHeadMoved.lines[0], "BLOCKED: not ready; waiting for: PR head changed during the read");
   assert.equal(onceHeadMoved.lines[2], `commit: evaluated ${HEAD}; head moved to ${OLD}`);
-  assert.match(onceHeadMoved.lines[3], new RegExp(`^checks on ${HEAD.slice(0, 7)}: `));
+  assert.match(defined(onceHeadMoved.lines[3]), new RegExp(`^checks on ${HEAD.slice(0, 7)}: `));
 
   // With the pull_request run, GitHub has evaluated every pull_request workflow for this commit.
   const registered = await watch([{ ...dispatched("success"), runs: [ciRun("pull_request")] }]);
@@ -954,28 +1247,34 @@ test("a commit whose CI has not started is never READY", async () => {
   ]);
 });
 
-const watchedPr = { number: 418, base: { ref: "main" }, head: { sha: HEAD } };
 const siblingPr = { ...watchedPr, number: 419 };
 
-test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", async () => {
+await test("a push or another PR's run of the same workflow cannot stand in for this PR's CI", async () => {
   const state = {
     pullRequest: open(),
     checkRuns: [...reviewersPassed(), check("lint", "success", CI_SUITE)],
     workflows: { "ci.yml": "on: [push, pull_request, workflow_dispatch]\n" },
   };
   const sibling = ciRun("pull_request", "success", [siblingPr]);
-  for (const [run, detail = run] of [
+  /** @type {[ReturnType<typeof ciRun>, ReturnType<typeof ciRun>?][]} */
+  const runs = [
     [ciRun("push")],
     [sibling],
     [ciRun("pull_request", "success", []), sibling],
     [ciRun("pull_request", "success", [{ ...watchedPr, base: { ref: "release" } }])],
-  ]) {
+  ];
+  for (const [run, detail = run] of runs) {
     const missing = await watch([{ ...state, runs: [run], runDetails: { [run.id]: detail } }]);
     assert.equal(missing.code, 5, missing.out);
     assert.match(missing.lines[0], /no run of 1 workflow \(ci.yml\)/);
   }
 });
 
+/**
+ * @param {ReturnType<typeof ciRun>} previous
+ * @param {string | null} conclusion
+ * @param {typeof watchedPr[]} pullRequests
+ */
 function nextCiRun(previous, conclusion, pullRequests) {
   const id = previous.id + 1;
   return {
@@ -986,6 +1285,17 @@ function nextCiRun(previous, conclusion, pullRequests) {
   };
 }
 
+/** @typedef {ReturnType<typeof ciRun> & {head_branch?: string}} SharedRun */
+/**
+ * @param {string | null} earlier
+ * @param {string | null} later
+ * @param {typeof watchedPr[]} [pullRequests]
+ * @param {string} [event]
+ * @returns {Poll & {
+ *   runs: [SharedRun, SharedRun],
+ *   checkRuns: (ReturnType<typeof check> & {pull_requests?: typeof watchedPr[]})[]
+ * }}
+ */
 function sharedCommit(earlier, later, pullRequests = [siblingPr], event = "pull_request") {
   const first = ciRun(event, earlier, [watchedPr]);
   const newest = nextCiRun(first, later, pullRequests);
@@ -999,31 +1309,33 @@ function sharedCommit(earlier, later, pullRequests = [siblingPr], event = "pull_
   };
 }
 
-test("shared commit: a newer sibling success cannot clear the watched PR's failure", async () => {
+await test("shared commit: a newer sibling success cannot clear the watched PR's failure", async () => {
   const result = await watch([sharedCommit("failure", "success")]);
   assert.equal(result.code, 4, result.out);
   assert.match(result.out, /failed: build \(failure\)/);
 });
 
 for (const conclusion of ["failure", null]) {
-  test(`shared commit: a sibling's ${conclusion ?? "pending job"} cannot block a healthy PR`, async () => {
+  await test(`shared commit: a sibling's ${conclusion ?? "pending job"} cannot block a healthy PR`, async () => {
     const result = await watch([sharedCommit("success", conclusion)]);
     assert.equal(result.code, 0, result.out);
   });
 }
 
-test("shared commit: only a rerun associated with this PR and base can replace its failure", async () => {
-  for (const [associations, code] of [
+await test("shared commit: only a rerun associated with this PR and base can replace its failure", async () => {
+  /** @type {[typeof watchedPr[], number][]} */
+  const reruns = [
     [[watchedPr], 0],
     [[siblingPr, watchedPr], 0],
     [[{ ...watchedPr, base: { ref: "release" } }], 4],
-  ]) {
+  ];
+  for (const [associations, code] of reruns) {
     const result = await watch([sharedCommit("failure", "success", associations)]);
     assert.equal(result.code, code, result.out);
   }
 });
 
-test("shared commit: pull_request_target runs without jobs still belong to their own PR", async () => {
+await test("shared commit: pull_request_target runs without jobs still belong to their own PR", async () => {
   for (const conclusion of ["action_required", null]) {
     const state = sharedCommit("success", conclusion, [siblingPr], "pull_request_target");
     state.checkRuns.shift();
@@ -1037,11 +1349,13 @@ test("shared commit: pull_request_target runs without jobs still belong to their
   assert.match(failed.out, /failed: workflow ci.yml \(action_required\)/);
 });
 
-for (const [earlier, later, code] of [
+/** @type {[string, string, number][]} */
+const otherBranches = [
   ["failure", "success", 4],
   ["success", "failure", 0],
-]) {
-  test(`shared commit: another head branch's ${later} is excluded even with empty PR lists`, async () => {
+];
+for (const [earlier, later, code] of otherBranches) {
+  await test(`shared commit: another head branch's ${later} is excluded even with empty PR lists`, async () => {
     const state = sharedCommit(earlier, later, []);
     state.runs[1].pull_requests = [];
     state.runs[1].head_branch = "feature";
@@ -1052,25 +1366,29 @@ for (const [earlier, later, code] of [
   });
 }
 
-test("shared commit: a job's PR association identifies its run when the run list omits it", async () => {
-  for (const [association, code] of [
+await test("shared commit: a job's PR association identifies its run when the run list omits it", async () => {
+  /** @type {[typeof watchedPr, number][]} */
+  const jobs = [
     [siblingPr, 4],
     [watchedPr, 0],
-  ]) {
+  ];
+  for (const [association, code] of jobs) {
     const state = sharedCommit("failure", "success", []);
-    state.checkRuns[0].pull_requests = [association];
+    defined(state.checkRuns[0]).pull_requests = [association];
     const result = await watch([state]);
     assert.equal(result.code, code, result.out);
   }
 });
 
-for (const [earlier, later, association, code] of [
+/** @type {[string, string, typeof watchedPr | null, number][]} */
+const runAssociations = [
   ["failure", "success", siblingPr, 4],
   ["failure", "success", watchedPr, 0],
   ["failure", "success", null, 4],
   ["success", "failure", siblingPr, 0],
-]) {
-  test(`shared commit: run details link a contested ${later} to ${association?.number ?? "no PR"}`, async () => {
+];
+for (const [earlier, later, association, code] of runAssociations) {
+  await test(`shared commit: run details link a contested ${later} to ${association?.number ?? "no PR"}`, async () => {
     const state = sharedCommit(earlier, later, []);
     const [run] = state.runs;
     run.head_branch = "feature";
@@ -1081,41 +1399,47 @@ for (const [earlier, later, association, code] of [
   });
 }
 
-test("shared commit: only a verified success can clear the watched PR's cancellation", async () => {
+await test("shared commit: only a verified success can clear the watched PR's cancellation", async () => {
   const state = sharedCommit("cancelled", "success", []);
   const [run, watched] = state.runs;
   const alone = await watch([{ ...state, runs: [watched], checkRuns: state.checkRuns.slice(1) }]);
   assert.equal(alone.code, 4, alone.out);
 
-  for (const [pull_requests, code] of [
+  /** @type {[typeof watchedPr[], number | null][]} */
+  const reruns = [
     [[watchedPr], 0],
     [[siblingPr], alone.code],
     [[], alone.code],
-  ]) {
+  ];
+  for (const [pull_requests, code] of reruns) {
     state.runDetails = { [run.id]: { ...run, pull_requests } };
     const result = await watch([state]);
     assert.equal(result.code, code, result.out);
-    if (code === alone.code) assert.match(result.out, /failed: build \(cancelled\)/);
+    if (code === alone.code) {
+      assert.match(result.out, /failed: build \(cancelled\)/);
+    }
     assert.ok(result.calls.some(({ argv }) => argv[1] === `repos/fitchmultz/pi/actions/runs/${run.id}`));
   }
 });
 
-test("shared commit: a failure on a separate workflow can belong to another PR", async () => {
+await test("shared commit: a failure on a separate workflow can belong to another PR", async () => {
   const state = sharedCommit("success", "failure", []);
   const [run] = state.runs;
   run.path = ".github/workflows/other.yml";
-  state.checkRuns[0].name = "package";
-  for (const [association, code] of [
+  defined(state.checkRuns[0]).name = "package";
+  /** @type {[typeof watchedPr, number][]} */
+  const associations = [
     [siblingPr, 0],
     [watchedPr, 4],
-  ]) {
+  ];
+  for (const [association, code] of associations) {
     state.runDetails = { [run.id]: { ...run, pull_requests: [association] } };
     const result = await watch([state]);
     assert.equal(result.code, code, result.out);
   }
 });
 
-test("shared commit: a verified rerun clears an older unlinked failure of the same job", async () => {
+await test("shared commit: a verified rerun clears an older unlinked failure of the same job", async () => {
   const state = sharedCommit("failure", "success", [watchedPr]);
   state.runs[1].pull_requests = [];
   state.runs.reverse();
@@ -1124,7 +1448,7 @@ test("shared commit: a verified rerun clears an older unlinked failure of the sa
   assert.equal(result.code, 0, result.out);
 });
 
-test("shared commit: a verified lint run cannot validate an earlier unlinked build", async () => {
+await test("shared commit: a verified lint run cannot validate an earlier unlinked build", async () => {
   const state = sharedCommit("failure", "success", []);
   const lint = nextCiRun(state.runs[0], "success", [watchedPr]);
   state.runs.unshift(lint);
@@ -1134,7 +1458,7 @@ test("shared commit: a verified lint run cannot validate an earlier unlinked bui
   assert.match(result.out, /failed: build \(failure\)/);
 });
 
-test("shared commit: an unlinked success cannot clear a workflow failure without jobs", async () => {
+await test("shared commit: an unlinked success cannot clear a workflow failure without jobs", async () => {
   const state = sharedCommit("action_required", "success", []);
   state.checkRuns.splice(1, 1);
   const result = await watch([state]);
@@ -1142,12 +1466,12 @@ test("shared commit: an unlinked success cannot clear a workflow failure without
   assert.match(result.out, /failed: workflow ci.yml \(action_required\)/);
 });
 
-test("shared commit: a sibling's job cannot satisfy a required check", async () => {
+await test("shared commit: a sibling's job cannot satisfy a required check", async () => {
   for (const listed of [[siblingPr], []]) {
     const state = sharedCommit("success", "success", listed);
     const [run] = state.runs;
     state.runDetails = { [run.id]: { ...run, pull_requests: [siblingPr] } };
-    state.checkRuns[1].name = "test";
+    defined(state.checkRuns[1]).name = "test";
     state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
     const result = await watch([state], { args: ["--once", "--required-checks-only"] });
     assert.equal(result.code, 5, result.out);
@@ -1155,7 +1479,7 @@ test("shared commit: a sibling's job cannot satisfy a required check", async () 
   }
 });
 
-test("shared commit: push and manual workflows still count regardless of PR associations", async () => {
+await test("shared commit: push and manual workflows still count regardless of PR associations", async () => {
   for (const event of ["push", "workflow_dispatch"]) {
     const state = sharedCommit("success", "failure");
     state.runs[0].event = event;
@@ -1165,12 +1489,14 @@ test("shared commit: push and manual workflows still count regardless of PR asso
   }
 });
 
-test("draft, behind and approval gates are reported only after pending CI settles", async () => {
-  for (const [gate, reason] of [
+await test("draft, behind and approval gates are reported only after pending CI settles", async () => {
+  /** @type {[PullRequest, string][]} */
+  const gates = [
     [{ isDraft: true }, "pull request is a draft"],
     [{ mergeStateStatus: "BEHIND" }, "head branch is behind main"],
     [{ reviewDecision: "REVIEW_REQUIRED" }, "GitHub requires an approving review"],
-  ]) {
+  ];
+  for (const [gate, reason] of gates) {
     const state = {
       pullRequest: open(gate),
       workflows: { "ci.yml": PI_WORKFLOWS["ci.yml"] },
@@ -1191,7 +1517,11 @@ test("draft, behind and approval gates are reported only after pending CI settle
 
 // GitHub creates the check of a job that needs another job only when that job
 // ends, and a run that needs approval or has an invalid file ends with no job.
-test("a workflow run counts while its jobs do not exist", async () => {
+await test("a workflow run counts while its jobs do not exist", async () => {
+  /**
+   * @param {ReturnType<typeof ciRun>} run
+   * @param {string[]} jobs
+   */
   const state = (run, jobs) => ({
     pullRequest: open(),
     workflows: PI_WORKFLOWS,
@@ -1211,7 +1541,7 @@ test("a workflow run counts while its jobs do not exist", async () => {
 });
 
 // 100 `gh pr checks --watch` jobs in 30 days ended on "no checks reported".
-test("a commit without checks is waited on, then reported as unknown, never as ready", async () => {
+await test("a commit without checks is waited on, then reported as unknown, never as ready", async () => {
   const bare = { pullRequest: open() };
   const late = await watch([bare, { ...bare, checkRuns: [check("build", "success")] }], {
     args: ["--interval", "0.05"],
@@ -1231,7 +1561,7 @@ test("a commit without checks is waited on, then reported as unknown, never as r
 
 // A private repository on 2026-11-10: 15 checks passed, but none of the nine
 // required Depot CI checks had been reported 75 minutes after the push.
-test("required status checks that were never reported keep the pull request from READY", async () => {
+await test("required status checks that were never reported keep the pull request from READY", async () => {
   const rules = [
     { type: "pull_request", parameters: {} },
     {
@@ -1280,7 +1610,7 @@ test("required status checks that were never reported keep the pull request from
   ]);
 
   // Without that setting, the review that GitHub requires blocks.
-  const comments = [{ ...state.comments[0], body: state.comments[0].body.replace("acme/app", "acme/other") }];
+  const comments = [{ ...state.comments[0], body: defined(state.comments[0]).body.replace("acme/app", "acme/other") }];
   const unapproved = await watch([{ ...state, rules: [], comments }], { repo: "acme/other" });
   assert.equal(unapproved.code, 6);
   assert.equal(unapproved.lines[0], "BLOCKED: GitHub requires an approving review");
@@ -1290,7 +1620,7 @@ test("required status checks that were never reported keep the pull request from
   );
 });
 
-test("delayed PR workflows and unreported required checks keep waiting up to the watch timeout", async () => {
+await test("delayed PR workflows and unreported required checks keep waiting up to the watch timeout", async () => {
   const missingWorkflow = {
     pullRequest: open(),
     workflows: { "ci.yml": "on: pull_request\njobs: {}" },
@@ -1332,7 +1662,7 @@ test("delayed PR workflows and unreported required checks keep waiting up to the
   assert.equal(requiredOnly.code, 0, requiredOnly.out);
 });
 
-test("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {
+await test("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {
   const pending = { pullRequest: open(), checkRuns: [check("CI", null)] };
   const complete = { ...pending, checkRuns: [check("CI", "success")] };
   const config = {
@@ -1351,7 +1681,7 @@ test("watch-pr takes the repo timeout by default and lets --timeout override it,
   assert.deepEqual(unlimited.sleeps, [15_000]);
 });
 
-test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", async () => {
+await test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", async () => {
   const required = "classic CI";
   const state = {
     pullRequest: open(),
@@ -1375,7 +1705,7 @@ test("a private repo's rulesets upgrade notice does not hide classic required ch
   assert.equal(classic403.code, 7, classic403.out);
 });
 
-test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
+await test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
   assert.deepEqual((await watch([state])).gh, ["gh-personal"]);
   assert.deepEqual((await watch([state], { repo: "acme/app" })).gh, ["gh-work"]);
@@ -1389,12 +1719,17 @@ test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overr
   );
 });
 
-test("a reviewer signs off only on the head commit", async () => {
+await test("a reviewer signs off only on the head commit", async () => {
+  /**
+   * @param {string} score
+   * @param {string} sha
+   */
   const greptile = (score, sha) => ({
     user: { login: "greptile-apps[bot]" },
     updated_at: "2026-11-10T16:30:56Z",
     body: `<h2>Confidence Score: ${score}</h2>\n<sub>Last reviewed commit: ["fix"](https://github.com/acme/app/commit/${sha})</sub>`,
   });
+  /** @param {Poll} state */
   const run = (state) => watch([{ pullRequest: open(), ...state }], { repo: "acme/app" });
   const bot = [check("Review bot", "success")];
 
@@ -1438,8 +1773,9 @@ test("a reviewer signs off only on the head commit", async () => {
   assert.match(misspelled.err, /"acme" has the unknown key "reviewer"/);
 });
 
-test("blockers keep the packaged watcher's exit codes", async () => {
+await test("blockers keep the packaged watcher's exit codes", async () => {
   const ok = reviewersPassed();
+  /** @param {Poll} state */
   const exit = async (state) => {
     const result = await watch([{ checkRuns: ok, ...state }]);
     return [result.code, result.lines[0]];
@@ -1506,7 +1842,7 @@ test("blockers keep the packaged watcher's exit codes", async () => {
     "BLOCKED: GitHub query failed 5 times in a row: gh-personal api graphql exited 1: gh: HTTP 502: Bad Gateway",
     "pr: https://github.com/fitchmultz/pi/pull/418",
   ]);
-  assert.match(verdict(failed)[2], /^github cli: gh-personal \(.*watch-pr\.json\)$/);
+  assert.match(defined(verdict(failed)[2]), /^github cli: gh-personal \(.*watch-pr\.json\)$/);
 
   // The wrong account cannot see the repository. Repeating that read cannot help.
   const stderr = "gh: Could not resolve to a Repository with the name 'fitchmultz/pi'.";
@@ -1526,6 +1862,10 @@ test("blockers keep the packaged watcher's exit codes", async () => {
   assert.equal((await watch([{ pullRequest: open() }], { args: ["--interval", "0"] })).code, 64);
 });
 
+/**
+ * @param {Poll} state
+ * @param {number} reset
+ */
 function primaryLimitOnLaterPage(state, reset) {
   const message = "API rate limit exceeded for user ID 1234.";
   return {
@@ -1542,47 +1882,54 @@ function primaryLimitOnLaterPage(state, reset) {
   };
 }
 
-test("a reset inside the watch timeout resumes before the next ordinary poll", async () => {
+await test("a reset inside the watch timeout resumes before the next ordinary poll", async () => {
   const done = { pullRequest: open(), checkRuns: reviewersPassed() };
   const reset = Math.floor(Date.now() / 1000) + 2;
   const result = await watch([primaryLimitOnLaterPage(done, reset), done], { args: ["--timeout", "4"] });
   assert.equal(result.code, 0, result.out);
   assert.match(verdict(result)[0], /^READY/);
-  const reads = result.calls.filter(({ argv }) => argv[1].includes("/check-runs?"));
+  const reads = result.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?"));
   assert.equal(reads.length, 2);
-  assert.ok(reads[0].at < reset * 1000 && reads[1].at >= reset * 1000, "the retry waited for the reset");
+  assert.ok(
+    defined(reads[0]).at < reset * 1000 && defined(reads[1]).at >= reset * 1000,
+    "the retry waited for the reset",
+  );
 });
 
-test("a REST primary rate limit on a later page waits without spending query retries", async () => {
+await test("a REST primary rate limit on a later page waits without spending query retries", async () => {
   const done = { pullRequest: open(), checkRuns: reviewersPassed() };
+  /** @param {number} reset */
   const limited = (reset) => primaryLimitOnLaterPage(done, reset);
   const reset = Math.floor(Date.now() / 1000) + 60;
   const timed = await watch([limited(reset)], { args: ["--timeout", "0.6", "--interval", "0.05"] });
   assert.equal(timed.code, 5);
   assert.match(verdict(timed)[0], /^BLOCKED: timed out after 0.6 s; GitHub primary rate limit/);
   assert.ok(timed.out.includes(new Date(reset * 1000).toISOString()));
-  assert.equal(timed.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
+  assert.equal(timed.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 1);
 
   const once = await watch([limited(reset)]);
   assert.equal(once.code, 7);
   assert.match(once.lines[0], /^BLOCKED: GitHub query failed: GitHub primary rate limit/);
-  assert.equal(once.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
+  assert.equal(once.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 1);
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
   const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });
   assert.equal(stale.code, 5);
-  assert.equal(stale.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 1);
+  assert.equal(stale.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 1);
 
-  const recovered = await watch([...Array(5).fill(expired), done], { args: ["--timeout", "0", "--interval", "0.05"] });
+  const recovered = await watch([...Array.from({ length: 5 }, () => expired), done], {
+    args: ["--timeout", "0", "--interval", "0.05"],
+  });
   assert.equal(recovered.code, 0);
   assert.match(verdict(recovered)[0], /^READY/);
   assert.doesNotMatch(recovered.out, /retry \d\/5/);
-  assert.equal(recovered.calls.filter(({ argv }) => argv[1].includes("/check-runs?")).length, 6);
+  assert.equal(recovered.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 6);
 });
 
-test("GraphQL rate reports use their own reset or Retry-After, not a failed CI verdict", async () => {
+await test("GraphQL rate reports use their own reset or Retry-After, not a failed CI verdict", async () => {
   const deadline = Math.floor(Date.now() / 1000) + 90;
-  for (const [kind, message, headers] of [
+  /** @type {[string, string, Headers][]} */
+  const limits = [
     ["primary", "API rate limit exceeded", { "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": deadline }],
     [
       "secondary",
@@ -1593,7 +1940,8 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
         "X-Ratelimit-Reset": deadline,
       },
     ],
-  ]) {
+  ];
+  for (const [kind, message, headers] of limits) {
     const result = await watch([], {
       args: ["--timeout", "0.3", "--interval", "0.05"],
       fail: { status: 200, headers, stderr: `gh: ${message}`, body: { errors: [{ type: "RATE_LIMITED", message }] } },
@@ -1601,7 +1949,9 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
     assert.equal(result.code, 5);
     assert.match(verdict(result)[0], new RegExp(`^BLOCKED: timed out after 0.3 s; GitHub ${kind} rate limit`));
     assert.equal(result.calls.length, 1);
-    if (kind === "secondary") assert.ok(!result.out.includes(new Date(deadline * 1000).toISOString()));
+    if (kind === "secondary") {
+      assert.ok(!result.out.includes(new Date(deadline * 1000).toISOString()));
+    }
   }
 
   const done = { pullRequest: open(), checkRuns: reviewersPassed() };
@@ -1619,7 +1969,7 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
   assert.equal(resumed.code, 0, resumed.out);
   const reads = resumed.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads")));
   assert.equal(reads.length, 2);
-  assert.ok(reads[1].at - reads[0].at >= 1000, "the retry waited for Retry-After");
+  assert.ok(defined(reads[1]).at - defined(reads[0]).at >= 1000, "the retry waited for Retry-After");
 
   const forbidden = await watch([], {
     args: ["--interval", "0.05"],
@@ -1635,8 +1985,10 @@ test("GraphQL rate reports use their own reset or Retry-After, not a failed CI v
   assert.doesNotMatch(forbidden.out, /GitHub (primary|secondary) rate limit/);
 });
 
+/** @typedef {{id: number, path: string, event: string, check_suite_id: number, status: string, conclusion: string}} WorkflowRun */
 // Seen on a real pull request: one cancelled and one successful run of verify.yml on the same commit.
-test("a workflow that ran again on the commit counts once for each job name", async () => {
+await test("a workflow that ran again on the commit counts once for each job name", async () => {
+  /** @type {[WorkflowRun, WorkflowRun]} */
   const runs = [
     {
       id: 42853700001,
@@ -1697,7 +2049,7 @@ test("a workflow that ran again on the commit counts once for each job name", as
   assert.ok(relabeled.lines.includes("checks on abe04d4: 3 passed, 1 failed, 0 pending, 0 skipped"));
 });
 
-test("the verdict names the commit it is about when the head moves", async () => {
+await test("the verdict names the commit it is about when the head moves", async () => {
   const before = {
     pullRequest: open({ headRefOid: OLD }),
     checkRuns: [check(DURABLE, null), check(CURSOR, "success")],
@@ -1720,7 +2072,7 @@ test("the verdict names the commit it is about when the head moves", async () =>
 });
 
 // A failed job's completion notice carries the last 20 lines and 2048 bytes of its output.
-test("the verdict block fits a background_command completion notice", async () => {
+await test("the verdict block fits a background_command completion notice", async () => {
   const long = "Résumé: this finding is long. ".repeat(40);
   const result = await watch([
     {
@@ -1744,13 +2096,14 @@ test("the verdict block fits a background_command completion notice", async () =
   const firstThread = result.lines.find((line) =>
     line.startsWith("  packages/coding-agent/src/file-0.ts:1 @cursor [p1]: "),
   );
-  assert.equal(firstThread.split("@cursor [p1]: ")[1], `P1 ${long}`.slice(0, 199) + "\u2026");
+  assert.equal(defined(firstThread).split("@cursor [p1]: ")[1], `P1 ${long}`.slice(0, 199) + "\u2026");
+  /** @param {string} prefix */
   const shown = (prefix) => result.lines.filter((line) => line.startsWith(prefix)).length;
   assert.ok(result.lines.includes(`  ... ${40 - shown("  failed: ")} more failed checks`));
   assert.ok(result.lines.includes(`  ... ${30 - shown("  packages/")} more threads`));
 });
 
-test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", async () => {
+await test("PR workflows use the verified merge tree, target workflows use the default branch, never the stale head", async () => {
   const docsSkip = "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n";
   const state = {
     pullRequest: open({
@@ -1799,7 +2152,7 @@ test("PR workflows use the verified merge tree, target workflows use the default
   }
 });
 
-test("a target workflow or PR workflow added after dispatch cannot create a missing run on the same PR head", async () => {
+await test("a target workflow or PR workflow added after dispatch cannot create a missing run on the same PR head", async () => {
   const ci = { "ci.yml": "on: pull_request" };
   const state = {
     pullRequest: open({ baseRefName: "release" }),
@@ -1818,10 +2171,12 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     baseRefOid: OLD,
     potentialMergeCommit: merge("updated", OLD),
   });
-  for (const [change, name] of [
+  /** @type {[Poll, string][]} */
+  const changes = [
     [{ defaultHead: "after" }, "target.yml"],
     [{ pullRequest: newBase, comparison: comparison(1, OLD) }, "extra.yml"],
-  ]) {
+  ];
+  for (const [change, name] of changes) {
     const changed = await watch(
       [
         { ...state, checkRuns: [...reviewersPassed(), check("build", null)] },
@@ -1832,7 +2187,10 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
     assert.equal(changed.code, 9, changed.out);
     assert.ok(verdict(changed)[0].includes(`cannot verify the workflow triggers at dispatch for ${name}`), changed.out);
     assert.equal(changed.sleeps.length, 1);
-    assert.equal(changed.calls.filter(({ argv }) => argv[1].includes("/compare/")).length, change.pullRequest ? 2 : 1);
+    assert.equal(
+      changed.calls.filter(({ argv }) => defined(argv[1]).includes("/compare/")).length,
+      change.pullRequest ? 2 : 1,
+    );
   }
 
   const registered = await watch([
@@ -1850,7 +2208,7 @@ test("a target workflow or PR workflow added after dispatch cannot create a miss
   assert.equal(fork.code, 0, fork.out);
 });
 
-test("a base deletion and restoration can leave identical head and merge rules but no dispatch", async () => {
+await test("a base deletion and restoration can leave identical head and merge rules but no dispatch", async () => {
   const ci = { "ci.yml": "on: pull_request" };
   const restored = { ...ci, "extra.yml": "on: pull_request" };
   const state = {
@@ -1875,7 +2233,7 @@ test("a base deletion and restoration can leave identical head and merge rules b
   ]) {
     const unknown = await watch([{ ...state, workflowsByRevision }]);
     assert.equal(unknown.code, 9, unknown.out);
-    assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+    assert.ok(!unknown.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
   }
   for (const result of [{}, comparison(0, OLD)]) {
     const unknown = await watch([{ ...state, comparison: result }]);
@@ -1885,7 +2243,7 @@ test("a base deletion and restoration can leave identical head and merge rules b
   assert.equal(behind.code, 6, behind.out);
 });
 
-test("an Enterprise target workflow can come from the PR base instead of the default branch", async () => {
+await test("an Enterprise target workflow can come from the PR base instead of the default branch", async () => {
   const state = {
     pullRequest: open({
       baseRefName: "release",
@@ -1905,7 +2263,7 @@ test("an Enterprise target workflow can come from the PR base instead of the def
   const unknown = await watch([state], options);
   assert.equal(unknown.code, 9, unknown.out);
   assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml, release.yml/);
-  assert.ok(!unknown.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+  assert.ok(!unknown.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
   const target = ciRun("pull_request_target", "success", [{ number: 418, base: { ref: "release" } }]);
   const ready = await watch(
     [{ ...state, runs: [target, { ...target, path: ".github/workflows/release.yml" }] }],
@@ -1914,14 +2272,14 @@ test("an Enterprise target workflow can come from the PR base instead of the def
   assert.equal(ready.code, 0, ready.out);
 });
 
-test("merge verification follows the PR base branch when baseRefOid lags behind", async () => {
+await test("merge verification follows the PR base branch when baseRefOid lags behind", async () => {
   const state = {
     pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("current") }),
     checkRuns: reviewersPassed(),
   };
   const ready = await watch([state]);
   assert.equal(ready.code, 0, ready.out);
-  assert.ok(ready.calls.some(({ argv }) => argv[1].endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
+  assert.ok(ready.calls.some(({ argv }) => defined(argv[1]).endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
   const stale = merge("stale", OLD);
   for (const baseRef of [ref(BASE), null]) {
     const rejected = await watch([
@@ -1936,6 +2294,11 @@ test("merge verification follows the PR base branch when baseRefOid lags behind"
   }
 });
 
+/**
+ * @param {string} oid
+ * @param {string} parent
+ * @param {string} tree
+ */
 const commit = (oid, parent, tree) => ({ oid, parents: { nodes: [{ oid: parent }] }, file: { oid: tree } });
 
 function intermediateBase(snapshot = "mid", tip = BASE) {
@@ -1954,12 +2317,12 @@ function intermediateBase(snapshot = "mid", tip = BASE) {
   };
 }
 
-test("a test merge on an intermediate base is valid only on the unchanged first-parent path", async () => {
+await test("a test merge on an intermediate base is valid only on the unchanged first-parent path", async () => {
   const state = intermediateBase();
   const ready = await watch([state]);
   assert.equal(ready.code, 0, ready.out);
 
-  const [tip, mid, ancestor] = state.workflowHistory[BASE];
+  const [tip, mid, ancestor] = defined(state.workflowHistory[BASE]);
   for (const change of [
     intermediateBase("unrelated"),
     {
@@ -1991,7 +2354,7 @@ function editedWorkflows() {
   };
 }
 
-test("a matching stale test merge verifies the PR's edited workflow triggers", async () => {
+await test("a matching stale test merge verifies the PR's edited workflow triggers", async () => {
   const state = editedWorkflows();
   const ready = await watch([state], { subprocess: true });
   assert.equal(ready.code, 0, ready.out);
@@ -2012,9 +2375,9 @@ test("a matching stale test merge verifies the PR's edited workflow triggers", a
   assert.match(withAddition.lines[0], /no run of 1 workflow \(extra.yml\)/);
 });
 
-test("edited workflows require an intact base history and a matching, readable test-merge tree", async () => {
+await test("edited workflows require an intact base history and a matching, readable test-merge tree", async () => {
   const state = editedWorkflows();
-  const [, mid, ancestor] = state.workflowHistory[BASE];
+  const [, mid, ancestor] = defined(state.workflowHistory[BASE]);
   for (const change of [
     { workflowTrees: { ...state.workflowTrees, merge: "different" } },
     { workflowTrees: { ...state.workflowTrees, merge: null } },
@@ -2028,7 +2391,7 @@ test("edited workflows require an intact base history and a matching, readable t
   }
 });
 
-test("a replaced stale test merge invalidates edited workflow proof during and between polls", async () => {
+await test("a replaced stale test merge invalidates edited workflow proof during and between polls", async () => {
   const state = editedWorkflows();
   const replacement = merge("replacement", "mid");
   const moved = await watch([{ ...state, confirmMerge: replacement, mergeRef: null }]);
@@ -2047,9 +2410,9 @@ test("a replaced stale test merge invalidates edited workflow proof during and b
   assert.match(verdict(unknown)[0], /cannot verify the merge/);
 });
 
-test("the test merge can lag the tip independently of the recorded PR base", async () => {
+await test("the test merge can lag the tip independently of the recorded PR base", async () => {
   const state = intermediateBase();
-  const [tip, , ancestor] = state.workflowHistory[BASE];
+  const [tip, , ancestor] = defined(state.workflowHistory[BASE]);
   const mid = commit("mid", "snapshot", "same");
   const snapshot = commit("snapshot", OLD, "same");
   const pr = {
@@ -2093,7 +2456,7 @@ test("the test merge can lag the tip independently of the recorded PR base", asy
   assert.match(verdict(changed)[0], /cannot verify the merge/);
 });
 
-test("cached workflow history proves only the same recorded base on a connected tip", async () => {
+await test("cached workflow history proves only the same recorded base on a connected tip", async () => {
   const pending = { ...intermediateBase(), checkRuns: [...reviewersPassed(), check("build", null)] };
   const advanced = {
     ...intermediateBase("mid", "next"),
@@ -2118,7 +2481,7 @@ test("cached workflow history proves only the same recorded base on a connected 
   }
 });
 
-test("a stale test merge cannot supply workflows, but identical trees on both sides can", async () => {
+await test("a stale test merge cannot supply workflows, but identical trees on both sides can", async () => {
   const stale = merge("stale", OLD);
   const history = [commit(BASE, "mid", "same"), commit("mid", OLD, "same"), commit(OLD, "earlier", "same")];
   const state = {
@@ -2138,7 +2501,7 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
   for (const mergeRef of [null, stale]) {
     const ready = await watch([{ ...state, mergeRef }], { subprocess: mergeRef === null });
     assert.equal(ready.code, 0, ready.out);
-    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+    assert.ok(ready.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
   }
   for (const change of [
     { workflowTrees: {} },
@@ -2155,7 +2518,8 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
     assert.equal(unknown.code, 9, unknown.out);
     assert.match(unknown.lines[0], /cannot verify the merge/);
   }
-  for (const [change, reason] of [
+  /** @type {[Poll, RegExp][]} */
+  const changes = [
     [{ runs: [] }, /no run of 1 workflow \(ci.yml\)/],
     [{ prFiles: [{ filename: "docs/change.md" }] }, /workflow run lacks PR association/],
     [
@@ -2168,7 +2532,8 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
       },
       /cannot verify the workflow triggers at dispatch for target.yml/,
     ],
-  ]) {
+  ];
+  for (const [change, reason] of changes) {
     const blocked = await watch([{ ...state, ...change }]);
     assert.match(blocked.lines[0], reason, blocked.out);
   }
@@ -2187,7 +2552,7 @@ test("a stale test merge cannot supply workflows, but identical trees on both si
   }
 });
 
-test("an intermediate base preserves proven path skips, not missing workflow runs", async () => {
+await test("an intermediate base preserves proven path skips, not missing workflow runs", async () => {
   const state = {
     ...intermediateBase(),
     pullRequest: open({
@@ -2211,7 +2576,7 @@ test("an intermediate base preserves proven path skips, not missing workflow run
   assert.match(missing.lines[0], /no run of 1 workflow \(firmware.yml\)/);
 });
 
-test("an advancing base preserves path skips only across an unchanged workflow history and diff", async () => {
+await test("an advancing base preserves path skips only across an unchanged workflow history and diff", async () => {
   const initial = commit(OLD, "earlier", "workflows");
   const state = {
     pullRequest: open({ baseRefOid: OLD, baseRef: ref(BASE), potentialMergeCommit: merge("current"), changedFiles: 1 }),
@@ -2232,7 +2597,7 @@ test("an advancing base preserves path skips only across an unchanged workflow h
   for (const pr of [state, openedBehind]) {
     const ready = await watch([pr]);
     assert.equal(ready.code, 0, ready.out);
-    assert.ok(ready.calls.some(({ argv }) => argv[1].includes("/pulls/418/files")));
+    assert.ok(ready.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
   }
   for (const filename of ["packages/coding-agent/package.json", "packages/durable/test/env-linux.ts"]) {
     const matching = await watch([{ ...state, prFiles: [{ filename }] }]);
@@ -2258,7 +2623,7 @@ test("an advancing base preserves path skips only across an unchanged workflow h
     history.map(({ argv }) => argv.find((arg) => arg.startsWith("tip="))),
     [`tip=${BASE}`, `tip=${OLD}`, "tip=next"],
   );
-  assert.ok(history.at(-1).argv.includes("count=1"));
+  assert.ok(defined(history.at(-1)).argv.includes("count=1"));
   // A recorded snapshot tracking each new tip must also reuse the previous walk.
   const tracking = await watch(
     [
@@ -2270,7 +2635,7 @@ test("an advancing base preserves path skips only across an unchanged workflow h
   assert.equal(tracking.code, 0, tracking.out);
   const read = tracking.calls.find(({ argv }) => argv.includes("tip=next"));
   assert.equal(
-    read.argv.find((arg) => arg.startsWith("count=")),
+    defined(read).argv.find((arg) => arg.startsWith("count=")),
     "count=1",
   );
   const edited = await watch(
@@ -2302,7 +2667,7 @@ test("an advancing base preserves path skips only across an unchanged workflow h
   }
 });
 
-test("a stale potential merge falls back only to a merge ref with the current parents", async () => {
+await test("a stale potential merge falls back only to a merge ref with the current parents", async () => {
   const stale = {
     pullRequest: open({ potentialMergeCommit: merge("stale", BASE, OLD), changedFiles: 1 }),
     workflowsByRevision: { current: { "ci.yml": "on:\n  pull_request:\n    paths-ignore: ['docs/**']\n" } },
@@ -2317,7 +2682,7 @@ test("a stale potential merge falls back only to a merge ref with the current pa
   assert.match(unverified.lines[0], /cannot verify the merge/);
 });
 
-test("a missing PR head ref cannot poison the PR read; only a missing SHA comparison is optional", async () => {
+await test("a missing PR head ref cannot poison the PR read; only a missing SHA comparison is optional", async () => {
   const state = {
     pullRequest: open(),
     missingHeadRef: true,
@@ -2333,7 +2698,7 @@ test("a missing PR head ref cannot poison the PR read; only a missing SHA compar
   const unknown = await watch([{ ...state, fail: missing }]);
   assert.equal(unknown.code, 9, unknown.out);
   assert.match(unknown.lines[0], /cannot verify the workflow triggers at dispatch for ci.yml/);
-  assert.ok(unknown.calls.some(({ argv }) => argv[1].endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
+  assert.ok(unknown.calls.some(({ argv }) => defined(argv[1]).endsWith(`/compare/${BASE}...${HEAD}?per_page=1`)));
   const blocked = await watch([{ ...state, fail: missing, threads: [thread("src/main.ts", 1, "Please fix")] }]);
   assert.equal(blocked.code, 3, blocked.out);
   const failed = await watch([{ ...state, fail: missing, checkRuns: [check("lint", "failure")] }]);
@@ -2344,7 +2709,7 @@ test("a missing PR head ref cannot poison the PR read; only a missing SHA compar
   }
 });
 
-test("known blockers win before any lookup for a different workflow's missing run", async () => {
+await test("known blockers win before any lookup for a different workflow's missing run", async () => {
   const state = {
     pullRequest: open({ changedFiles: 1 }),
     prFiles: [{ filename: "src/main.c" }],
@@ -2390,7 +2755,7 @@ test("known blockers win before any lookup for a different workflow's missing ru
   }
 });
 
-test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", async () => {
+await test("only explicitly disabled workflows stop waiting for an inferred run, never for a required check", async () => {
   const path = ".github/workflows/firmware.yml";
   const state = {
     pullRequest: open({ changedFiles: 1 }),
@@ -2409,7 +2774,7 @@ test("only explicitly disabled workflows stop waiting for an inferred run, never
   const watched = await watch([state, disabled], { args: ["--timeout", "180"] });
   assert.equal(watched.code, 0, watched.out);
   assert.match(watched.lines[0], /no run of 1 workflow \(firmware.yml\)/);
-  assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/actions/workflows?")).length, 2);
+  assert.equal(watched.calls.filter(({ argv }) => defined(argv[1]).includes("/actions/workflows?")).length, 2);
 
   const required = await watch([
     {
@@ -2427,7 +2792,7 @@ test("only explicitly disabled workflows stop waiting for an inferred run, never
     },
   ]);
   assert.equal(failed.code, 4, failed.out);
-  assert.ok(!failed.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
+  assert.ok(!failed.calls.some(({ argv }) => defined(argv[1]).includes("/actions/workflows?")));
   const unavailable = await watch([
     {
       ...state,
@@ -2437,7 +2802,7 @@ test("only explicitly disabled workflows stop waiting for an inferred run, never
   assert.equal(unavailable.code, 7, unavailable.out);
 });
 
-test("an anchored paths-ignore list proves a skip only when every changed file is covered", async () => {
+await test("an anchored paths-ignore list proves a skip only when every changed file is covered", async () => {
   const firmware = `on:
   pull_request:
     paths-ignore: &not-firmware
@@ -2458,7 +2823,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   for (const run of [ciRun("pull_request", "success", []), ciRun("pull_request")]) {
     const covered = await watch([{ ...state, runs: [run] }]);
     assert.equal(covered.code, 0, covered.out);
-    assert.ok(!covered.calls.some(({ argv }) => argv[1].includes("/actions/workflows?")));
+    assert.ok(!covered.calls.some(({ argv }) => defined(argv[1]).includes("/actions/workflows?")));
   }
   // A label run on this PR cannot substitute for a firmware run. A source change
   // must keep waiting beyond the first poll, until the firmware run registers.
@@ -2469,7 +2834,7 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   const launched = { ...source, runs: [{ ...ciRun("pull_request"), path: ".github/workflows/firmware.yml" }] };
   const watched = await watch([source, source, launched], { args: ["--timeout", "180"] });
   assert.equal(watched.code, 0, watched.out);
-  assert.equal(watched.calls.filter(({ argv }) => argv[1].includes("/pulls/418/files")).length, 1);
+  assert.equal(watched.calls.filter(({ argv }) => defined(argv[1]).includes("/pulls/418/files")).length, 1);
 
   for (const prFiles of [
     [],
@@ -2482,12 +2847,16 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
     assert.match(result.lines[0], /cannot tell whether firmware.yml was skipped/);
   }
   const plain = firmware.replace("&not-firmware", "");
+  /** @param {string} text */
   const classify = (text, changedFiles = files) =>
     classifyWorkflow({ event: "pull_request", text }, "main", { changedFiles });
   assert.equal(classify(firmware), "never");
   assert.equal(classify(firmware, [...files, "src/main.c"]), "always");
   assert.equal(classify(plain, ["src/main.c"]), "always");
-  assert.equal(classify(plain, null), "undetermined");
+  assert.equal(
+    classifyWorkflow({ event: "pull_request", text: plain }, "main", { changedFiles: null }),
+    "undetermined",
+  );
   assert.equal(classify(firmware.replace("**.md", "**.m?")), "undetermined");
   assert.equal(classify(firmware.replace("**.md", "**.m?"), ["package.json"]), "never");
   assert.equal(classify(firmware.replace("**.md", "!package.json"), ["package.json"]), "undetermined");
@@ -2495,7 +2864,8 @@ test("an anchored paths-ignore list proves a skip only when every changed file i
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });
 
-test("flow collections below on identify pull request events and filters", () => {
+await test("flow collections below on identify pull request events and filters", () => {
+  /** @param {string} events */
   const classify = (events) =>
     classifyWorkflow({ event: "pull_request", text: `on:\n  ${events}\n` }, "main", { changedFiles: ["README.md"] });
   assert.equal(classify("{pull_request: {paths: ['src/**']}}"), "never");
@@ -2503,7 +2873,7 @@ test("flow collections below on identify pull request events and filters", () =>
   assert.equal(classify("[push, pull_request]"), "always");
 });
 
-test("flow collections below trigger keys preserve branch and path filters", () => {
+await test("flow collections below trigger keys preserve branch and path filters", () => {
   const text = `on:
   pull_request:
     branches: [main]
@@ -2511,6 +2881,10 @@ test("flow collections below trigger keys preserve branch and path filters", () 
       ["src/**", "tools/*.js"]
   workflow_dispatch:
 `;
+  /**
+   * @param {string} base
+   * @param {string} file
+   */
   const classify = (base, file) => classifyWorkflow({ event: "pull_request", text }, base, { changedFiles: [file] });
   assert.equal(classify("main", "README.md"), "never");
   assert.equal(classify("main", "tools/build.js"), "filtered");
@@ -2519,7 +2893,8 @@ test("flow collections below trigger keys preserve branch and path filters", () 
   assert.equal(classifyWorkflow({ event: "pull_request", text: mapping }, "release"), "never");
 });
 
-test("a non-ignored file requires a run only when the base branch is known to match", async () => {
+await test("a non-ignored file requires a run only when the base branch is known to match", async () => {
+  /** @param {string} branch */
   const classify = (branch) =>
     classifyWorkflow(
       { event: "pull_request", text: `on:\n  pull_request:\n    ${branch}\n    paths-ignore: ['docs/**']\n` },
@@ -2534,8 +2909,12 @@ test("a non-ignored file requires a run only when the base branch is known to ma
   assert.equal(classify("branches-ignore: ['ma*']"), "undetermined");
 });
 
-test("Actions limits count files, not names; an old rename path alone cannot require a run", async () => {
-  const check = async (count, change, host = "github.com") => {
+await test("Actions limits count files, not names; an old rename path alone cannot require a run", async () => {
+  /**
+   * @param {number} count
+   * @param {{filename: string, previous_filename: string}} change
+   */
+  const checkFileLimit = async (count, change, host = "github.com") => {
     const result = await watch([
       {
         pullRequest: open({ changedFiles: count, url: `https://${host}/fitchmultz/pi/pull/418` }),
@@ -2548,15 +2927,20 @@ test("Actions limits count files, not names; an old rename path alone cannot req
   };
   const source = { filename: "src/new.c", previous_filename: "src/old.c" };
   const docs = { filename: "docs/new", previous_filename: "docs/old" };
-  assert.equal(await check(3000, source), 5);
-  assert.equal(await check(3001, source), 9);
-  assert.equal(await check(300, source, "github.example.com"), 5);
-  assert.equal(await check(301, source, "github.example.com"), 9);
-  assert.equal(await check(301, docs, "github.example.com"), 0);
+  assert.equal(await checkFileLimit(3000, source), 5);
+  assert.equal(await checkFileLimit(3001, source), 9);
+  assert.equal(await checkFileLimit(300, source, "github.example.com"), 5);
+  assert.equal(await checkFileLimit(301, source, "github.example.com"), 9);
+  assert.equal(await checkFileLimit(301, docs, "github.example.com"), 0);
 });
 
-test("workflow triggers decide whether a push must start a run", async () => {
+await test("workflow triggers decide whether a push must start a run", async () => {
+  /**
+   * @param {string} text
+   * @param {string} base
+   */
   const classify = (text, base) => classifyWorkflow({ event: "pull_request", text }, base);
+  /** @param {string} base */
   const kinds = (base) =>
     Object.fromEntries(Object.entries(PI_WORKFLOWS).map(([name, text]) => [name, classify(text, base)]));
   assert.deepEqual(kinds("main"), {
@@ -2574,7 +2958,8 @@ test("workflow triggers decide whether a push must start a run", async () => {
     "pr-gate.yml": "never",
     "npm-audit.yml": "never",
   });
-  for (const [text, kind] of [
+  /** @type {[string, string][]} */
+  const triggers = [
     ["on: pull_request\n", "always"],
     ["'on': [push, pull_request_target] # every change\n", "never"],
     ["on:\n- push\n- pull_request\njobs: {}\n", "always"],
@@ -2595,8 +2980,10 @@ test("workflow triggers decide whether a push must start a run", async () => {
       "never",
     ],
     ["on: pull_request\njobs:\n  build:\n    steps:\n    - run: |\n        \techo tab\n", "always"],
-  ])
+  ];
+  for (const [text, kind] of triggers) {
     assert.equal(classify(text, "main"), kind, text);
+  }
 
   const unreadable = await watch([
     {
@@ -2611,7 +2998,7 @@ test("workflow triggers decide whether a push must start a run", async () => {
 
 // A watcher started right after a push can read GitHub before the pull request
 // reports the new head, and would judge the previous commit's checks.
-test("--sha distinguishes matching short IDs while a push is still propagating", async () => {
+await test("--sha distinguishes matching short IDs while a push is still propagating", async () => {
   const previous = `${HEAD.slice(0, -1)}0`;
   const stale = { pullRequest: open({ headRefOid: previous }) };
   const landed = { pullRequest: open(), checkRuns: reviewersPassed() };
@@ -2624,7 +3011,7 @@ test("--sha distinguishes matching short IDs while a push is still propagating",
   assert.equal(glance.lines[0], `BLOCKED: not ready; waiting for: ${reason}`);
 });
 
-test("--sha waits for the pushed commit before evaluating anything", async () => {
+await test("--sha waits for the pushed commit before evaluating anything", async () => {
   const stale = {
     pullRequest: open({ headRefOid: OLD }),
     checkRuns: [check(DURABLE, "failure"), check(CURSOR, "success")],
@@ -2678,7 +3065,7 @@ test("--sha waits for the pushed commit before evaluating anything", async () =>
   assert.equal((await watch([{ pullRequest: open() }], { args: ["--sha", "zzzzzzz"] })).code, 64);
 });
 
-test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitHub CLI", async () => {
+await test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitHub CLI", async () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
   const result = await watch([state], {
     repo: "acme/app",
@@ -2688,10 +3075,13 @@ test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitH
   assert.equal(result.code, 0);
   assert.deepEqual(result.gh, ["gh-work"]);
   assert.ok(result.calls.length > 0);
-  assert.ok(result.calls.every((call) => call.env.hasGhToken === false && call.env.hasGithubToken === false));
+  for (const { env } of result.calls) {
+    assert.equal(env.hasGhToken, false);
+    assert.equal(env.hasGithubToken, false);
+  }
 });
 
-test("--required-checks-only settles non-required pending/cancelled checks and fails closed without required checks", async () => {
+await test("--required-checks-only settles non-required pending/cancelled checks and fails closed without required checks", async () => {
   const rules = [
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Depot CI / verify" }] } },
   ];
@@ -2877,7 +3267,7 @@ test("--required-checks-only settles non-required pending/cancelled checks and f
   assert.ok(noRulesPending.lines.includes("expected checks: none declared (required by --required-checks-only)"));
 });
 
-test("unresolved review threads show commit SHA (head vs older) and parsed severity in watch-pr without extra API calls", async () => {
+await test("unresolved review threads show commit SHA (head vs older) and parsed severity in watch-pr without extra API calls", async () => {
   const headThread = richThread({
     id: "PRRT_head",
     path: "app/auth.ts",
@@ -2942,7 +3332,8 @@ test("unresolved review threads show commit SHA (head vs older) and parsed sever
   // Verify only ONE reviewThreads GraphQL query was made (no extra API call).
   const threadQueries = result.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads")));
   assert.equal(threadQueries.length, 1);
-  const queryArg = threadQueries[0].argv.find((arg) => arg.startsWith("query="));
+  const queryArg = defined(threadQueries[0]).argv.find((arg) => arg.startsWith("query="));
+  assert.ok(queryArg !== undefined);
   assert.match(queryArg, /rootComment:comments\(first:1\)/);
   assert.match(queryArg, /comments\(last:20\)/);
   assert.match(queryArg, /totalCount/);
@@ -2950,7 +3341,7 @@ test("unresolved review threads show commit SHA (head vs older) and parsed sever
   assert.match(queryArg, /isOutdated/);
 });
 
-test("pr-threads.mjs lists, replies to, and resolves threads using shared repo routing and env sanitization", async () => {
+await test("pr-threads.mjs lists, replies to, and resolves threads using shared repo routing and env sanitization", async () => {
   const threads = [
     richThread({
       id: "PRRT_open_1",
@@ -3029,14 +3420,15 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
     args: ["418", "--repo", "acme/app", "--list", "--all", "--json"],
   });
   assert.equal(listedJson.code, 0, listedJson.err);
-  const payload = JSON.parse(listedJson.out);
+  const payload = parseObject(listedJson.out);
+  const listedThreads = objects(payload.threads);
   assert.equal(payload.unresolvedCount, 1);
-  assert.equal(payload.threads.length, 2);
-  assert.equal(payload.threads[0].id, "PRRT_open_1");
-  assert.equal(payload.threads[0].severity, "fix-if-cheap");
-  assert.equal(payload.threads[0].databaseId, "2010");
-  assert.equal(payload.threads[1].isResolved, true);
-  assert.equal(payload.threads[1].severity, "nit");
+  assert.equal(listedThreads.length, 2);
+  assert.equal(defined(listedThreads[0]).id, "PRRT_open_1");
+  assert.equal(defined(listedThreads[0]).severity, "fix-if-cheap");
+  assert.equal(defined(listedThreads[0]).databaseId, "2010");
+  assert.equal(defined(listedThreads[1]).isResolved, true);
+  assert.equal(defined(listedThreads[1]).severity, "nit");
 
   // --reply + --resolve works without a PR number, preserves special shell characters in body-file,
   // and routes through gh-work.
@@ -3058,10 +3450,10 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.deepEqual(replied.gh, ["gh-work"]);
   assert.ok(replied.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
   assert.equal(replied.calls.length, 3);
-  assert.ok(replied.calls[0].argv.some((arg) => arg.includes("node(id:$id)")));
-  assert.ok(replied.calls[1].argv.includes("threadId=PRRT_open_1"));
-  assert.ok(replied.calls[1].argv.includes(`body=${replyText}`));
-  assert.ok(replied.calls[2].argv.some((arg) => arg.includes("resolveReviewThread")));
+  assert.ok(defined(replied.calls[0]).argv.some((arg) => arg.includes("node(id:$id)")));
+  assert.ok(defined(replied.calls[1]).argv.includes("threadId=PRRT_open_1"));
+  assert.ok(defined(replied.calls[1]).argv.includes(`body=${replyText}`));
+  assert.ok(defined(replied.calls[2]).argv.some((arg) => arg.includes("resolveReviewThread")));
   assert.match(
     replied.out,
     /^replied: PRRT_open_1 -> https:\/\/github\.com\/example\/repo\/pull\/418#discussion_r999001$/m,
@@ -3137,7 +3529,7 @@ test("pr-threads.mjs lists, replies to, and resolves threads using shared repo r
   assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--list"] })).code, 64);
 });
 
-test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) block watch-pr until replied to", async () => {
+await test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) block watch-pr until replied to", async () => {
   const baseState = {
     pullRequest: open({ author: { login: "fitchmultz" } }),
     checkRuns: [...ciJobs("success"), ...reviewersPassed()],
@@ -3180,9 +3572,9 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
     args: ["418", "--repo", "fitchmultz/pi", "--list", "--json"],
   });
   assert.equal(listedJson.code, 0, listedJson.err);
-  const jsonPayload = JSON.parse(listedJson.out);
+  const jsonPayload = parseObject(listedJson.out);
   assert.equal(jsonPayload.unaddressedCommentCount, 1);
-  assert.equal(jsonPayload.comments[0].attribution, "Grok Bot (PR Review)");
+  assert.equal(defined(objects(jsonPayload.comments)[0]).attribution, "Grok Bot (PR Review)");
 
   // 2. An unrelated author reply (even quoting the flag) does NOT clear an attributed review flag
   //    or become a second flag itself; minimizing the flag (`pr-threads.mjs --resolve IC_...`) clears it.
@@ -3213,7 +3605,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   );
   assert.equal(resolvedFlag.code, 0, resolvedFlag.err);
   assert.match(resolvedFlag.out, /^resolved: IC_grok_1$/m);
-  assert.ok(resolvedFlag.calls[1].argv.some((arg) => arg.includes("minimizeComment")));
+  assert.ok(defined(resolvedFlag.calls[1]).argv.some((arg) => arg.includes("minimizeComment")));
 
   const cleared = await watch([{ ...baseState, issueComments: [{ ...grokComment, isMinimized: true }, quotedReply] }]);
   assert.equal(cleared.code, 0, cleared.out);
@@ -3503,7 +3895,7 @@ test("unaddressed PR conversation comments (Grok Bot flags and human reviewers) 
   assert.match(paginated.out, /Grok Bot \(PR Review\)/);
 });
 
-test("watch-pr starts at 15s by default and clamps explicit intervals to at least 10s", async () => {
+await test("watch-pr starts at 15s by default and clamps explicit intervals to at least 10s", async () => {
   const pending = { pullRequest: open(), checkRuns: [check(DURABLE, null), check(CURSOR, "success")] };
   const ready = { pullRequest: open(), checkRuns: reviewersPassed() };
 
@@ -3521,7 +3913,7 @@ test("watch-pr starts at 15s by default and clamps explicit intervals to at leas
   assert.deepEqual(custom.sleeps, [45_000]);
 });
 
-test("resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply", async () => {
+await test("resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply", async () => {
   const baseState = {
     pullRequest: open({ author: { __typename: "User", login: "fitchmultz" } }),
     checkRuns: [...ciJobs("success"), ...reviewersPassed()],
@@ -3572,6 +3964,13 @@ test("resolved review threads with newer non-author severity or human replies su
     createdAt: "2026-11-20T01:16:00Z",
     outdated: false,
   };
+  /**
+   * @param {string} id
+   * @param {string} path
+   * @param {number} line
+   * @param {unknown[]} comments
+   * @param {{rootComment?: unknown, totalCount?: number}} [options]
+   */
   const makeResolved = (
     id,
     path,
@@ -3624,12 +4023,13 @@ test("resolved review threads with newer non-author severity or human replies su
     args: ["418", "--repo", "fitchmultz/pi", "--list", "--json"],
   });
   assert.equal(listedTarsJson.code, 0, listedTarsJson.err);
-  const tarsJson = JSON.parse(listedTarsJson.out);
+  const tarsJson = parseObject(listedTarsJson.out);
+  const listedThreads = objects(tarsJson.threads);
   assert.equal(tarsJson.unresolvedCount, 0);
   assert.equal(tarsJson.resurfacedCount, 1);
-  assert.equal(tarsJson.threads.length, 1);
-  assert.equal(tarsJson.threads[0].hasNewReply, true);
-  assert.equal(tarsJson.threads[0].latestComment.id, "PRRC_tars_1");
+  assert.equal(listedThreads.length, 1);
+  assert.equal(defined(listedThreads[0]).hasNewReply, true);
+  assert.equal(object(defined(listedThreads[0]).latestComment).id, "PRRC_tars_1");
 
   // Greptile P1 badge reply on a resolved thread also surfaces.
   const greptileThread = makeResolved("PRRT_greptile_resurfaced", "app/auth.ts", 88, [
@@ -3722,7 +4122,7 @@ test("resolved review threads with newer non-author severity or human replies su
   );
 });
 
-test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run URL", async () => {
+await test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run URL", async () => {
   const greptilePass = {
     user: { login: "greptile-apps[bot]" },
     updated_at: "2026-11-10T16:30:56Z",
@@ -3756,7 +4156,7 @@ test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run U
   );
 });
 
-test("--sha follows a newly observed commit when head moves from pre-push A to amended/new commit C", async () => {
+await test("--sha follows a newly observed commit when head moves from pre-push A to amended/new commit C", async () => {
   const REQUESTED_SHA = "13cdff5888888888888888888888888888888888";
   const AMENDED_HEAD = "288112b999999999999999999999999999999999";
   const prePush = {
@@ -3813,9 +4213,9 @@ test("--sha follows a newly observed commit when head moves from pre-push A to a
   );
 });
 
-test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", async () => {
-  const BASE = "readonly-main-followup";
-  const SUFFIXED = `TARS review (${BASE})`;
+await test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", async () => {
+  const stackedBase = "readonly-main-followup";
+  const SUFFIXED = `TARS review (${stackedBase})`;
   const stackedConfig = {
     "*": { gh: "gh-work" },
     "workos/alto": {
@@ -3826,7 +4226,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   const rules = [
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Depot CI / verify" }] } },
   ];
-  const pr = open({ url: "https://github.com/workos/alto/pull/3488", baseRefName: BASE });
+  const pr = open({ url: "https://github.com/workos/alto/pull/3488", baseRefName: stackedBase });
 
   // 1. Passed on suffixed check -> READY.
   const passed = await watch(
@@ -3934,7 +4334,7 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   assert.match(wrongBase.lines[0], /TARS review: not started on abe04d4/);
 });
 
-test("retargeting ignores only an old-base cancellation backed by an active-base reviewer check", async () => {
+await test("retargeting ignores only an old-base cancellation backed by an active-base reviewer check", async () => {
   const rule = { name: "TARS review", check: "TARS review" };
   const config = { "*": { reviewers: [rule] } };
   const oldName = "TARS review (feature)";
@@ -3968,18 +4368,21 @@ test("retargeting ignores only an old-base cancellation backed by an active-base
   }
 });
 
-test("check reviewers cap a missing or stuck check without waiving GitHub-required checks", async () => {
+await test("check reviewers cap a missing or stuck check without waiving GitHub-required checks", async () => {
   const name = "TARS review";
   const rule = { name, check: name, timeoutSeconds: 45 };
   const config = { "*": { reviewers: [rule] } };
+  /** @param {string[]} contexts */
   const branchRequiring = (...contexts) => ({ protection: { required_status_checks: { contexts } } });
   const absent = { pullRequest: open(), branch: branchRequiring(name), checkRuns: [check("lint", "success")] };
   const running = { ...absent, checkRuns: [...absent.checkRuns, check(name, null)] };
   const args = ["--interval", "400", "--timeout", "800"];
-  for (const [pendingReason, snapshot] of [
+  /** @type {[string, typeof absent][]} */
+  const snapshots = [
     ["not started", absent],
     ["running", running],
-  ]) {
+  ];
+  for (const [pendingReason, snapshot] of snapshots) {
     const watched = await watch([snapshot], { config, args });
     assert.equal(watched.code, 9, watched.out);
     assert.match(
@@ -3989,7 +4392,10 @@ test("check reviewers cap a missing or stuck check without waiving GitHub-requir
       ),
     );
     assert.equal(watched.sleeps.length, 1);
-    assert.ok(watched.sleeps[0] > 44_000 && watched.sleeps[0] <= 45_000, JSON.stringify(watched.sleeps));
+    assert.ok(
+      defined(watched.sleeps[0]) > 44_000 && defined(watched.sleeps[0]) <= 45_000,
+      JSON.stringify(watched.sleeps),
+    );
     if (pendingReason === "not started") {
       assert.ok(watched.lines.includes(`expected checks: not registered: 1 required check not reported (${name})`));
     }
@@ -4018,7 +4424,7 @@ test("check reviewers cap a missing or stuck check without waiving GitHub-requir
   assert.match(verdict(untimed)[0], /timed out after 60 s; waiting for: TARS review: not started/);
 });
 
-test("Greptile's excluded-author notice satisfies review and does not block pr-threads", async () => {
+await test("Greptile's excluded-author notice satisfies review and does not block pr-threads", async () => {
   const author = { __typename: "Bot", login: "greptile-apps[bot]" };
   const exclude = "<!-- greptile-status -->\nPR author is in the excluded authors list.";
   const state = {
@@ -4037,20 +4443,27 @@ test("Greptile's excluded-author notice satisfies review and does not block pr-t
   };
   const skipped = await watch([state], { repo: "acme/app", args: ["--once", "--json"] });
   assert.equal(skipped.code, 0, skipped.out);
-  const payload = JSON.parse(skipped.out);
-  assert.deepEqual(payload.reviewers[0], { name: "Greptile", state: "passed", text: "skipped (excluded author)" });
+  const payload = parseObject(skipped.out);
+  assert.deepEqual(objects(payload.reviewers)[0], {
+    name: "Greptile",
+    state: "passed",
+    text: "skipped (excluded author)",
+  });
   assert.deepEqual(payload.unaddressedComments, []);
   const listed = await runThreads([state], { args: ["418", "--repo", "acme/app", "--json"] });
   assert.equal(listed.code, 0, listed.err);
-  assert.equal(JSON.parse(listed.out).unaddressedCommentCount, 0);
+  assert.equal(parseObject(listed.out).unaddressedCommentCount, 0);
 
   const wrongAuthor = await watch(
     [
       {
         ...state,
-        comments: [{ ...state.comments[0], user: { login: "another[bot]" } }],
+        comments: [{ ...defined(state.comments[0]), user: { login: "another[bot]" } }],
         issueComments: [
-          { ...state.issueComments[0], author: { ...state.issueComments[0].author, login: "another[bot]" } },
+          {
+            ...defined(state.issueComments[0]),
+            author: { ...defined(state.issueComments[0]).author, login: "another[bot]" },
+          },
         ],
       },
     ],
@@ -4060,7 +4473,7 @@ test("Greptile's excluded-author notice satisfies review and does not block pr-t
   assert.match(verdict(wrongAuthor)[0], /Greptile: no review found$/);
 });
 
-test("a newer Greptile status supersedes the old score, but quoted status markers do not hide findings", async () => {
+await test("a newer Greptile status supersedes the old score, but quoted status markers do not hide findings", async () => {
   const author = { __typename: "Bot", login: "greptile-apps[bot]" };
   const state = {
     pullRequest: open({ author: { login: "contributor" } }),
@@ -4082,13 +4495,15 @@ test("a newer Greptile status supersedes the old score, but quoted status marker
   assert.equal(waiting.code, 5, waiting.out);
   assert.match(verdict(waiting)[0], /Greptile: review in progress$/);
 
-  for (const [findingAuthor, body] of [
+  /** @type {[typeof author, string][]} */
+  const findings = [
     [
       { __typename: "Bot", login: "another[bot]" },
       "<!-- greptile-status -->\n**blocks · high**: The status marker is quoted above.",
     ],
     [author, "**blocks · high**: This finding quotes `<!-- greptile-status -->`."],
-  ]) {
+  ];
+  for (const [findingAuthor, body] of findings) {
     const blocked = await watch([{ ...state, issueComments: [{ id: "IC_finding", author: findingAuthor, body }] }], {
       repo: "acme/app",
     });
@@ -4097,7 +4512,8 @@ test("a newer Greptile status supersedes the old score, but quoted status marker
   }
 });
 
-test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", async () => {
+await test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", async () => {
+  /** @param {string} sha */
   const greptileOn = (sha, score = "5/5") => ({
     user: { login: "greptile-apps[bot]" },
     updated_at: "2026-11-10T16:30:56Z",
@@ -4126,13 +4542,14 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   assert.equal(onceFresh.code, 5, onceFresh.out);
   assert.equal(onceFresh.lines[0], "BLOCKED: not ready; waiting for: Greptile: no review found");
 
-  const onceFreshJson = JSON.parse(
+  const onceFreshJson = parseObject(
     (await watch([ciGreenStaleGreptile], { repo: "acme/app", args: ["--once", "--json"] })).out,
   );
   assert.equal(onceFreshJson.exitCode, 5);
   assert.equal(onceFreshJson.kind, "blocked");
-  assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").state, "pending");
-  assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").timeoutSeconds, 600);
+  const greptile = defined(objects(onceFreshJson.reviewers).find((r) => r.name === "Greptile"));
+  assert.equal(greptile.state, "pending");
+  assert.equal(greptile.timeoutSeconds, 600);
 
   // Test 3: Greptile signing off within 600s (at poll 5 = 240s) -> READY (exit 0).
   const signedWithinCap = await watch(
@@ -4232,7 +4649,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
   assert.equal(verdict(threadAfterStall)[0], "BLOCKED: 1 unresolved review thread");
 });
 
-test("optionalChecks settles named advisory checks on stacked branches and mergeQueueEntry tracks merge-queue outcomes", async () => {
+await test("optionalChecks settles named advisory checks on stacked branches and mergeQueueEntry tracks merge-queue outcomes", async () => {
   const QUEUE_SHA = "4bb79d38ac92ef62b2d35f24b8a1ec284941db97";
   const altoConfig = {
     "*": { gh: "gh-work" },
@@ -4356,7 +4773,7 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
   assert.equal(verdict(missingEjection)[0], "BLOCKED: ejected from merge queue before merging (queue commit 4bb79d3)");
 });
 
-test("--sha HEAD resolves once from the invoking git worktree and preserves remote-only usage", async (t) => {
+await test("--sha HEAD resolves once from the invoking git worktree and preserves remote-only usage", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-sha-head-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const gitEnv = {
@@ -4368,6 +4785,10 @@ test("--sha HEAD resolves once from the invoking git worktree and preserves remo
     GIT_COMMITTER_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
+  /**
+   * @param {string} cwd
+   * @param {string[]} args
+   */
   const git = (cwd, args) => {
     const res = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", `core.hooksPath=${devNull}`, ...args], {
       cwd,
@@ -4398,7 +4819,7 @@ test("--sha HEAD resolves once from the invoking git worktree and preserves remo
     cwd: repoDir,
   });
   assert.equal(onceJson.code, 5, onceJson.out + onceJson.err);
-  assert.equal(JSON.parse(onceJson.out).expectedHead, localHead);
+  assert.equal(parseObject(onceJson.out).expectedHead, localHead);
 
   const outside = await watch([landed], { args: ["--sha", "HEAD", "--once"], subprocess: true, cwd: nonGitDir });
   assert.equal(outside.code, 64, outside.out + outside.err);
@@ -4413,9 +4834,10 @@ test("--sha HEAD resolves once from the invoking git worktree and preserves remo
   assert.equal((await watch([landed], { args: ["--once"], subprocess: true, cwd: nonGitDir })).code, 0);
 });
 
-test("legacy full --sha sharing short prefix with unchanged head fails fast on poll 2 when absent on GitHub", async () => {
+await test("legacy full --sha sharing short prefix with unchanged head fails fast on poll 2 when absent on GitHub", async () => {
   const synthetic = `${HEAD.slice(0, 10)}${"0".repeat(30)}`;
   const actual = { pullRequest: open(), checkRuns: reviewersPassed() };
+  /** @param {{calls: CliCall[]}} res */
   const objectCalls = (res) =>
     res.calls.filter((c) => c.argv[1] === "graphql" && c.argv.some((a) => a.includes("object(oid:$oid)")));
 

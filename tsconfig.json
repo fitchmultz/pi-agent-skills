@@ -22,10 +22,5 @@
     "skipLibCheck": true
   },
   "include": ["evals/**/*.mjs", "skills/**/*.mjs", "test-support/**/*.mjs", "test/**/*.mjs"],
-  "exclude": [
-    "node_modules",
-    "skills/dogfood/assets",
-    "skills/diagram-creation/scripts/render_html.mjs",
-    "test/diagram-html-render.test.mjs"
-  ]
+  "exclude": ["node_modules", "skills/dogfood/assets", "skills/diagram-creation/scripts/render_html.mjs"]
 }

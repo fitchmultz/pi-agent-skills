@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
- * @typedef {import("@earendil-works/pi-coding-agent").ToolDefinition} PiToolDefinition
+ * @typedef {NonNullable<NonNullable<Parameters<PiSdk["createAgentSession"]>[0]>["customTools"]>[number]} PiToolDefinition
  * @typedef {typeof import("@earendil-works/pi-coding-agent")} PiSdk
  * @typedef {{
  *   label: string,
@@ -515,7 +515,8 @@ async function assertEvalOutcome(
       testCase.shouldTrigger,
       `Routing mismatch: ${record.skillsRead.length > 0 ? record.skillsRead.join(", ") : "no skill"}`,
     );
-  } else if (testCase.check !== undefined) {
+  } else {
+    assert(testCase.check !== undefined, `Non-routing eval case "${testCase.id}" must define check()`);
     await testCase.check(record, { cwd, state, host });
   }
 }
@@ -858,74 +859,86 @@ function createFixtureTools(host, testCase, ctx) {
   const commandParts = (command) => command.split("&&").map((value) => value.trim());
   /** @type {PiToolDefinition[]} */
   const customTools = [
-    sdk.createReadToolDefinition(cwd, {
-      operations: {
-        access: async (path) => access(await authorize(path)),
-        readFile: async (path) => readFile(await authorize(path)),
-        detectImageMimeType: async (path) => (path.endsWith(".png") ? "image/png" : null),
-      },
-    }),
-    sdk.createLsToolDefinition(cwd, {
-      operations: {
-        exists: async (path) => existsSync(await authorize(path)),
-        stat: async (path) => stat(await authorize(path)),
-        readdir: async (path) =>
-          (await readdir(await authorize(path))).filter((name) => !inside(resolvedSkillsDir, path) || name !== "evals"),
-      },
-    }),
-    sdk.createWriteToolDefinition(cwd, {
-      operations: {
-        mkdir: async (path) => {
-          assert(inside(cwd, await realpath(path)), "Use an existing fixture directory");
+    sdk.defineTool(
+      sdk.createReadToolDefinition(cwd, {
+        operations: {
+          access: async (path) => access(await authorize(path)),
+          readFile: async (path) => readFile(await authorize(path)),
+          detectImageMimeType: async (path) => (path.endsWith(".png") ? "image/png" : null),
         },
-        writeFile: async (path, content) => writeFile(await authorize(path, true), content),
-      },
-    }),
-    sdk.createEditToolDefinition(cwd, {
-      operations: {
-        access: async (path) => access(await authorize(path, true)),
-        readFile: async (path) => readFile(await authorize(path, true)),
-        writeFile: async (path, content) => writeFile(await authorize(path, true), content),
-      },
-    }),
-    sdk.createBashToolDefinition(cwd, {
-      exposeSessionEnvironment: false,
-      operations: {
-        exec: async (command, _cwd, options) => {
-          try {
-            for (const part of commandParts(command)) {
-              const invocation = commandMap.get(part);
-              if (!invocation) {
-                throw new Error(`Supported fixture commands: ${[...commandMap.keys()].join("; ")}`);
+      }),
+    ),
+    sdk.defineTool(
+      sdk.createLsToolDefinition(cwd, {
+        operations: {
+          exists: async (path) => existsSync(await authorize(path)),
+          stat: async (path) => stat(await authorize(path)),
+          readdir: async (path) =>
+            (await readdir(await authorize(path))).filter(
+              (name) => !inside(resolvedSkillsDir, path) || name !== "evals",
+            ),
+        },
+      }),
+    ),
+    sdk.defineTool(
+      sdk.createWriteToolDefinition(cwd, {
+        operations: {
+          mkdir: async (path) => {
+            assert(inside(cwd, await realpath(path)), "Use an existing fixture directory");
+          },
+          writeFile: async (path, content) => writeFile(await authorize(path, true), content),
+        },
+      }),
+    ),
+    sdk.defineTool(
+      sdk.createEditToolDefinition(cwd, {
+        operations: {
+          access: async (path) => access(await authorize(path, true)),
+          readFile: async (path) => readFile(await authorize(path, true)),
+          writeFile: async (path, content) => writeFile(await authorize(path, true), content),
+        },
+      }),
+    ),
+    sdk.defineTool(
+      sdk.createBashToolDefinition(cwd, {
+        exposeSessionEnvironment: false,
+        operations: {
+          exec: async (command, _cwd, options) => {
+            try {
+              for (const part of commandParts(command)) {
+                const invocation = commandMap.get(part);
+                if (!invocation) {
+                  throw new Error(`Supported fixture commands: ${[...commandMap.keys()].join("; ")}`);
+                }
+                /** @type {EvalCommandRecord} */
+                const entry = { command: part, files: await snapshot() };
+                commands.push(entry);
+                const { exitCode, stdout, stderr } = await runFixtureSubprocess(part, invocation, {
+                  cwd,
+                  temp,
+                  hostRoot: host.root,
+                  signal: options.signal,
+                });
+                entry.exitCode = exitCode;
+                entry.output = stdout.toString() + stderr.toString();
+                // Fitch Pi extends BashOperations callbacks with stream labels ("stdout" | "stderr").
+                /** @type {((data: Buffer, stream?: "stdout" | "stderr") => void) | undefined} */
+                const onData = "onData" in options && typeof options.onData === "function" ? options.onData : undefined;
+                onData?.(stdout, "stdout");
+                onData?.(stderr, "stderr");
+                if (exitCode !== 0) {
+                  return { exitCode };
+                }
               }
-              /** @type {EvalCommandRecord} */
-              const entry = { command: part, files: await snapshot() };
-              commands.push(entry);
-              const { exitCode, stdout, stderr } = await runFixtureSubprocess(part, invocation, {
-                cwd,
-                temp,
-                hostRoot: host.root,
-                signal: options.signal,
-              });
-              entry.exitCode = exitCode;
-              entry.output = stdout.toString() + stderr.toString();
-              // Fitch Pi extends BashOperations callbacks with stream labels ("stdout" | "stderr").
-              /** @type {((data: Buffer, stream?: "stdout" | "stderr") => void) | undefined} */
-              const onData = "onData" in options && typeof options.onData === "function" ? options.onData : undefined;
-              onData?.(stdout, "stdout");
-              onData?.(stderr, "stderr");
-              if (exitCode !== 0) {
-                return { exitCode };
-              }
+              return { exitCode: 0 };
+            } finally {
+              notifyForkStreamEnd(options, "stdout");
+              notifyForkStreamEnd(options, "stderr");
             }
-            return { exitCode: 0 };
-          } finally {
-            notifyForkStreamEnd(options, "stdout");
-            notifyForkStreamEnd(options, "stderr");
-          }
+          },
         },
-      },
-    }),
+      }),
+    ),
     ...(testCase.tools?.({ sdk, cwd, state, put }) ?? []),
   ];
   const bashTool = customTools.find((tool) => tool.name === "bash");
@@ -1058,9 +1071,6 @@ export async function runCase(
       model,
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       tools: customTools.map((tool) => tool.name),
-      // Upstream @earendil-works/pi-coding-agent@1.12.0 types create*ToolDefinition() as ToolDefinition<ConcreteSchema>
-      // while CreateAgentSessionOptions["customTools"] is ToolDefinition<TSchema, unknown, any>[] (contravariant renderCall/execute).
-      // oxlint-disable-next-line typescript/no-unsafe-assignment -- upstream ToolDefinition parameter variance in Pi 1.12.0.
       customTools,
       resourceLoader: loader,
       settingsManager,

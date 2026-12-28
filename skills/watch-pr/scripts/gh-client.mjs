@@ -203,16 +203,25 @@ export function sanitizedEnv(baseEnv = process.env, { host } = {}) {
 /**
  * Finish in-flight reads together before deciding whether and when to poll again.
  * @template {readonly unknown[] | []} T
+ * @overload
  * @param {T} reads
  * @returns {Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }>}
+ */
+/**
+ * @param {readonly unknown[]} reads
+ * @returns {Promise<unknown[]>}
  */
 export async function readTogether(reads) {
   const results = await Promise.allSettled(reads);
   /** @type {unknown[]} */
   const errors = [];
+  /** @type {unknown[]} */
+  const fulfilled = [];
   for (const result of results) {
     if (result.status === "rejected") {
       errors.push(result.reason);
+    } else {
+      fulfilled.push(result.value);
     }
   }
   if (errors.length > 0) {
@@ -232,10 +241,7 @@ export async function readTogether(reads) {
     const chosen = terminal ?? latestLimit ?? auth ?? errors[0];
     throw chosen instanceof Error ? chosen : new Error(String(chosen));
   }
-  /** @type {unknown} */
-  const fulfilled = results.map((result) => (result.status === "fulfilled" ? result.value : undefined));
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every settled entry is fulfilled when errors is empty.
-  return /** @type {{ -readonly [P in keyof T]: Awaited<T[P]> }} */ (fulfilled);
+  return fulfilled;
 }
 
 /**

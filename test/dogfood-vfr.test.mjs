@@ -9,16 +9,73 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills/dogfood/scripts/vfr.py");
 const pythonCommand = process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
-const python = spawnSync(pythonCommand, ["-c", "import sys; print(sys.executable)"], {
+const pythonProbe = spawnSync(pythonCommand, ["-c", "import sys; print(sys.executable)"], {
   encoding: "utf8",
-}).stdout?.trim();
-assert.ok(python, "Python 3 is required for dogfood tests");
+});
+const python =
+  pythonProbe.error === undefined && typeof pythonProbe.stdout === "string" ? pythonProbe.stdout.trim() : "";
+assert.ok(python.length > 0, "Python 3 is required for dogfood tests");
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {string} stdout
+ * @returns {Record<string, unknown>}
+ */
+function parseJsonObject(stdout) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(stdout);
+  assert.ok(isRecord(parsed), "Expected JSON object output");
+  return parsed;
+}
+
+/**
+ * @param {string} stdout
+ */
+function parseDoctorReport(stdout) {
+  const parsed = parseJsonObject(stdout);
+  assert.equal(typeof parsed.ok, "boolean");
+  assert.ok(Array.isArray(parsed.errors), "doctor report must include errors array");
+  const errors = parsed.errors.map((entry) => {
+    assert.ok(isRecord(entry) && typeof entry.name === "string" && typeof entry.detail === "string");
+    return { name: entry.name, detail: entry.detail };
+  });
+  return { ok: parsed.ok, errors };
+}
+
+/**
+ * @param {string} stdout
+ */
+function parseValidateReport(stdout) {
+  const parsed = parseJsonObject(stdout);
+  assert.equal(typeof parsed.ok, "boolean");
+  assert.ok(Array.isArray(parsed.errors) && parsed.errors.every((item) => typeof item === "string"));
+  assert.ok(isRecord(parsed.counts) && typeof parsed.counts.contact_sheets === "number");
+  assert.ok(isRecord(parsed.evidence_readiness) && typeof parsed.evidence_readiness.status === "string");
+  return {
+    raw: parsed,
+    ok: parsed.ok,
+    errors: parsed.errors,
+    counts: { contact_sheets: parsed.counts.contact_sheets },
+    evidence_readiness: { status: parsed.evidence_readiness.status },
+  };
+}
+
+/**
+ * @param {readonly string[]} args
+ * @param {NodeJS.ProcessEnv} [env]
+ */
 function run(args, env = process.env) {
   return spawnSync(python, [script, ...args], { encoding: "utf8", env });
 }
 
-test("video analysis flags all-blank recordings while preserving startup suppression", () => {
+await test("video analysis flags all-blank recordings while preserving startup suppression", () => {
   const result = spawnSync(
     python,
     [
@@ -57,7 +114,7 @@ for mean, kind in [(255, "white_blank"), (0, "black_blank")]:
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("video analysis frame reader decodes sequentially without random seeks, with indexed actions and cached fonts", () => {
+await test("video analysis frame reader decodes sequentially without random seeks, with indexed actions and cached fonts", () => {
   const result = spawnSync(
     python,
     [
@@ -159,7 +216,7 @@ const hasCv2AndFfmpeg =
   spawnSync(python, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
   spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).status === 0;
 
-test(
+await test(
   "video analysis extracts exact keyframes on variable-frame-rate MP4",
   { skip: hasCv2AndFfmpeg ? false : "ffmpeg and opencv-python-headless/numpy/pillow required" },
   () => {
@@ -272,7 +329,7 @@ assert not np.array_equal(during, jpeg_roundtrip(decoded[target + 1])), target
   },
 );
 
-test("vfr port polling uses a 25ms interval", () => {
+await test("vfr port polling uses a 25ms interval", () => {
   const result = spawnSync(
     python,
     [
@@ -332,13 +389,13 @@ function fixture() {
   return runDir;
 }
 
-test("doctor fails before recording when ffmpeg is unavailable", () => {
+await test("doctor fails before recording when ffmpeg is unavailable", () => {
   const emptyPath = mkdtempSync(path.join(tmpdir(), "dogfood-path-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   try {
     const result = run(["doctor", "--json", "--run-dir", probe], { ...process.env, PATH: emptyPath });
     assert.equal(result.status, 2);
-    const report = JSON.parse(result.stdout);
+    const report = parseDoctorReport(result.stdout);
     assert.equal(report.ok, false);
     assert(report.errors.some(({ name }) => name === "ffmpeg"));
   } finally {
@@ -347,7 +404,7 @@ test("doctor fails before recording when ffmpeg is unavailable", () => {
   }
 });
 
-test("doctor rejects an ffmpeg executable that cannot run", { skip: process.platform === "win32" }, () => {
+await test("doctor rejects an ffmpeg executable that cannot run", { skip: process.platform === "win32" }, () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -356,7 +413,7 @@ test("doctor rejects an ffmpeg executable that cannot run", { skip: process.plat
   try {
     const result = run(["doctor", "--json", "--run-dir", probe], { ...process.env, PATH: bin });
     assert.equal(result.status, 2);
-    const report = JSON.parse(result.stdout);
+    const report = parseDoctorReport(result.stdout);
     assert.equal(report.ok, false);
     assert(report.errors.some(({ name, detail }) => name === "ffmpeg" && detail.includes("exit 127")));
   } finally {
@@ -365,7 +422,7 @@ test("doctor rejects an ffmpeg executable that cannot run", { skip: process.plat
   }
 });
 
-test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform === "win32" }, () => {
+await test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform === "win32" }, () => {
   const bin = mkdtempSync(path.join(tmpdir(), "dogfood-bin-"));
   const probe = mkdtempSync(path.join(tmpdir(), "dogfood-probe-"));
   const ffmpeg = path.join(bin, "ffmpeg");
@@ -377,7 +434,7 @@ test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform
   try {
     const result = run(["doctor", "--json", "--run-dir", probe], { ...process.env, PATH: bin });
     assert.equal(result.status, 2);
-    const report = JSON.parse(result.stdout);
+    const report = parseDoctorReport(result.stdout);
     assert(report.errors.some(({ name, detail }) => name === "ffmpeg" && detail.includes("-fps_mode")));
   } finally {
     rmSync(bin, { recursive: true, force: true });
@@ -385,7 +442,7 @@ test("doctor rejects ffmpeg without -fps_mode support", { skip: process.platform
   }
 });
 
-test(
+await test(
   "failed contact-sheet retry preserves earlier images; validation needs no telemetry",
   { skip: process.platform === "win32" },
   () => {
@@ -411,7 +468,7 @@ printf jpg > "\${output%/*}/contact_ffmpeg_001.jpg"
     try {
       const contact = run(["contact-sheet", runDir], { ...process.env, PATH: bin });
       assert.equal(contact.status, 0, contact.stderr);
-      assert.deepEqual(JSON.parse(contact.stdout).contactSheets, [expected]);
+      assert.deepEqual(parseJsonObject(contact.stdout).contactSheets, [expected]);
 
       const failed = run(["contact-sheet", runDir], { ...process.env, PATH: bin, MOCK_FFMPEG_FAIL: "1" });
       assert.equal(failed.status, 2);
@@ -420,23 +477,27 @@ printf jpg > "\${output%/*}/contact_ffmpeg_001.jpg"
 
       const valid = run(["validate", runDir]);
       assert.equal(valid.status, 0, valid.stderr);
-      const report = JSON.parse(valid.stdout);
+      const report = parseValidateReport(valid.stdout);
       assert.equal(report.ok, true);
       assert.deepEqual(report.errors, []);
       assert.equal(report.counts.contact_sheets, 1);
       assert.equal(report.evidence_readiness.status, "ready");
-      assert.equal("confidence" in report, false);
+      assert.equal("confidence" in report.raw, false);
 
       rmSync(expected);
       const invalid = run(["validate", runDir]);
       assert.equal(invalid.status, 2);
-      assert(JSON.parse(invalid.stdout).errors.some((error) => error.includes("no nonempty regular contact sheets")));
+      assert(
+        parseValidateReport(invalid.stdout).errors.some((error) =>
+          error.includes("no nonempty regular contact sheets"),
+        ),
+      );
 
       writeFileSync(expected, "");
       writeFileSync(path.join(runDir, "frames/render-check.png"), "");
       const empty = run(["validate", runDir]);
       assert.equal(empty.status, 2);
-      const emptyReport = JSON.parse(empty.stdout);
+      const emptyReport = parseValidateReport(empty.stdout);
       assert(emptyReport.errors.some((error) => error.includes("nonempty regular file: render-check")));
       assert(emptyReport.errors.some((error) => error.includes("no nonempty regular contact sheets")));
     } finally {

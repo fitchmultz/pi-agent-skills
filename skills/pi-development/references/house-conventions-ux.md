@@ -52,11 +52,11 @@ This row applies to a call part with two forms, to a result part, and to a messa
 
 Choose the surface by who must read the text:
 
-| Who reads it | Use |
-| --- | --- |
-| The person, now. It can scroll away. | `ctx.ui.notify` |
-| The person, later too. The model must not read it. | `pi.appendEntry` with `pi.registerEntryRenderer` |
-| The model too | `pi.sendMessage`. The model reads it again with every later request. |
+| Who reads it                                       | Use                                                                  |
+| -------------------------------------------------- | -------------------------------------------------------------------- |
+| The person, now. It can scroll away.               | `ctx.ui.notify`                                                      |
+| The person, later too. The model must not read it. | `pi.appendEntry` with `pi.registerEntryRenderer`                     |
+| The model too                                      | `pi.sendMessage`. The model reads it again with every later request. |
 
 - `content` must read well alone. The model reads it, the default card shows it, and an export shows it. An export does not call your renderer.
 - The default card and every export show `customType` as `[customType]`. The naming rule is in [State](house-conventions-tool-contract.md#state).
@@ -130,7 +130,7 @@ Pi puts all status segments on one line, sorted by key and joined by one space, 
 - When Pi has a binding id for the action (`tui.select.up`, `tui.select.confirm`, `tui.select.cancel`, `app.tools.expand`), match with `keybindings.matches(data, id)`. Do not compare with a literal key.
 - Name a key with the function that Pi gives you: `context.keyHint` and `context.keyText` in a tool renderer, `options.keyHint` and `options.keyText` in a message or entry renderer, `keybindings.getKeys(id)` in a custom view. Do not import `keyHint` from the Pi package.
 - A key that only your view has: match the literal and show it with `rawKeyHint("ctrl+d", "delete")`.
-- A hint is `<key> <what it does>` in lower case: `enter select`, `esc cancel`. Join the hints of one row with ` · `. The row is `muted` or `dim`.
+- A hint is `<key> <what it does>` in lower case. Join hints in a row with a middle dot and one space on each side (`" · "`), as in `enter select · esc cancel`. The row is `muted` or `dim`.
 - Each global shortcut has a command for the same action, is configurable, and can be turned off. Do not take a key that Pi reserves.
 - Each action that a click starts also has a key.
 - Every scrollable or selectable list, picker, dialog, or overlay handles wheel and touch scrolling anywhere inside its box without scrolling the transcript. For selectable rows, use `SelectList`-style taps: press to highlight, click to activate once. See [Actionable hints and mouse input](tui-input-mouse.md#actionable-hints-and-mouse-input).
@@ -152,19 +152,19 @@ Pi puts all status segments on one line, sorted by key and joined by one space, 
 
 Use one word for one thing in notices, cards, command descriptions, tool descriptions, and documents.
 
-| Say | For | Do not say |
-| --- | --- | --- |
-| `session` | A Pi conversation and its saved file | `conversation`, `thread`, except as the term of another product |
-| `context window` | What the model reads in one request | |
-| `compaction` | Pi replaces older messages with a summary | `rollover` |
-| `rollover` | Posthorse starts a new context window and keeps the recent messages, with no summary | `compaction` |
-| `child` | A session that another session started | `subagent` |
-| `child run` | One saved delegated lifecycle managed by `agent_runs` | `subagent run`, `job`, `task` |
-| `run` | One execution of a workflow or a script | `job` for a new feature |
-| `interactive mode` | Pi in the terminal with its full UI (`ctx.mode === "tui"`) | `TUI mode`, `interactive TUI`, `terminal UI`, `interactive UI` |
-| `cancelled` | Stopped before the end | `canceled` |
-| `to expand`, `to collapse` | The two card hints | `show details`, `for more` |
-| `on`, `off` | The state of a switch | `enabled`, `disabled`, `ON`, `OFF`, `shown`, `hidden` |
+| Say                        | For                                                                                  | Do not say                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `session`                  | A Pi conversation and its saved file                                                 | `conversation`, `thread`, except as the term of another product |
+| `context window`           | What the model reads in one request                                                  |                                                                 |
+| `compaction`               | Pi replaces older messages with a summary                                            | `rollover`                                                      |
+| `rollover`                 | Posthorse starts a new context window and keeps the recent messages, with no summary | `compaction`                                                    |
+| `child`                    | A session that another session started                                               | `subagent`                                                      |
+| `child run`                | One saved delegated lifecycle managed by `agent_runs`                                | `subagent run`, `job`, `task`                                   |
+| `run`                      | One execution of a workflow or a script                                              | `job` for a new feature                                         |
+| `interactive mode`         | Pi in the terminal with its full UI (`ctx.mode === "tui"`)                           | `TUI mode`, `interactive TUI`, `terminal UI`, `interactive UI`  |
+| `cancelled`                | Stopped before the end                                                               | `canceled`                                                      |
+| `to expand`, `to collapse` | The two card hints                                                                   | `show details`, `for more`                                      |
+| `on`, `off`                | The state of a switch                                                                | `enabled`, `disabled`, `ON`, `OFF`, `shown`, `hidden`           |
 
 `job` stays where it ships: `pi-oracle` and the fork's background commands. `pi-subagents` stays the name of the package.
 
@@ -173,27 +173,27 @@ Use one word for one thing in notices, cards, command descriptions, tool descrip
 - Take every color and style from the `theme` that Pi gives you: `theme.fg`, `theme.bg`, `theme.bold`, `theme.italic`, `theme.inverse`. Never write an escape code for a color or a style.
 - Use no emoji: not in a card, not in the status line, and not in text that the model reads.
 
-| Token | Use it for |
-| --- | --- |
-| `toolTitle` with bold | The name of the tool on a card |
-| `accent` | The target of a call; the selected row in a list |
-| `toolOutput` | Output text in a result |
-| `muted` | Secondary text: arguments, counts, the hint row |
-| `dim` | The least important text: status segments, separators, metadata |
-| `success` | `✓` and the word for a finished state |
-| `warning` | A running state; a caveat |
-| `error` | `✗` and error text |
-| `customMessageLabel` with bold, `customMessageBg`, `customMessageText` | The heading, the background, and the text of a message card |
+| Token                                                                  | Use it for                                                      |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `toolTitle` with bold                                                  | The name of the tool on a card                                  |
+| `accent`                                                               | The target of a call; the selected row in a list                |
+| `toolOutput`                                                           | Output text in a result                                         |
+| `muted`                                                                | Secondary text: arguments, counts, the hint row                 |
+| `dim`                                                                  | The least important text: status segments, separators, metadata |
+| `success`                                                              | `✓` and the word for a finished state                           |
+| `warning`                                                              | A running state; a caveat                                       |
+| `error`                                                                | `✗` and error text                                              |
+| `customMessageLabel` with bold, `customMessageBg`, `customMessageText` | The heading, the background, and the text of a message card     |
 
-| Symbol | Meaning | Color |
-| --- | --- | --- |
-| `✓` | Done | `success` |
-| `✗` | Failed | `error` |
-| `…` | Running; or text was cut | `warning` when it is a state |
-| `⊘` | Cancelled | `muted` |
-| `▸`, `▾` | Collapsed heading, expanded heading | The color of the heading |
-| `○`, `◉` | Not selected, selected | `muted`, `accent` |
-| ` · ` | Separator in one row | `dim` or `muted` |
+| Symbol   | Meaning                                                              | Color                        |
+| -------- | -------------------------------------------------------------------- | ---------------------------- |
+| `✓`      | Done                                                                 | `success`                    |
+| `✗`      | Failed                                                               | `error`                      |
+| `…`      | Running; or text was cut                                             | `warning` when it is a state |
+| `⊘`      | Cancelled                                                            | `muted`                      |
+| `▸`, `▾` | Collapsed heading, expanded heading                                  | The color of the heading     |
+| `○`, `◉` | Not selected, selected                                               | `muted`, `accent`            |
+| `" · "`  | Separate hints in a row with a middle dot and one space on each side | `dim` or `muted`             |
 
 Use no other marker for these meanings.
 
