@@ -21,7 +21,7 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 
 ## Choose your host
 
-The same 13 skills are available across three hosts on both distributions: each host offers 9 skills to the model and keeps `code-smells`, `handoff`, `lyrics`, and `ux-review` available by explicit request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
+The same 13 skills are available across three hosts on both distributions: each host offers 9 skills to the model and keeps `code-smells`, `handoff`, `lyrics`, and `ux-review` available by explicit request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls, a plain handoff prompt, or explicit `handoff` invocation via `@handoff` on Roam or `expandBundledSkill("handoff", ...).text` on Durable.)
 
 | Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                                                |
 | ---------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
