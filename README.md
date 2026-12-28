@@ -33,7 +33,7 @@ The same 13 skills are available across three hosts on both distributions: each 
 
 Roam requires Node.js 26.15.1 or later and doesn't read `package.json#pi.skills`.
 
-**Fitch Pi Roam (plugin):** This package ships a standalone Roam plugin (`chord.plugins: ["roam"]`, plugin `fitchmultz.skills`) that registers all 13 skills and their 93 companion files through `PluginSkills` on both the server and the session worker. Install directly from Git (or use **Add plugin** on Roam's **Plugins** page with `git:github.com/fitchmultz/pi-agent-skills` and enable `fitchmultz.skills`):
+**Fitch Pi Roam (plugin):** This package ships a standalone Roam plugin (`chord.plugins: ["roam"]`, plugin `fitchmultz.skills`) that registers all 13 skills and their 93 companion files through `PluginSkills` on both the server and the session worker. On Fitch Pi Roam with `fitchmultz/pi#888` (which strips `.npmrc` from staged Git copies), install directly from Git (or use **Add plugin** on Roam's **Plugins** page with `git:github.com/fitchmultz/pi-agent-skills` and enable `fitchmultz.skills`); earlier Fitch Pi Roam builds with `PluginSkills` can install from a local checkout instead:
 
 ```sh
 pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills
@@ -43,7 +43,7 @@ pi-roam plugin install /path/to/pi-agent-skills
 
 Start-screen and session `@` pickers then surface every skill (including manual-only `@lyrics`), and the worker materializes `SKILL.md` and companion files on the conversation's machine on demand. Enabled project and home filesystem skills take precedence over a bundled plugin skill of the same name; disabling filesystem switches keeps the plugin skills active. Node scripts, tooling, or custom Node setups that want the bundled `PluginSkill[]` data directly can import `loadBundledPluginSkills()` from `@fitchmultz/pi-agent-skills/roam` (do not import `./roam` inside a Roam plugin facet because it resolves `skills/` via `import.meta.url`, which Chord's facet loader refuses).
 
-**Official Pi Roam 1.12.0 (machine-local install):** Official Pi Roam 1.12.0 has no `PluginSkills` registry, so the Roam plugin degrades to a clean no-op there. From a checkout of this repository on the machine where the conversation runs, install into `~/.config/pi/skills`:
+**Official Pi Roam 1.12.0 (machine-local install):** Official Pi Roam 1.12.0 does not include `PluginSkills` or the Fitch Pi `.npmrc` staging fix (`fitchmultz/pi#888`), so `pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills` is refused (due to the repository's root `.npmrc`) and a local plugin install degrades to a clean no-op. From a checkout of this repository on the machine where the conversation runs, install into `~/.config/pi/skills`:
 
 ```sh
 npm run install:roam
