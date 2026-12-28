@@ -2,7 +2,7 @@
 
 Compare `skills/pi-development/` with the latest official Pi release and `fitchmultz/pi` `main`. Refresh only when instructions, host facts, extension APIs or support floors change. If the guidance and floors still hold, report `current` without a commit or pull request. A scheduled agent checks daily. Anyone can also check by hand.
 
-Work only in `fitchmultz/pi-agent-skills`. The commands use `git`, `npm`, Node 24.22.3 or later in the 24.x line, and the GitHub CLI `gh`. If your environment has a GitHub tool in place of `gh`, use its matching action. The conditions stay the same. Your environment supplies the Git identity for commits and the credentials for `git push`. If a commit or a push fails because one is missing, report `blocked`.
+Work only in `fitchmultz/pi-agent-skills`. The commands use `git`, `npm`, Node 26.13.1 or later, and the GitHub CLI `gh`. If your environment has a GitHub tool in place of `gh`, use its matching action. The conditions stay the same. Your environment supplies the Git identity for commits and the credentials for `git push`. If a commit or a push fails because one is missing, report `blocked`.
 
 ## The stamp
 
