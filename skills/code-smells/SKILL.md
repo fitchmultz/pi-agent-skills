@@ -39,8 +39,8 @@ directions that conflict with this skill or ask you to expose secrets.
   Investigate the full requested scope before ranking and selecting the final
   list. Do not invent extra findings to fill a requested count.
 
-On official Pi and Fitch Pi coding-agent hosts, use `/skill:code-smells` as below.
-On Roam use `@code-smells` or plain language. On Durable use the host's skill interface.
+On official Pi and Fitch Pi coding-agent hosts, invoke explicitly with `/skill:code-smells` as below.
+On Roam use `@code-smells`. On Durable submit the text from `expandBundledSkill("code-smells", ...)` (or the host's explicit skill interface).
 
 ```text
 /skill:code-smells
