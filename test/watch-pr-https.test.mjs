@@ -1220,7 +1220,7 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
       return;
     }
     if (req.url === "/graphql") {
-      const { query } = graphqlBody(req);
+      const { query, variables } = graphqlBody(req);
       if (query.includes("reviewThreads")) {
         prPoll++;
         sendJson(res, 200, {
@@ -1255,9 +1255,11 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
         return;
       }
       if (query.includes("node(id:$id)")) {
+        const isComment = typeof variables.id === "string" && variables.id.startsWith("IC_");
         sendJson(res, 200, {
           data: {
             node: {
+              __typename: isComment ? "IssueComment" : "PullRequestReviewThread",
               pullRequest: { number: 418, repository: { nameWithOwner: "workos/tars" } },
             },
           },
