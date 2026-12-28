@@ -10,20 +10,34 @@ import { findPackageJSON } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { companionDir, packageDir as installedPackageDir } from "../test-support/verify-6cell-matrix.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const skillDir = "skills/pi-development";
 const sdk = "@earendil-works/pi-coding-agent";
+const durable = "@earendil-works/pi-durable";
+const roam = "@earendil-works/pi-roam";
+// The fork imports Durable and Chord helpers. Neither is part of the coding-agent API.
+const codingDependencies = new Set([
+  "@earendil-works/pi-agent-core",
+  "@earendil-works/pi-ai",
+  "@earendil-works/pi-tui",
+  "@earendil-works/pi-codemode",
+  "@earendil-works/pi-mcp",
+  "@earendil-works/pi-schema",
+  "@earendil-works/pi-telemetry",
+  "typebox",
+]);
 const self = "test/pi-development-facts.test.mjs";
 const procedure = 'docs/refreshing-pi-development.md ("Facts that npm test checks")';
 
 // Written directly after the closing backtick of a code span, with no space. It states that official
 // Pi does not have the last part of the span: the last name of a dotted path, or the heading of a
-// documentation link. One marked mention marks the fact in the whole skill.
+// documentation link. One marked mention marks the fact throughout that runtime's scope.
 const forkOnlyMark = "<!-- fork-only -->";
 
-// Names in code spans that no Pi package holds. A name that the selected host does not have fails
-// until the skill line is corrected, the fork-only mark is added, or the name is listed here.
+// External names and explicit absences. A coding-agent removal (e.g. Session) is not an
+// exemption for the same name in a Durable declaration.
 const notHostNames = new Map(
   [
     {
@@ -31,6 +45,7 @@ const notHostNames = new Map(
       names: ["change_dir", "ask_question", "agent_runs", "load_subagent"],
     },
     {
+      scope: "coding",
       why: "the skill says that neither host has it, or that pi-agent-core no longer exports it",
       names: [
         "discover_tools",
@@ -94,6 +109,11 @@ const notHostNames = new Map(
       why: "names that Bash, Docker, npm, and Node own",
       names: ["BASH_ENV", "DOCKER_HOST", "NPM_TOKEN", "StringDecoder", "Dockerfile"],
     },
+    {
+      scope: "durable",
+      why: "the standalone Cloudflare app and its agents SDK, not Pi packages",
+      names: ["setup_skills", "PiHarness"],
+    },
     { why: "words that name a spelling style or stand for a value", names: ["snake_case", "camelCase", "vX"] },
     {
       why: "documents of the owner's package repositories and of fitchmultz/.github, not of Pi",
@@ -106,7 +126,7 @@ const notHostNames = new Map(
         "docs/npm-releases.md",
       ],
     },
-  ].flatMap(({ why, names }) => names.map((name) => [name, why])),
+  ].flatMap(({ why, names, scope }) => names.map((name) => [name, { why, scope }])),
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -117,7 +137,8 @@ const notHostNames = new Map(
  * @typedef {{ kind: "subpath", key: string, packageName: string, subpath: string, text: string }} SubpathFact
  * @typedef {{ kind: "doc" | "schema" | "name", key: string, text: string }} GeneralFact
  * @typedef {SubpathFact | GeneralFact} RawFact
- * @typedef {RawFact & { mentions: string[], marked: string[] }} SkillFact
+ * @typedef {"coding" | "durable" | "roam"} Scope
+ * @typedef {RawFact & { scope: Scope, mentions: string[], marked: string[] }} SkillFact
  * @typedef {{ flavor: "official" | "fork", packageDir: string, version: string, title: string, selectedBy: string }} SelectedHost
  * @typedef {{
  *   name: string,
@@ -258,12 +279,11 @@ const slug = (heading) =>
     .replaceAll(" ", "-");
 
 /**
- * Everything the check compares the skill with: what the host package and its Pi dependencies ship.
- * @param {SelectedHost} selected
+ * @param {Scope} scope
+ * @param {string} packageDir
  * @returns {HostFacts}
  */
-function readHost({ packageDir }) {
-  // The coding agent, every @earendil-works package it depends on, and the TypeBox it bundles.
+function readHost(scope, packageDir) {
   /** @type {Map<string, HostPackage>} */
   const packages = new Map();
   /** @param {string} dir */
@@ -274,15 +294,17 @@ function readHost({ packageDir }) {
     }
     packages.set(manifest.name, { dir, manifest });
     for (const name of Object.keys(manifest.dependencies ?? {})) {
-      if (!name.startsWith("@earendil-works/") && name !== "typebox") {
+      if (scope === "coding" ? !codingDependencies.has(name) : !name.startsWith("@earendil-works/")) {
         continue;
       }
       const found = findPackageJSON(name, pathToFileURL(path.join(dir, "package.json")));
       assert.ok(found !== undefined, `${manifest.name} depends on ${name}, which is not installed beside ${dir}`);
-      visit(path.dirname(found));
+      visit(realpathSync(path.dirname(found)));
     }
   };
   visit(packageDir);
+  const expected = { coding: sdk, durable, roam }[scope];
+  assert.ok(packages.has(expected), `Expected ${expected} in ${packageDir}`);
 
   /** @type {Set<string>} */
   const declared = new Set();
@@ -293,14 +315,15 @@ function readHost({ packageDir }) {
   let declarationFiles = 0;
   let codeFiles = 0;
   for (const [name, { dir }] of packages) {
-    for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+    const source = name === roam ? path.join(dir, "dist") : dir;
+    for (const file of readdirSync(source, { recursive: true, encoding: "utf8" })) {
       // Bundles repeat the modules beside them and add third-party code.
       if (/(^|[\\/])(node_modules|bundle|bun)[\\/]/.test(file)) {
         continue;
       }
       if (/\.d\.[mc]?ts$/.test(file)) {
         declarationFiles += 1;
-        const text = readFileSync(path.join(dir, file), "utf8")
+        const text = readFileSync(path.join(source, file), "utf8")
           .replace(/\/\*[\s\S]*?\*\//g, " ")
           .replace(/(^|[^:])\/\/.*$/gm, "$1");
         for (const [found] of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
@@ -310,7 +333,7 @@ function readHost({ packageDir }) {
         // Code holds what declarations do not: tool names and wire values as whole quoted strings,
         // and environment variables and constants as upper-case identifiers.
         codeFiles += 1;
-        for (const [, , string, constant] of readFileSync(path.join(dir, file), "utf8").matchAll(
+        for (const [, , string, constant] of readFileSync(path.join(source, file), "utf8").matchAll(
           /(["'])([A-Za-z_]\w*)\1|\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g,
         )) {
           if (string !== undefined && string !== "") {
@@ -375,7 +398,7 @@ function readHost({ packageDir }) {
     name: `a name: as an identifier in ${declarationFiles} declaration files, or as a whole quoted string or an upper-case identifier in ${codeFiles} JavaScript files, of ${[...packages.keys()].join(", ")} (resolved from ${packageDir}); or as a property name in ${path.join(schemaDir, "*.schema.json")}`,
     doc: `a documentation file or heading: in ${docsDir} (${docs.size} files)`,
     schema: `a schema file: in ${schemaDir} (${schemaFiles.length} files)`,
-    subpath: "a public subpath: in the selected package's package.json exports",
+    subpath: `a public subpath: in package.json exports of ${[...packages.keys()].join(", ")}`,
   };
   return {
     packages,
@@ -423,6 +446,33 @@ function heldNameAs(host, key) {
 }
 
 /**
+ * Exact keys (including null) win over patterns. Roam's facet-specific patterns beat ./v1/*;
+ * an arbitrary plugin name matches both but must also have a built target.
+ * @param {HostPackage} pkg
+ * @param {string} subpath
+ */
+function exportsSubpath({ dir, manifest }, subpath) {
+  const entries = manifest.exports;
+  if (entries === undefined) {
+    return false;
+  }
+  if (Object.hasOwn(entries, subpath)) {
+    return entries[subpath] !== null && entries[subpath] !== undefined;
+  }
+  const pattern = Object.keys(entries)
+    .filter((key) => key.endsWith("/*") && subpath.startsWith(key.slice(0, -1)) && subpath.length >= key.length)
+    .sort((a, b) => b.length - a.length)[0];
+  if (pattern === undefined) {
+    return false;
+  }
+  const target = entries[pattern];
+  const file = isRecord(target) ? (target.import ?? target.default) : target;
+  return (
+    typeof file === "string" && existsSync(path.join(dir, file.replaceAll("*", subpath.slice(pattern.length - 1))))
+  );
+}
+
+/**
  * The kind of fact that the host holds `fact` as; undefined when the host does not have it.
  * @param {HostFacts} host
  * @param {RawFact} fact
@@ -430,10 +480,8 @@ function heldNameAs(host, key) {
  */
 function heldAs(host, fact) {
   if (fact.kind === "subpath") {
-    const exportsMap = host.packages.get(fact.packageName)?.manifest.exports;
-    const target =
-      exportsMap !== undefined && Object.hasOwn(exportsMap, fact.subpath) ? exportsMap[fact.subpath] : undefined;
-    return target !== undefined && target !== null ? "package subpath" : undefined;
+    const pkg = host.packages.get(fact.packageName);
+    return pkg !== undefined && exportsSubpath(pkg, fact.subpath) ? "package subpath" : undefined;
   }
   const { kind, key } = fact;
   if (kind === "schema") {
@@ -474,7 +522,7 @@ const distinctive = (name) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name)
  * @returns {{ facts: RawFact[], markable?: RawFact | undefined }}
  */
 function citedFacts(span) {
-  const entry = /^(@earendil-works\/pi-(?:coding-agent|tui))(\/[\w./-]+)$/.exec(span);
+  const entry = /^(@earendil-works\/(?:pi-(?:coding-agent|tui|durable|roam)|chord))(\/[\w./-]+)$/.exec(span);
   if (entry !== null && entry[1] !== undefined && entry[2] !== undefined) {
     /** @type {SubpathFact} */
     const fact = {
@@ -540,6 +588,8 @@ function readSkill() {
     .sort(compareStrings);
   for (const file of files) {
     let fenced = false;
+    /** @type {Scope} */
+    let scope = file.endsWith("/runtime-roam-plugins.md") ? "roam" : "coding";
     readFileSync(path.join(root, file), "utf8")
       .split("\n")
       .forEach((line, index) => {
@@ -550,6 +600,9 @@ function readSkill() {
         }
         if (fenced) {
           return;
+        }
+        if (file.endsWith("/runtime-cli-rpc-durable.md") && line.startsWith("## ")) {
+          scope = line === "## Optional Durable integration" ? "durable" : "coding";
         }
         let attached = 0;
         for (const [, span, mark] of line.matchAll(/`([^`]+)`(<!-- fork-only -->)?/g)) {
@@ -566,8 +619,9 @@ function readSkill() {
             misplacedMarks.push(`${mention}: the mark covers no fact that this check reads`);
           }
           for (const fact of cited.facts) {
-            const entry = facts.get(fact.key) ?? { ...fact, mentions: [], marked: [] };
-            facts.set(fact.key, entry);
+            const key = `${scope}:${fact.key}`;
+            const entry = facts.get(key) ?? { ...fact, scope, mentions: [], marked: [] };
+            facts.set(key, entry);
             entry.mentions.push(mention);
             if (hasMark && fact === cited.markable) {
               entry.marked.push(mention);
@@ -641,9 +695,24 @@ function bundledVersions(host, flavor) {
 // The rules
 
 const host = selectHost();
-const hostFacts = readHost(host);
+const codingFacts = readHost("coding", host.packageDir);
+const durableFacts = readHost("durable", companionDir(durable, path.join(host.packageDir, "package.json")));
+const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? installedPackageDir(roam));
+const roamFacts = readHost("roam", roamDir);
+// Even in a fork lane, the selected Roam may be the official development package.
+// Its harness and Chord facts must come from that Roam installation's dependency graph.
+const sources = { coding: codingFacts, durable: durableFacts, roam: roamFacts };
+
+/** @param {RawFact & { scope: Scope }} fact */
+function heldInScope(fact) {
+  return heldAs(sources[fact.scope], fact);
+}
+
 const skill = readSkill();
-const checked = skill.facts.filter((fact) => !notHostNames.has(fact.key));
+const checked = skill.facts.filter((fact) => {
+  const exclusion = notHostNames.get(fact.key);
+  return exclusion === undefined || (exclusion.scope !== undefined && exclusion.scope !== fact.scope);
+});
 const forkOnly = checked.filter((fact) => fact.marked.length > 0);
 const shared = checked.filter((fact) => fact.marked.length === 0);
 
@@ -654,11 +723,11 @@ const shared = checked.filter((fact) => fact.marked.length === 0);
  * @returns {string}
  */
 function list(facts, mentionsOf) {
-  const kinds = new Set(facts.map((fact) => fact.kind));
+  const searches = new Set(facts.map(({ scope, kind }) => sources[scope].searched[kind]));
   return [
     ...facts.flatMap((fact) => mentionsOf(fact).map((mention) => `  ${mention} cites ${fact.text}`)),
     `Looked for in ${host.title}:`,
-    ...[...kinds].map((kind) => `  ${hostFacts.searched[kind]}`),
+    ...[...searches].map((search) => `  ${search}`),
   ].join("\n");
 }
 
@@ -667,7 +736,7 @@ function list(facts, mentionsOf) {
  * @param {SkillFact[]} facts
  */
 function assertHostHas(facts) {
-  const missing = facts.filter((fact) => heldAs(hostFacts, fact) === undefined);
+  const missing = facts.filter((fact) => heldInScope(fact) === undefined);
   assert.equal(
     missing.length,
     0,
@@ -678,7 +747,7 @@ function assertHostHas(facts) {
         : "") +
       `If no Pi package ever holds the name, add it to notHostNames in ${self} with the reason. See ${procedure}.`,
   );
-  const wrong = bundledVersions(hostFacts, host.flavor).filter(({ cited, actual }) => cited !== actual);
+  const wrong = bundledVersions(codingFacts, host.flavor).filter(({ cited, actual }) => cited !== actual);
   assert.equal(
     wrong.length,
     0,
@@ -719,16 +788,19 @@ await test("the fact check reads the selected host and the skill's marks", (t) =
   /** @type {Record<string, number>} */
   const kinds = {};
   for (const fact of checked) {
-    const kind = heldAs(hostFacts, fact) ?? (fact.marked.length > 0 ? "marked fork-only and absent" : "missing");
+    const kind = heldInScope(fact) ?? (fact.marked.length > 0 ? "marked fork-only and absent" : "missing");
     kinds[kind] = (kinds[kind] ?? 0) + 1;
   }
-  kinds["bundled version"] = bundledVersions(hostFacts, host.flavor).length;
+  kinds["bundled version"] = bundledVersions(codingFacts, host.flavor).length;
   t.diagnostic(
     JSON.stringify({
       host: host.flavor,
       version: host.version,
       selectedBy: host.selectedBy,
       packageDir: host.packageDir,
+      durableDir: durableFacts.packages.get(durable)?.dir,
+      roamDir,
+      roamDurableDir: roamFacts.packages.get(durable)?.dir,
       skillFiles: skill.files.length,
       facts: checked.length + kinds["bundled version"],
       mentions: checked.reduce((sum, fact) => sum + fact.mentions.length, 0),
@@ -737,6 +809,34 @@ await test("the fact check reads the selected host and the skill's marks", (t) =
       kinds,
     }),
   );
+});
+
+await test("a dependency in another runtime cannot satisfy a citation", () => {
+  for (const name of [durable, "@earendil-works/chord"]) {
+    assert.equal(roamFacts.packages.get(name)?.dir, installedPackageDir(name, path.join(roamDir, "package.json")));
+  }
+  /**
+   * @param {Scope} scope
+   * @param {string} span
+   */
+  const has = (scope, span) => {
+    const [fact] = citedFacts(span).facts;
+    assert.ok(fact !== undefined, `not a fact: ${span}`);
+    return heldInScope({ ...fact, scope }) !== undefined;
+  };
+  assert.ok(has("coding", "ExtensionAPI"));
+  assert.ok(!has("durable", "ExtensionAPI"));
+  assert.ok(!has("roam", "ExtensionAPI"));
+  for (const span of ["HookTask", `${durable}/tools`, "@earendil-works/chord/plugins"]) {
+    assert.ok(has("durable", span), span);
+    assert.ok(!has("coding", span), span);
+  }
+  const worker = `${roam}/v1/worker/harness`;
+  assert.ok(has("roam", "HookTask"));
+  assert.ok(has("roam", worker));
+  assert.ok(!has("roam", `${roam}/v1/worker/nonexistent-plugin`));
+  assert.ok(!has("durable", worker));
+  assert.ok(!has("coding", worker));
 });
 
 await test("rule 1: the fork has every fact that the skill cites", { skip: skipUnless("fork") }, () => {
@@ -755,7 +855,7 @@ await test(
   "rule 3: official Pi has no fact that the skill marks as fork-only",
   { skip: skipUnless("official") },
   () => {
-    const shipped = forkOnly.filter((fact) => heldAs(hostFacts, fact) !== undefined);
+    const shipped = forkOnly.filter((fact) => heldInScope(fact) !== undefined);
     assert.equal(
       shipped.length,
       0,

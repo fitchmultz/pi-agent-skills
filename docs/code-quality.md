@@ -8,7 +8,7 @@ This repository adopts the following pinned engineering standards (canonical lat
 
 ## Owned paths and configurations
 
-- **Node JS/MJS (`evals/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` (`allowJs`, `checkJs`, `noEmit`, `ESNext.Disposable`, strict family), `.oxlintrc.json` (type-aware, warnings denied), `.oxfmtrc.json`.
+- **Node JS/MJS (`durable/**/*.mjs`, `evals/**/*.mjs`, `scripts/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` (`allowJs`, `checkJs`, `noEmit`, `ESNext.Disposable`, strict family), `.oxlintrc.json` (type-aware, warnings denied), `.oxfmtrc.json`.
 - **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` uses DOM libraries with no Node globals. `skills/dogfood/assets/tsconfig.json` extends it for type-aware lint discovery.
 - **Node + DOM renderer (`skills/diagram-creation/scripts/render_html.mjs`):** `skills/diagram-creation/scripts/tsconfig.json` extends the browser project with Node types for the CLI and DOM types for its page script. The HTML test imports only the Node helpers in `html_setup.mjs`, so all tests use the root Node project.
 - **Python (`*.py`):** `test-support/lint-python.sh` discovers scripts through Git and checks each with ty. For PEP 723 scripts it also verifies the lockfile and uses the locked environment. Ruff targets Python 3.9, the oldest supported script runtime.

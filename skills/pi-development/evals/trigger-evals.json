@@ -155,6 +155,16 @@
     "reason": "Pi extension provider response diagnostics hook."
   },
   {
+    "query": "Build a Pi Roam plugin with a worker tool and a web facet, and package it for official and Fitch Pi.",
+    "should_trigger": true,
+    "reason": "Roam plugin authoring and packaging use Pi's versioned plugin APIs."
+  },
+  {
+    "query": "Register an @earendil-works/pi-durable extension and fix its beforeCompact hook across official Pi and the fork.",
+    "should_trigger": true,
+    "reason": "Durable extension and compaction behavior depend on the Pi harness contract."
+  },
+  {
     "query": "Fix the package manager implementation in Pi core itself and submit the upstream patch.",
     "should_trigger": false,
     "reason": "Pi core source development is outside extension/package runtime work."

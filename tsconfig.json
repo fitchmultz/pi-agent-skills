@@ -21,6 +21,13 @@
     "noCheck": false,
     "skipLibCheck": true
   },
-  "include": ["evals/**/*.mjs", "skills/**/*.mjs", "test-support/**/*.mjs", "test/**/*.mjs"],
+  "include": [
+    "durable/**/*.mjs",
+    "evals/**/*.mjs",
+    "scripts/**/*.mjs",
+    "skills/**/*.mjs",
+    "test-support/**/*.mjs",
+    "test/**/*.mjs"
+  ],
   "exclude": ["node_modules", "skills/dogfood/assets", "skills/diagram-creation/scripts/render_html.mjs"]
 }

@@ -42,11 +42,30 @@ npm test
 
 The code-smell helper tests also require [uv](https://docs.astral.sh/uv/getting-started/installation/) and [PMD with Java](https://pmd.github.io/pmd/pmd_userdocs_installation.html). The collector installs its declared Python dependencies with uv; structure tests reuse the repository's pinned Node analyzer dependencies (or install them outside the source checkout when invoked standalone). CI provisions uv and checksum-verifies the current official PMD distribution. These tests run the analyzers without calling a model.
 
-`npm run check:compat` runs `npm test` (which already packs and inspects the consumer skill bundle in `test/discovery.test.mjs`). `npm run check:static` runs the host-independent suites once, `npm run check:runtime` runs the Pi-host-coupled suites (`test/discovery.test.mjs`, `test/pi-development-facts.test.mjs`, and `test/evaluation-runtime.test.mjs`), `npm run smoke` runs `test/discovery.test.mjs` alone, and `npm run pack:check` runs `npm pack --dry-run` manually.
+`npm run check:compat` runs `npm test`. `npm run check:static` runs the host-independent suites once. `npm run check:runtime` checks coding-agent discovery, cited host facts, scripted sessions, the Durable harness, and Roam's prompt plugins. `npm run smoke` runs `test/discovery.test.mjs` alone, and `npm run pack:check` runs `npm pack --dry-run` manually.
 
 `check:static` runs lint, typecheck, format, shell, Python, and workflow checks before the host-independent tests. Oxlint runs type-aware checks with warnings denied and Oxfmt checks formatting across the repository, including JavaScript, JSON, Markdown, and YAML. See [`docs/code-quality.md`](code-quality.md) for pinned standards, toolchain versions, and configuration boundaries. Use [ShellCheck 0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) or newer locally to catch [pipeline races](https://www.shellcheck.net/wiki/SC2337). CI verifies upstream tool archives against pinned SHA-256 checksums for both `x86_64` and `aarch64` Linux runners.
 
 The discovery check packs the real skills, verifies that every bundled helper, reference, and asset survives, and loads the skills through the selected Pi SDK and bundled CLI in an isolated profile. Offline evaluation tests also exercise native Pi sessions with a scripted model stream. These checks do not establish model-backed skill quality, and normal tests need no model credentials. CI installs D2 and librsvg and uses Chrome or Chromium from the [Ubuntu runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md). The live HTML rendering tests require a browser in CI and skip locally when none is found. Set `DIAGRAM_CHROME` to select an executable.
+
+### Six-host compatibility matrix
+
+Run `node test-support/verify-6cell-matrix.mjs` to qualify the packed bundle against official Pi and Fitch Pi across all three hosts. Add `--json` for machine-readable results. A missing or failing cell makes the command fail.
+
+- **Coding agent:** `test/discovery.test.mjs` and `test/pi-development-facts.test.mjs` check the SDK, bundled CLI, and documented APIs.
+- **Durable:** `test/durable-compat.test.mjs` compares bare and extended harnesses, runs `read` and `bash` from an unrelated project, and checks explicit `lyrics` expansion.
+- **Roam:** `test/roam-compat.test.mjs` runs the packed installer in an isolated home and checks discovery, the model catalog, manual mentions, and project overrides. The prompt plugin tests run on Node 24 and 26. Running the full Roam application requires Node 26.15.1 or later.
+
+The runner uses the pinned official dependencies and the globally installed Fitch coding agent. It resolves Fitch Durable from that agent and looks for built Fitch Roam beside the agent, on `PATH`, in a sibling `pi-fork` checkout, or in macOS scratch builds. To select a built fork explicitly:
+
+```sh
+node test-support/verify-6cell-matrix.mjs \
+  --fitch-coding-agent ../pi-fork/packages/coding-agent \
+  --fitch-durable ../pi-fork/packages/durable \
+  --fitch-roam ../pi-fork/apps/roam
+```
+
+For individual runtime suites, `PI_HOST_INDEX` selects the coding agent. The Durable test uses `PI_DURABLE_PACKAGE_DIR`, then the selected agent's Durable dependency, then the development dependency. The Roam test uses `PI_ROAM_PACKAGE_DIR` or the development dependency. A fork coding-agent run alone does not establish fork Roam compatibility.
 
 ### Minimum and current official hosts
 
@@ -63,8 +82,11 @@ host_dir=$(mktemp -d)
 PI_CURRENT_TAG=$(gh release view --repo earendil-works/pi --json tagName --jq .tagName)
 PI_CURRENT_VERSION="${PI_CURRENT_TAG#v}"
 npm install --prefix "$host_dir" --ignore-scripts --no-audit --no-fund \
-  "@earendil-works/pi-coding-agent@$PI_CURRENT_VERSION"
+  "@earendil-works/pi-coding-agent@$PI_CURRENT_VERSION" \
+  "@earendil-works/pi-durable@$PI_CURRENT_VERSION" \
+  "@earendil-works/pi-roam@$PI_CURRENT_VERSION"
 PI_HOST_INDEX="$host_dir/node_modules/@earendil-works/pi-coding-agent/dist/index.js" \
+  PI_ROAM_PACKAGE_DIR="$host_dir/node_modules/@earendil-works/pi-roam" \
   PI_COMPAT_HOST=official PI_COMPAT_EXPECTED_VERSION="$PI_CURRENT_VERSION" \
   PI_OFFLINE=1 \
   npm run check:runtime

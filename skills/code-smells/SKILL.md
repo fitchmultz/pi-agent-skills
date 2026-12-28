@@ -1,7 +1,7 @@
 ---
 name: code-smells
 description: "Read-only code-smell inventory (duplication, tangled dependencies, low cohesion) for a project or area. Not refactoring or diff-only review."
-compatibility: "Node 24, Python 3.10+, uv, PMD/Java for clone evidence, and Pi with google/gemini-helium configured through Cloudflare AI Gateway."
+compatibility: "Node 24, Python 3.10+, and uv. Clone evidence needs PMD/Java. Independent review needs the Pi CLI with google/gemini-helium configured through Cloudflare AI Gateway."
 ---
 
 # Code Smells
@@ -35,6 +35,9 @@ work, not a reason to hand the user installation chores.
   Investigate the full requested scope before ranking and selecting the final
   list. Do not invent extra findings to fill a requested count.
 
+On official Pi and Fitch Pi coding-agent hosts, use `/skill:code-smells` as below.
+On Roam use `@code-smells` or plain language. On Durable use the host's skill interface.
+
 ```text
 /skill:code-smells
 /skill:code-smells packages/server/src/auth
@@ -44,14 +47,17 @@ work, not a reason to hand the user installation chores.
 
 ## Start the independent review
 
-Before sending project code, confirm from Pi's local configuration that its
-Google route goes through Cloudflare AI Gateway. Do not expose or add
-credentials, change settings, or probe external services.
+On the machine running the review, check for the `pi` CLI and confirm from its
+local configuration that the Google route goes through Cloudflare AI Gateway
+before sending project code. Do not expose or add credentials, change settings,
+or probe external services. If the CLI or verified route is missing, continue
+the primary review and disclose the gap.
 
-Once scope is resolved, **before gathering findings**, start the independent
-review in a fresh standalone Pi process in the project root (for example, via
-`background_command` with that `cwd`). Run it concurrently with your
-investigation. Do not use a delegate or resumed session for this review, or
+With both available, **before gathering findings**, start the independent
+review in a fresh standalone Pi process in the project root. Use
+`background_command` with that `cwd` when available to run concurrently with
+your investigation. Otherwise (including stock official Pi, Durable, and Roam)
+run the command in the foreground. Do not use a delegate or resumed session, or
 pass transcripts, suspected smells, candidate labels, analyzer output, or
 first-review findings.
 
@@ -67,11 +73,15 @@ Scope (absolute paths):
 REVIEW
 ```
 
-If the configured route is unavailable or the review fails or is partial,
-continue the primary review and disclose the gap. Do not substitute another
-model or route, or treat missing evidence as a clean review.
+If the review fails or is partial, continue the primary review and disclose the
+gap. Do not substitute another model or route, or treat missing evidence as a
+clean review.
 
 ## Collect and investigate
+
+If the host stores skills outside the workspace filesystem (for example, standalone
+`pi-durable`), materialize this skill before running scripts, use the returned
+on-disk directory as `SKILL`, and rematerialize after a workspace restart.
 
 Read `references/analysis-tools.md` for executable helper commands and coverage
 contracts, and `references/smell-rubric.md` for the judgment criteria.

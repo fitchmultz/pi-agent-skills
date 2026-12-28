@@ -13,7 +13,11 @@
     "url": "git+https://github.com/fitchmultz/pi-agent-skills.git"
   },
   "type": "module",
+  "exports": {
+    "./durable": "./durable/index.mjs"
+  },
   "scripts": {
+    "install:roam": "node scripts/install-roam-skills.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "smoke": "node --test test/discovery.test.mjs",
     "lint": "oxlint --type-aware --deny-warnings .",
@@ -31,6 +35,8 @@
   "devDependencies": {
     "@dagrejs/graphlib": "4.1.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-roam": "1.12.0",
     "@types/node": "24.19.5",
     "@typescript/native": "npm:typescript@7.1.2",
     "fast-xml-parser": "5.12.1",

@@ -44,10 +44,10 @@ Use action order as the baseline. Add a sync marker near recording start when pr
 ## Agent review order
 
 1. Read structural validation output. Fix fatal missing video, screenshot, or contact-sheet artifacts.
-2. Open `frames/render-check.png` with `read`.
-3. Open `frames/final.png` with `read`.
-4. Open every contact sheet in chronological order with `read`; solid pink tail cells are unused helper padding.
-5. When deep analysis exists, read `reports/review.md`, then open every top anomaly’s before/during/after frames.
+2. Open `frames/render-check.png` with `read` or the host's image-capable equivalent.
+3. Open `frames/final.png` with `read` or the host's image-capable equivalent.
+4. Open every contact sheet in chronological order with `read` or the host's image-capable equivalent; solid pink tail cells are unused helper padding.
+5. When deep analysis exists, read `reports/review.md`, then open every top anomaly’s before/during/after frames with `read` or the host's image-capable equivalent.
 6. Check optional console/network/performance signals only around suspicious transitions.
 7. Reproduce plausible issues in a shorter focused recording.
 

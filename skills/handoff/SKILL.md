@@ -1,13 +1,13 @@
 ---
 name: handoff
-description: "Write a paste-ready continuation or bounded delegation prompt with /skill:handoff. Use continue or delegate as a mode, not a separate slash command. Does not launch another agent."
+description: "Write a paste-ready continuation or bounded delegation prompt (/skill:handoff on coding-agent hosts, or @handoff or plain-language requests on other hosts). Use continue or delegate as a mode, not a separate slash command. Does not launch another agent."
 ---
 
 # Handoff
 
 Output only a self-contained handoff the user can paste verbatim, without code fences or commentary unless the user explicitly asks for surrounding explanation. Address the receiving agent directly in second-person imperative voice, as if the user is instructing it.
 
-Use the current conversation, decisions, constraints, repo state, and evidence. Preserve relevant user and communication preferences. Summarize useful state, not the transcript or abandoned branches. Distinguish observed facts, user decisions, assumptions, and proposed next steps; never turn a proposal into authorization.
+Use the current conversation, decisions, constraints, repo state, and evidence. If earlier decisions fell out of active context after compaction, rollover, or a Durable or Roam reset, inspect available `history` or `notes` tools first when present rather than guessing. Preserve relevant user and communication preferences. Summarize useful state, not the transcript or abandoned branches. Distinguish observed facts, user decisions, assumptions, and proposed next steps; never turn a proposal into authorization.
 
 ## Choose the mode
 

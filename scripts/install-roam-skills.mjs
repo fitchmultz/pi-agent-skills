@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { BUNDLED_SKILLS_DIR, discoverBundledSkills } from "../durable/index.mjs";
+
+const owner = "@fitchmultz/pi-agent-skills";
+const marker = ".pi-agent-skills-managed.json";
+const manifestName = ".pi-agent-skills-manifest.json";
+
+/**
+ * @typedef {"symlink" | "copy"} Mode
+ * @typedef {{ mode: "symlink", target: string } | { mode: "copy" }} ManagedEntry
+ * @typedef {Map<string, ManagedEntry>} Manifest
+ * @typedef {{ source?: string, target?: string, mode?: Mode, replace?: readonly string[], dryRun?: boolean, uninstall?: boolean }} InstallOptions
+ * @typedef {{ action: "install" | "uninstall", mode: Mode, target: string, source: string, installed: string[], updated: string[], removed: string[], skipped: string[], conflicts: string[], backups: string[] }} InstallResult
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {string} file
+ * @returns {Record<string, unknown> | undefined}
+ */
+function ownedMetadata(file) {
+  if (lstatSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
+    return;
+  }
+  try {
+    /** @type {unknown} */
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    return isRecord(data) && data.managedBy === owner ? data : undefined;
+  } catch {
+    return;
+  }
+}
+
+/**
+ * @param {string} file
+ * @returns {Manifest | undefined}
+ */
+function readManifest(file) {
+  /** @type {Manifest} */
+  const manifest = new Map();
+  if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
+    return manifest;
+  }
+  const entries = ownedMetadata(file)?.entries;
+  if (!isRecord(entries)) {
+    return;
+  }
+  for (const [name, entry] of Object.entries(entries)) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    if (entry.mode === "symlink" && typeof entry.target === "string") {
+      manifest.set(name, { mode: "symlink", target: entry.target });
+    } else if (entry.mode === "copy") {
+      manifest.set(name, { mode: "copy" });
+    }
+  }
+  return manifest;
+}
+
+/**
+ * A link needs its own record: even a manual link to a bundled skill belongs to its creator.
+ * @param {string} dest
+ * @param {ManagedEntry | undefined} recorded
+ * @returns {Mode | "foreign" | "absent"}
+ */
+function existingEntry(dest, recorded) {
+  const stat = lstatSync(dest, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    return "absent";
+  }
+  if (stat.isSymbolicLink()) {
+    const link = resolve(dirname(dest), readlinkSync(dest));
+    return recorded?.mode === "symlink" && link === recorded.target ? "symlink" : "foreign";
+  }
+  return stat.isDirectory() && ownedMetadata(join(dest, marker)) !== undefined ? "copy" : "foreign";
+}
+
+/**
+ * Match the package's skill asset exclusions, including when installing from a checkout.
+ * @param {string} source
+ * @param {string} file
+ * @returns {boolean}
+ */
+function included(source, file) {
+  const path = relative(source, file).split(sep).join("/");
+  return (
+    basename(file) !== ".DS_Store" &&
+    path !== marker &&
+    path !== "evals" &&
+    path !== "tests" &&
+    !/^(?:assets|scripts)\/tsconfig\.json$/.test(path) &&
+    !/^scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(path)
+  );
+}
+
+/**
+ * Stage before replacing anything. Hidden siblings stay out of Roam's recursive scan.
+ * @param {string} source
+ * @param {string} dest
+ * @param {Mode} mode
+ * @param {string | undefined} backup
+ * @param {boolean} managed
+ * @param {Manifest} manifest
+ * @returns {void}
+ */
+function installEntry(source, dest, mode, backup, managed, manifest) {
+  const dir = dirname(dest);
+  mkdirSync(dir, { recursive: true });
+  const stage = mkdtempSync(join(dir, ".pi-agent-skills-"));
+  const next = join(stage, "next");
+  try {
+    if (mode === "symlink") {
+      symlinkSync(source, next, process.platform === "win32" ? "junction" : "dir");
+    } else {
+      const real = realpathSync(source);
+      cpSync(real, next, { recursive: true, filter: (file) => included(real, file) });
+      writeFileSync(join(next, marker), JSON.stringify({ managedBy: owner, skill: basename(dest), source }) + "\n");
+    }
+    const metadata = join(stage, manifestName);
+    writeFileSync(metadata, JSON.stringify({ managedBy: owner, entries: Object.fromEntries(manifest) }) + "\n");
+    const previous = managed ? backupPath(dest) : backup;
+    if (previous !== undefined) {
+      renameSync(dest, previous);
+    }
+    let published = false;
+    try {
+      renameSync(next, dest);
+      published = true;
+      renameSync(metadata, join(dir, manifestName));
+    } catch (error) {
+      if (published) {
+        renameSync(dest, next);
+      }
+      if (previous !== undefined) {
+        renameSync(previous, dest);
+      }
+      throw error;
+    }
+    if (managed && previous !== undefined) {
+      rmSync(previous, { recursive: true });
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/**
+ * @param {string} dest
+ * @returns {string}
+ */
+function backupPath(dest) {
+  const prefix = join(dirname(dest), `.${basename(dest)}.backup-${Date.now()}`);
+  let path = prefix;
+  for (let n = 1; lstatSync(path, { throwIfNoEntry: false }) !== undefined; n++) {
+    path = `${prefix}-${n}`;
+  }
+  return path;
+}
+
+/**
+ * @param {InstallResult} result
+ * @param {boolean} dryRun
+ * @param {Manifest | undefined} manifest
+ * @returns {void}
+ */
+function uninstallEntries(result, dryRun, manifest) {
+  if (!existsSync(result.target)) {
+    return;
+  }
+  const entries = readdirSync(result.target).sort((a, b) => a.localeCompare(b, "en"));
+  for (const name of entries) {
+    if (name.startsWith(".")) {
+      continue;
+    }
+    const dest = join(result.target, name);
+    const entry = existingEntry(dest, manifest?.get(name));
+    if (entry !== "symlink" && entry !== "copy") {
+      result.skipped.push(dest);
+      continue;
+    }
+    if (!dryRun) {
+      rmSync(dest, { recursive: true });
+    }
+    result.removed.push(dest);
+  }
+  if (!dryRun && manifest !== undefined) {
+    rmSync(join(result.target, manifestName), { force: true });
+  }
+}
+
+/**
+ * @param {InstallResult} result
+ * @param {boolean} dryRun
+ * @param {ReadonlySet<string>} replace
+ * @param {Manifest} manifest
+ * @returns {void}
+ */
+function installEntries(result, dryRun, replace, manifest) {
+  const { source, target, mode } = result;
+  for (const { baseDir } of discoverBundledSkills({ skillsDir: source })) {
+    const name = basename(baseDir);
+    const dest = join(target, name);
+    const recorded = manifest.get(name);
+    const entry = existingEntry(dest, recorded);
+    if (entry === "foreign" && !replace.has(name)) {
+      result.conflicts.push(dest);
+      continue;
+    }
+    if (entry === "symlink" && mode === "symlink" && recorded?.mode === "symlink" && recorded.target === baseDir) {
+      result.skipped.push(dest);
+      continue;
+    }
+    const backup = entry === "foreign" ? backupPath(dest) : undefined;
+    if (backup !== undefined) {
+      result.backups.push(backup);
+    }
+    if (!dryRun) {
+      manifest.set(name, mode === "symlink" ? { mode, target: baseDir } : { mode });
+      installEntry(baseDir, dest, mode, backup, entry === "copy" || entry === "symlink", manifest);
+    }
+    (entry === "absent" ? result.installed : result.updated).push(dest);
+  }
+}
+
+/**
+ * Install or refresh the bundle, leaving other skills alone unless selected for backup and replacement.
+ * @param {InstallOptions} [options]
+ * @returns {InstallResult}
+ */
+export function installRoamSkills(options = {}) {
+  const target = resolve(options.target ?? join(homedir(), ".config", "pi", "skills"));
+  const source = resolve(options.source ?? BUNDLED_SKILLS_DIR);
+  if (existsSync(target) && existsSync(source) && realpathSync(target) === realpathSync(source)) {
+    throw new Error("Source and target must be different directories");
+  }
+  const mode = options.mode ?? "symlink";
+  const dryRun = options.dryRun ?? false;
+  /** @type {InstallResult} */
+  const result = {
+    action: options.uninstall === true ? "uninstall" : "install",
+    mode,
+    target,
+    source,
+    installed: [],
+    updated: [],
+    removed: [],
+    skipped: [],
+    conflicts: [],
+    backups: [],
+  };
+  const file = join(target, manifestName);
+  const manifest = readManifest(file);
+  if (result.action === "uninstall") {
+    uninstallEntries(result, dryRun, manifest);
+    return result;
+  }
+  if (manifest === undefined) {
+    throw new Error(`Cannot record installed skills without overwriting unrecognized metadata: ${file}`);
+  }
+  installEntries(result, dryRun, new Set(options.replace), manifest);
+  return result;
+}
+
+const usage = `Usage: node scripts/install-roam-skills.mjs [options]
+  --target <dir>           Install into this directory (default: ~/.config/pi/skills)
+  --source <dir>           Read skills from here (default: bundled skills)
+  --mode <symlink|copy>    Link skills (default) or copy runtime files
+  --replace <name[,name]>  Back up and replace selected conflicts (repeatable)
+  --uninstall              Remove only managed skills
+  --dry-run                Preview changes without writing
+  --json                   Print the result as JSON
+  -h, --help               Show this help`;
+
+/** @returns {void} */
+function main() {
+  const { values } = parseArgs({
+    options: {
+      target: { type: "string" },
+      source: { type: "string" },
+      mode: { type: "string", default: "symlink" },
+      replace: { type: "string", multiple: true },
+      uninstall: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help === true) {
+    console.log(usage);
+    return;
+  }
+  if (values.mode !== "symlink" && values.mode !== "copy") {
+    throw new Error("--mode must be symlink or copy");
+  }
+  const dryRun = values["dry-run"] ?? false;
+  const result = installRoamSkills({
+    ...values,
+    mode: values.mode,
+    dryRun,
+    replace: (values.replace ?? []).flatMap((names) => names.split(",").map((name) => name.trim())),
+  });
+  if (values.json === true) {
+    console.log(JSON.stringify(result));
+    return;
+  }
+  console.log(`${dryRun ? "Dry run: " : ""}${result.action} (${result.mode}) at ${result.target}`);
+  for (const [key, paths] of Object.entries(result)) {
+    if (typeof paths !== "string" && paths.length > 0) {
+      console.log(`${key}: ${paths.join(", ")}`);
+    }
+  }
+  if (result.conflicts.length > 0) {
+    console.log("Conflicting skills were preserved. Use --replace <name> to back up and replace a skill.");
+  }
+}
+
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}

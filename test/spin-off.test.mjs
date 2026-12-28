@@ -173,6 +173,17 @@ await test("an unavailable fleet preserves the launch receipt without a second l
   assert.equal(receipt.ownership, "unverified");
 });
 
+await test("a host without a saved coding-agent session stops before tmux", (t) => {
+  const { run, env } = fixture(t);
+  delete env.PI_SESSION_FILE;
+  delete env.PI_SESSION_ID;
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /saved Pi coding-agent session with PI_SESSION_FILE and PI_SESSION_ID/);
+  assert.equal(result.stdout, "");
+  assert.equal(result.tmux, null);
+});
+
 await test("a mismatched source journal stops before launch", (t) => {
   const { run, env } = fixture(t);
   env.PI_SESSION_ID = "different";

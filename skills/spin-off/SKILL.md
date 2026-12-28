@@ -5,7 +5,9 @@ description: "Spin a topic out of this conversation into its own project. Launch
 
 # Spin off a project
 
-Fork the current saved session. Keep the source open and unchanged. The new main can delegate through its own tools; a child, a prompt to paste, or switching this session to another branch won't do. For prompt-only requests use `handoff` instead.
+Launch a detached local `pi --fork` in `tmux`, leaving the source open and unchanged. This requires that the **current** session itself is a saved official Pi or Fitch Pi coding-agent JSONL session with `PI_SESSION_FILE` and `PI_SESSION_ID`, plus `pi` and `tmux` on `PATH`.
+
+If a prerequisite is missing, say which one and do not claim a launch. In-memory or `--no-session` runs, `@earendil-works/pi-durable` harnesses, standalone `pi-durable`, and `pi-roam` do not themselves provide a saved coding-agent journal. Even if they inherited `PI_SESSION_FILE` or `PI_SESSION_ID` from a parent coding-agent shell, do not run the launcher against that unrelated parent journal. Use the host's native session or fork mechanism if it can create an independent main. Otherwise offer a `handoff` instead. For prompt-only requests use `handoff` directly.
 
 ## Launch once
 
@@ -20,14 +22,14 @@ The sample in fixtures/products.csv was inspected; large files are untested. Com
 TASK
 ```
 
-Include the outcome, decisions vs. proposals, scope, authority and holds, useful evidence, first action, and any coordination needed. The launcher supplies the role change, source ID, no-recursion instruction, claim and project note. If inherited context is distracting, the coordinator can reset its own context **after** recording what it needs, preserving history.
-
-The helper uses `PI_SESSION_FILE` and `PI_SESSION_ID` to start `pi --fork` in detached tmux.
+Include the outcome, decisions vs. proposals, scope, authority and holds, useful evidence, first action, and any coordination needed. The launcher supplies the role change, source ID, no-recursion instruction, and a request to claim the work and keep a project note. If inherited context is distracting, the coordinator can reset its own context **after** recording what it needs, preserving history.
 
 For another host, locate an already readable journal there with the same header ID. An older copy can share that ID but omit recent decisions or holds. In **one shell operation**, compare the current source and destination immediately before launching: count bytes and compute SHA-256 in the same pass over each file on its own host. Run the helper **there** with the verified path and ID only if both lengths and digests match. Keeping the check and launch together avoids another Pi turn appending to the source between them. Never guess a remote path or transfer the journal.
 
 ## Verify ownership
 
-The receipt gives the tmux name, directory and **expected** Pi ID. If configured, PocketMux supplies a link only when all three match a live Pi pane. In Intercom, look for the new main by name, directory and a distinct project-specific `workingOn` claim. Use its listed address, not the Pi ID. Without a clear claim, inspect the new pane for actual work on the directive. A terminal, busy indicator or launch receipt alone is not ownership.
+Intercom (`pi-subagents`), PocketMux, and project `notes` (`pi-posthorse`) are optional companions, not core Pi tools.
+
+The receipt gives the tmux name, directory and **expected** Pi ID. If configured, PocketMux supplies a link only when all three match a live Pi pane. If Intercom is available, look for the new main by name, directory and a distinct project-specific `workingOn` claim. Use its listed address, not the Pi ID. Without a clear claim, inspect the new pane for actual work on the directive. A terminal, busy indicator or launch receipt alone is not ownership.
 
 Report the name, link or tmux target, and what the coordinator has actually taken on. If unconfirmed, say what's missing. Inspect the existing session for startup prompts or errors. Never launch again just because verification failed or the create result is uncertain.

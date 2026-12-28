@@ -1,9 +1,9 @@
 ---
 name: pi-development
-description: "Build, debug, review, or package extensions for official Pi releases and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
-compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.9+ for the bundled resolver."
+description: "Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins for official Pi and the fitchmultz/pi fork: tools/events, TUI, providers, SDK/RPC, and resource install/discovery. Excludes Pi core, skill-content or prompt-only authoring, Crabbox/cbx, platform matrices (including Pi extensions), dependency research, and non-Pi publishing."
+compatibility: "Official Pi and the fitchmultz/pi fork, no older than the release in metadata.last-verified-pi and the commit in metadata.fork-source. Always build against the latest official release, the latest fork main, and current dependencies. Python 3.10+ for the bundled resolver."
 metadata:
-  version: "5.0.138"
+  version: "5.0.139"
   last-verified-pi: "1.12.0"
   fork-source: "003fc5ee60798e4a4a3d5a03e066ae9b9a93712e"
 ---
@@ -13,7 +13,8 @@ metadata:
 Preserve requested power-user behavior on **both** the latest official Pi release (`earendil-works/pi`) and the latest `main` of Mitch's `fitchmultz/pi` fork. Use the latest dependencies and companion tools.
 
 - **Floors are minimums, not pins.** Never build for older hosts or keep compatibility shims for them. Frontmatter `metadata.last-verified-pi` and `metadata.fork-source` record the verified baselines. `/skill:` omits them; see [Targets and floors](references/current-version-hazards.md#targets-and-floors) for both and companion versions. Check newer hosts before copying an API. Raise only the minimum a change requires.
-- **Never put host packages in `dependencies`.** Pi supplies `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names (`docs/packages.md`). Declare imports as `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) in `peerDependencies`, optional in `peerDependenciesMeta`. Exact floors belong only in `devDependencies`. Bundling or versioned peers risk startup warnings, duplicate instances and npm `ERESOLVE`.
+- **Coding-agent extensions: never put host packages in `dependencies`.** Pi supplies `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, plus legacy `@mariozechner/pi-*` and `@sinclair/typebox` names (`docs/packages.md`). Declare imports as `"*"` (never `>=X.Y.Z` or `^X.Y.Z`) in `peerDependencies`, optional in `peerDependenciesMeta`. Exact floors belong only in `devDependencies`. Bundling or versioned peers risk startup warnings, duplicate instances and npm `ERESOLVE`.
+- **Other runtimes:** a Roam plugin declares `@earendil-works/pi-roam` as a `^<tested>` peer with an exact development pin. A standalone Durable app pins its runtime dependencies. Choose the [target](references/current-version-hazards.md#target-compatibility-matrix) before applying coding-agent rules.
 
 ## Scope and prerequisites
 
@@ -21,18 +22,22 @@ Omit `package.json#os` unless wrapping OS-specific native APIs. Test Apple Silic
 
 Choose the abstraction first:
 
-| Need                              | Use             |
-| --------------------------------- | --------------- |
-| Instructions                      | Skill           |
-| A prompt the user expands         | Prompt template |
-| Explicit runtime or UI control    | Command         |
-| A capability the model calls      | Tool            |
-| Lifecycle or policy hooks         | Event           |
-| Another process owns the sessions | SDK or RPC      |
+| Need                                        | Use                                                                                                      |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Instructions                                | Skill                                                                                                    |
+| A prompt the user expands                   | Prompt template                                                                                          |
+| Explicit runtime or UI control              | Command                                                                                                  |
+| A capability the model calls                | Tool                                                                                                     |
+| Lifecycle or policy hooks                   | Event                                                                                                    |
+| Another process owns coding-agent sessions  | SDK or RPC                                                                                               |
+| Persistent tasks, replay, or custom storage | [Durable extension: defineExtension](references/runtime-cli-rpc-durable.md#optional-durable-integration) |
+| Roam session behavior or web UI             | [Roam plugin](references/runtime-roam-plugins.md): `plugin.json` and facets                              |
 
 Package the resources that need sharing. Do not add runtime code for prompt-only work.
 
 For skill content, Crabbox, platform matrices or external dependency research, use `agent-skill-engineering`, `crabbox-platform-testing`, `platform-validation` or `external-repo-integration` respectively if available. Otherwise use project and vendor sources. Pi package install and discovery stay here.
+
+### Coding-agent tools and UI
 
 Fitch Pi's CLI supplies `change_dir` and `/cwd` via `builtin:change-working-dir`; official Pi needs `@fitchmultz/pi-change-working-dir`. See [Execution working directory](references/runtime-extensions.md#execution-working-directory) for SDK setup and paths.
 
@@ -45,7 +50,7 @@ Question dialogs require TUI or a cooperating RPC client, not print mode. Never 
 
 ## Resolve the source of truth
 
-Run the bundled read-only resolver by its absolute skill-relative path:
+For Durable or Roam, inspect the selected library or app and its dependencies directly. The coding-agent launcher cannot identify either. For coding-agent work, run the bundled read-only resolver by its absolute skill-relative path:
 
 ```bash
 python3 <skill-dir>/scripts/resolve_pi.py --json
@@ -58,20 +63,20 @@ Compare the installed version and fork commit (null without a fork receipt) with
 
 Select targets before implementation:
 
-1. **Official.** Match `npm view @earendil-works/pi-coding-agent version` to its `earendil-works/pi` tag. Use that package and source, not upstream `main` or a same-version fork. Release binaries can lag.
+1. **Official.** Match `npm view <package> version` for the selected coding agent, Durable library, or Roam app to its `earendil-works/pi` tag. Use that package and source, not upstream `main` or a same-version fork. Release binaries can lag.
 2. **Fork.** Resolve latest `main` with `gh api repos/fitchmultz/pi/commits/main --jq .sha`, a current checkout or release manifest. Record installed and latest revisions separately. Don't update the user's runtime just to validate.
-3. **Launchers.** Run `python3 <skill-dir>/scripts/resolve_pi.py --pi /absolute/path/to/target/pi --json` and that launcher's `--version` per target. Overrides prove only source identity.
+3. **Coding-agent launchers.** Run `python3 <skill-dir>/scripts/resolve_pi.py --pi /absolute/path/to/target/pi --json` and that launcher's `--version` per target. Overrides prove only source identity.
 4. **Evidence.** Tabulate distribution, version, revision, launcher, package root, Node executable, checks and results. Isolate temporary projects and agent directories per host to separate resources, credentials and caches.
 
 Read matching docs, linked contracts, examples, changelogs and intervening commit diffs. Verify copied APIs against relevant exports, executable `dist/*.js`, emitted `.d.ts` and observed behavior. These outrank stale docs.
 
 Optimize for Mitch's fork using shared APIs first. Feature-detect fork enhancements, never compare versions or import fork-only symbols at load time. Provide a complete official path, including public retain-none compaction for `pi-posthorse`. Report specific blockers rather than silently dropping capabilities, adding no-op shims or declaring an extension fork-only.
 
-When runtime identity matters, compare `type -a pi`, `pi --version`, `command -v node` and `node --version` in clean shells inside and outside the project. Report shadowing. Installs share `~/.pi/agent` unless `PI_CODING_AGENT_DIR` differs. Remove stale installs only with explicit authorization and the exact runtime prefix, never a plain global uninstall. Reshim or rehash and recheck.
+When coding-agent runtime identity matters, compare `type -a pi`, `pi --version`, `command -v node` and `node --version` in clean shells inside and outside the project. Report shadowing. Installs share `~/.pi/agent` unless `PI_CODING_AGENT_DIR` differs. Remove stale installs only with explicit authorization and the exact runtime prefix, never a plain global uninstall. Reshim or rehash and recheck.
 
 ## House conventions
 
-For Mitch's Pi packages and fork, read and follow the matching conventions before writing. Preserve shipped names. Elsewhere follow the owner's rules; these are advisory.
+For Mitch's coding-agent packages and fork extensions, read and follow the matching conventions before writing. Preserve shipped names. Elsewhere follow the owner's rules; these are advisory.
 
 | Before you change                                                                                                                                                                                            | Read                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
@@ -89,7 +94,8 @@ Before copying APIs, read version hazards and the relevant rows. Check the resol
 | [Extensions](references/runtime-extensions.md)                       | Trust, loading, packages, discovery (`docs/extensions.md`, `docs/packages.md`, `docs/skills.md`, `docs/prompt-templates.md`, `docs/security.md`, `docs/settings.md`, `docs/configuration.md`) |
 | [Tools and codemode](references/runtime-tools-codemode.md)           | Native tools, deferred discovery, MCP, scripts (`docs/codemode.md`, `docs/mcp.md`, `docs/usage.md`)                                                                                           |
 | [Events and SDK](references/runtime-events-sdk.md)                   | Hooks, prompts, steering, background work (`docs/sdk.md`, `docs/message-types.md`)                                                                                                            |
-| [CLI, RPC and Durable](references/runtime-cli-rpc-durable.md)        | JSON, remote sessions (`docs/cli.md`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`)                                           |
+| [CLI, RPC and Durable](references/runtime-cli-rpc-durable.md)        | Durable extensions, Chord, JSON, and remote sessions (`docs/cli.md`, `docs/cli-integration.md`, `docs/rpc.md`, `docs/rpc-commands.md`, `docs/rpc-extension-ui.md`, `docs/json.md`)            |
+| [Roam plugins](references/runtime-roam-plugins.md)                   | Manifests, facets, worker tools, machine-local skills, and mentions                                                                                                                           |
 | [Sessions](references/lifecycle-sessions-replacement.md)             | State, tree, reload, replacement, shutdown (`docs/sessions.md`, `docs/session-format.md`)                                                                                                     |
 | [Compaction and restart](references/lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart (`docs/compaction.md`, fork `docs/restart.md`<!-- fork-only -->, `docs/working-session.md`<!-- fork-only -->)                                      |
 | [Tool design](references/tool-design-checklist.md)                   | Custom tools and overrides                                                                                                                                                                    |
@@ -107,21 +113,21 @@ Before copying APIs, read version hazards and the relevant rows. Check the resol
 | [Linux validation](references/linux-docker-validation.md)            | Requested Linux or Docker proof                                                                                                                                                               |
 | [Publishing](references/publishing/workflow.md)                      | Manual releases after checking the channel                                                                                                                                                    |
 
-For sessions use coding-agent's SDK, `SessionManager` and runtime, not `@earendil-works/pi-agent-core`. Only explicit durable requirements call for `@earendil-works/pi-durable` and its separate storage contract.
+For coding-agent sessions use its SDK, `SessionManager` and runtime, not `@earendil-works/pi-agent-core`. Only explicit durable requirements call for `@earendil-works/pi-durable` and its separate storage contract.
 
-For scrollable or selectable UI apply [fullscreen wheel and row-tap rules](references/tui-input-mouse.md#actionable-hints-and-mouse-input) on both hosts. Keep regular-mode keyboard access.
+For scrollable or selectable terminal UI apply [fullscreen wheel and row-tap rules](references/tui-input-mouse.md#actionable-hints-and-mouse-input) on both hosts. Keep regular-mode keyboard access.
 
 ## Implementation and validation
 
 1. **Define the work.** State the user-visible outcome, runtime surface, authority, modes and state boundaries. Inspect the package and its canonical validation.
 2. **Design only what applies:** startup, reload, restart, resume, fork, tree, compaction, cancellation, concurrency and non-UI behavior. Reconstruct durable state and dispose owned resources. Use shared native APIs; never require fork additions on official Pi.
-3. **Implement the smallest complete change.** Tools default to parallel; one `executionMode: "sequential"` sibling serializes the native batch. Queue the entire read-modify-write with `withFileMutationQueue()` for one path. For overlapping sets, feature-detect `withFileMutationQueues()` on the loaded SDK for atomic reservation. Both hosts use it; only the fork exports it. Neither provides transactions or cross-process locking. See [execution behavior](references/tool-design-checklist.md#execution-behavior).
-4. **Guard the UI.** Require `ctx.mode === "tui"` for terminal UI, `ctx.hasUI` for dialogs. Define non-interactive policy. Visually inspect changed controls and native click and key paths in every state affected by the task or shared cause. Report unrelated omissions separately.
-5. **Type-check, lint, and format.** Record the type source. Run the repository type check or `tsc --noEmit`. Map `@earendil-works/pi-ai` to [Pi's extension view](references/current-version-hazards.md#tool-schemas-and-arguments) in `compilerOptions.paths`. Verify imports and signatures on both latest targets.
+3. **Implement the smallest complete change.** In coding-agent extensions, tools default to parallel; one `executionMode: "sequential"` sibling serializes the native batch. Queue the entire read-modify-write with `withFileMutationQueue()` for one path. For overlapping sets, feature-detect `withFileMutationQueues()` on the loaded SDK for atomic reservation. Both hosts use it; only the fork exports it. Neither provides transactions or cross-process locking. See [execution behavior](references/tool-design-checklist.md#execution-behavior).
+4. **Guard the UI.** Durable apps own their UI; Roam uses worker and web facets. In coding-agent extensions require `ctx.mode === "tui"` for terminal UI, `ctx.hasUI` for dialogs. Define non-interactive policy. Visually inspect changed controls and native click and key paths in every state affected by the task or shared cause. Report unrelated omissions separately.
+5. **Type-check, lint, and format.** Record the type source. Run the repository type check or `tsc --noEmit`. For coding-agent extensions map `@earendil-works/pi-ai` to [Pi's extension view](references/current-version-hazards.md#tool-schemas-and-arguments) in `compilerOptions.paths`. Verify imports and signatures on both latest targets.
    - Use repository commands or install the latest `oxlint`, `tsrs` and `oxfmt` under environment policy, the Pi and new JS/TS project standard. Run `npx --no-install oxlint --type-aware` (auto-discovers `tsrs-lint`, replacing `oxlint-tsgolint`) and `npx --no-install oxfmt --check` or `--write`. Keep separate compiler checks including secondary `tsconfig.*.json` projects; `--type-check` doesn't replace them.
-6. **Exercise the real path on both hosts.** Load through the intended package path and run the changed behavior. Pass `--approve` or `--no-approve` explicitly when trust matters. For public extensions including `pi-posthorse` use both real loaders on the same source or packed artifact. A PATH smoke proves one host only. Report unavailable targets.
+6. **Exercise the real path on both hosts.** Load through the intended package path and run the changed behavior. For coding-agent packages pass `--approve` or `--no-approve` explicitly when trust matters. For public extensions including `pi-posthorse` use both real loaders on the same source or packed artifact. A PATH smoke proves one host only. Report unavailable targets.
    - Cover credible regressions with behavior tests. Complete required checks, reusing valid evidence. Repeat only host-sensitive checks across targets, never artifact creation or publication. Broaden or repeat for changed inputs, failures or unresolved risk.
-7. **Measure the tax.** For factory, dependency, startup or performance changes run the [startup A/B](references/runtime-extensions.md#startup-tax-measurement). Inspect steady-state timers, processes, memory, network, prompt and tool cost. The host owns model settings; don't add a skill-side client or router.
+7. **Measure the tax.** For coding-agent extension factory, dependency, startup, or performance changes run the [startup A/B](references/runtime-extensions.md#startup-tax-measurement). For Durable or Roam startup changes, measure the selected Durable host app or Roam server and session worker, not the coding-agent CLI. Inspect steady-state timers, processes, memory, network, prompt and tool cost. The host owns model settings; don't add a skill-side client or router.
 8. **Update what changed.** Keep docs, tests, metadata and changelog current. Report doc/runtime mismatches. In Mitch's packages run focused tests and quick type or lint checks before pushing. Once authorized, push and open the PR early; CI runs [the full gate](references/house-conventions-delivery.md#the-gate), so don't duplicate it locally.
 
 ## Authority and delivery

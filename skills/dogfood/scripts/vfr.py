@@ -258,10 +258,13 @@ def command_doctor(args: argparse.Namespace) -> int:
     ffmpeg_ok, ffmpeg_detail = ffmpeg_status()
     add("ffmpeg", ffmpeg_ok, ffmpeg_detail)
     try:
-        probe_root = (
-            Path(args.run_dir).expanduser() if args.run_dir else Path.cwd() / ".dogfood"
-        )
-        probe_root.mkdir(parents=True, exist_ok=True)
+        if args.run_dir:
+            probe_root = Path(args.run_dir).expanduser()
+            probe_root.mkdir(parents=True, exist_ok=True)
+        else:
+            probe_root = Path.cwd() / ".dogfood"
+            if not probe_root.exists():
+                probe_root = Path.cwd()
         with tempfile.NamedTemporaryFile(dir=probe_root, delete=True) as f:
             f.write(b"ok")
         add("run-dir-writable", True, str(probe_root))
@@ -412,9 +415,38 @@ def wait_for_port(port: int, timeout: float) -> bool:
     return False
 
 
+def stop_terminal_group(pid: int) -> bool:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with suppress(ProcessLookupError):
+            os.killpg(pid, sig)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            # Reap our own leader without mistaking its exit for the group's.
+            child_running = False
+            with suppress(ChildProcessError):
+                child_running = os.waitpid(pid, os.WNOHANG)[0] == 0
+            try:
+                os.killpg(pid, 0)
+            except PermissionError:
+                # macOS can report EPERM until another parent reaps the last zombie.
+                pass
+            except ProcessLookupError:
+                if not child_running:
+                    return True
+                # The readiness timeout can expire before the child calls setsid.
+                with suppress(ProcessLookupError):
+                    os.kill(pid, sig)
+            time.sleep(0.025)
+    return False
+
+
 def command_terminal_start(args: argparse.Namespace) -> int:
     if shutil.which("ttyd") is None:
-        print("error: ttyd not found; install with: brew install ttyd", file=sys.stderr)
+        print(
+            "error: ttyd not found; use brew install ttyd, your Linux package manager, "
+            "or an upstream release (https://github.com/tsl0922/ttyd/releases)",
+            file=sys.stderr,
+        )
         return 2
     command = list(args.command)
     if command and command[0] == "--":
@@ -495,6 +527,10 @@ def command_terminal_start(args: argparse.Namespace) -> int:
             "If render-check shows duplicated panes, crushed spacing, missing colors, or a reconnect page, run terminal-stop and fix setup before capture.",
         ],
     }
+    if not ready:
+        metadata["stopped"] = stop_terminal_group(pid)
+        if metadata["stopped"]:
+            metadata["stopped_utc"] = utc_now()
     terminal_metadata_path(run).write_text(
         json.dumps(metadata, indent=2), encoding="utf-8"
     )
@@ -515,6 +551,15 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
     pid = None
     if isinstance(data, dict) and isinstance(data.get("pid"), int):
         pid = int(data["pid"])
+        if data.get("stopped") is True:
+            result = {
+                "run": str(run),
+                "pid": pid,
+                "alreadyStopped": True,
+                "stopped": True,
+            }
+            print(json.dumps(result, indent=2))
+            return 0
     elif (run / "ttyd.pid").exists():
         try:
             pid = int((run / "ttyd.pid").read_text(encoding="utf-8").strip())
@@ -523,27 +568,14 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
     if not pid:
         print(f"error: no terminal pid found for {run}", file=sys.stderr)
         return 2
-    stopped = False
-    for sig, delay in [(signal.SIGTERM, 1.0), (signal.SIGKILL, 0.0)]:
-        try:
-            os.killpg(pid, sig)
-        except ProcessLookupError:
-            stopped = True
-            break
-        except PermissionError as exc:
-            print(f"error: cannot stop terminal pid {pid}: {exc}", file=sys.stderr)
-            return 2
-        deadline = time.time() + delay
-        while time.time() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                stopped = True
-                break
-            time.sleep(0.025)
-        if stopped:
-            break
-    result = {"run": str(run), "pid": pid, "stopped": stopped, "stopped_utc": utc_now()}
+    try:
+        stopped = stop_terminal_group(pid)
+    except PermissionError as exc:
+        print(f"error: cannot stop terminal pid {pid}: {exc}", file=sys.stderr)
+        return 2
+    result = {"run": str(run), "pid": pid, "stopped": stopped}
+    if stopped:
+        result["stopped_utc"] = utc_now()
     if isinstance(data, dict):
         data.update(result)
         terminal_metadata_path(run).write_text(

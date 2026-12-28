@@ -2,7 +2,7 @@
 // (`watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs`).
 
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -67,7 +67,7 @@ function errorMessage(error) {
 }
 
 /**
- * `WATCH_PR_CONFIG`, or `watch-pr.json` in the Pi agent directory.
+ * Explicit settings win even when missing. Only fall back to Roam for the default profile.
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string}
  */
@@ -75,18 +75,21 @@ export function configPath(env = process.env) {
   if (env.WATCH_PR_CONFIG !== undefined && env.WATCH_PR_CONFIG.length > 0) {
     return env.WATCH_PR_CONFIG;
   }
+  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
   const agent = env.PI_CODING_AGENT_DIR;
-  let directory;
-  if (agent === undefined || agent.length === 0) {
-    directory = join(homedir(), ".pi", "agent");
-  } else if (agent === "~") {
-    directory = homedir();
-  } else if (agent.startsWith("~/")) {
-    directory = join(homedir(), agent.slice(2));
-  } else {
-    directory = agent;
+  if (agent !== undefined && agent.length > 0) {
+    if (agent === "~" || agent.startsWith("~/")) {
+      return join(home, agent.slice(2), "watch-pr.json");
+    }
+    return join(agent, "watch-pr.json");
   }
-  return join(directory, "watch-pr.json");
+  const standard = join(home, ".pi", "agent", "watch-pr.json");
+  if (existsSync(standard)) {
+    return standard;
+  }
+  const xdg = env.XDG_CONFIG_HOME;
+  const roam = join(xdg !== undefined && xdg.length > 0 ? xdg : join(home, ".config"), "pi", "watch-pr.json");
+  return existsSync(roam) ? roam : standard;
 }
 
 /**

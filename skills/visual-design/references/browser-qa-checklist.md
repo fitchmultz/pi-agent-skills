@@ -8,11 +8,12 @@ Read this reference before completing visual work. Never claim a page, app, or d
 - **Standalone HTML or strict-CSP page:** Start a temporary local HTTP server on loopback (`127.0.0.1`) rather than opening `file://` directly, because `file://` changes CORS, ES module loading, font behavior, and CSP enforcement.
 - **Emulate target CSP when shipping to a strict host:** Serve the standalone HTML with a small local Node HTTP server that attaches the destination host's exact `Content-Security-Policy` header so blocked scripts, styles, fonts, or `data:` favicons fail immediately during QA instead of after publish.
   - Use the destination host's **actual** CSP header verbatim rather than a guessed subset: a stricter synthetic header causes false font/script failures, while a looser one hides broken production assets.
+- **Colocation and process lifetime:** On hosts without `background_command` (such as base official Pi, Durable, or Roam) or where browser tools and shell commands may run on different machines, start the temporary loopback server and run headless capture inside a single shell invocation so `127.0.0.1` stays alive and reachable; stop the temporary server when that shell invocation exits, keep the captured PNGs until after visual inspection via native image reading (`read`), and delete the temporary capture directory once inspection is complete.
 
 ## 2. Choose an available browser runner
 
-1. Inspect the active tool catalog first (and check deferred tools with `tool_search` if needed). When `agent_browser` is available, use it to open the page, click through states, check `console` and `errors`, resize viewports, and capture PNG screenshots.
-2. Otherwise, drive headless Chromium via Playwright (`playwright`) or installed Chrome/Chromium from the shell.
+1. Inspect the active tool catalog first (`agent_browser` or a host-provided browser tool). Check deferred tools via `tool_search` or `codemode` when the host exposes them (Roam exposes plugin tools via `codemode` without `tool_search`). When an active browser tool can reach the target URL, use it to open the page, click through states, check `console` and `errors`, resize viewports, and capture PNG screenshots.
+2. Otherwise, fall back to headless Chromium via Playwright (`playwright`) or installed Chrome/Chromium from the shell (preferred when pairing with a temporary loopback server in one shell invocation).
 3. Open **every** captured PNG with native image reading and visually inspect it — do not rely only on exit codes, DOM snapshots, or image dimensions.
 
 ## 3. Capture and inspect the required views

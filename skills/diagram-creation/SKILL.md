@@ -17,12 +17,13 @@ Honor the requested views, format and style. For review only, inspect the suppli
 
 Resolve paths from this skill directory. Check only the selected mode's tools. Respect install restrictions and keep renderers out of project dependencies unless the project needs them.
 On macOS, install missing fallback renderers with `brew install librsvg d2` and Python with `brew install python` when current or standing environment policy permits it; do not ask again for covered installs.
+On Linux, install `librsvg` (such as `librsvg2-bin` or `librsvg`) and Python 3 via the system package manager and `d2` from upstream releases (`d2lang.com`) when permitted.
 
 Choose one mode per view:
 
 1. **HTML/CSS with DOM-measured SVG connectors (default).** Use on macOS, Linux and Windows with Node and Chromium, Chrome, Brave or cached Playwright Chromium. No npm runtime dependencies.
    Read [HTML editorial design](references/html-editorial.md) before authoring. Use the bundled OFL fonts in `assets/fonts/fonts.css`.
-   `assets/html-starter.html` is optional, not a prescribed layout. Use `--embed-fonts` for standalone HTML outside the skill directory.
+   `assets/html-starter.html` is optional, not a prescribed layout. Use `--embed-fonts` for standalone HTML outside the skill directory; if bundled `.woff2` font files are absent (for example in text-only skill bundles), remove the `<link ... data-diagram-fonts>` stylesheet reference, use installed system fonts, omit `--embed-fonts`, and deliver standalone HTML without embedded fonts (or switch to SVG-native).
 2. **Pure editable SVG.** Use for an explicit `.svg` source request or a browserless host such as Android/Termux.
    Read [SVG-native design](references/svg-native.md). The Bash helper needs Node and `rsvg-convert` (librsvg), which ignores embedded `@font-face` and uses installed fonts.
 3. **D2.** Use when requested or when graph density clearly calls for automatic layout.
@@ -59,18 +60,21 @@ Reflow before shrinking type. For difficult boundaries or routing, see [layout a
 
 ## Render and inspect
 
-Set `skill` to this skill's absolute directory. Substitute the destination width for 900, or omit `--preview-width` for the 980px default.
+Shell variables do not persist across separate shell tool calls. Pass this skill's resolved absolute directory directly in each command, or set `SKILL_DIR` inside the same shell invocation. On hosts storing skill bundles outside the workspace filesystem (for example standalone `pi-durable`), materialize the skill first and use the returned on-disk directory as `SKILL_DIR` before running any renderer (rematerializing after a workspace restart). Invoke `.sh` helpers through `bash` so hosts that materialize skill files without executable mode bits still run them. Substitute the destination width for 900, or omit `--preview-width` for the 980px default.
 
 ```bash
 # HTML: work on a copy. Embedding fonts updates the HTML in place.
-node "$skill/scripts/render_html.mjs" --embed-fonts --preview-width 900 diagram.html diagram.png
+SKILL_DIR="/path/to/diagram-creation"
+node "$SKILL_DIR/scripts/render_html.mjs" --embed-fonts --preview-width 900 diagram.html diagram.png
 
 # SVG: keep the source editable.
-"$skill/scripts/render_svg.sh" --preview-width 900 diagram.svg diagram.png
+SKILL_DIR="/path/to/diagram-creation"
+bash "$SKILL_DIR/scripts/render_svg.sh" --preview-width 900 diagram.svg diagram.png
 
 # D2: output base produces both SVG and PNG.
+SKILL_DIR="/path/to/diagram-creation"
 d2 validate diagram.d2
-"$skill/scripts/render_diagram.sh" --preview-width 900 diagram.d2 diagram
+bash "$SKILL_DIR/scripts/render_diagram.sh" --preview-width 900 diagram.d2 diagram
 ```
 
 1. Resolve the HTML renderer's DOM overflow and node/label collision findings. Require full PNG decode for every mode. Neither check proves the drawing is correct.
@@ -80,8 +84,9 @@ d2 validate diagram.d2
 
 ## Deliver
 
-- HTML editorial: standalone editable `.html` with embedded fonts and a 2x `.png`.
+- HTML editorial: standalone editable `.html` with embedded fonts (or installed system fonts without `<link ... data-diagram-fonts>` when bundled `.woff2` assets are absent) and a 2x `.png`.
 - SVG-native: editable `.svg` and rendered `.png`.
 - D2: editable `.d2`, rendered `.svg` and `.png`.
 
+Keep final deliverables in a persistent workspace path (such as `/workspace` in containerized Durable hosts); in Roam, delivered paths belong to the conversation's execution machine.
 Give final paths, renderer and dimensions. Report actual decode, source/export alignment and visual inspection results, plus any unresolved factual or visual limits.

@@ -19,6 +19,47 @@ In Pi, try this on a branch you’re reviewing:
 
 Pi can also choose a skill from a plain-language request. Use `/skill:name` to choose one yourself. Only `lyrics` requires an explicit command.
 
+## Choose your host
+
+The same 13 skills are available across three hosts on both distributions: each host offers 12 skills to the model and keeps `lyrics` available by request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
+
+| Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                               |
+| ---------------------------- | ---------------------------------------------- | ---------------------------------------------- |
+| Coding agent                 | `pi install`, then `/skill:name`               | `pi install`, then `/skill:name`               |
+| `@earendil-works/pi-roam`    | Install on the execution machine, then `@name` | Install on the execution machine, then `@name` |
+| `@earendil-works/pi-durable` | Register the skills extension                  | Register the skills extension                  |
+
+### Roam
+
+Roam requires Node.js 26.15.1 or later and looks for files on the machine where the conversation runs. It doesn't read the coding agent's package list. From a checkout of this repository on that machine, run:
+
+```sh
+npm run install:roam
+```
+
+This runs `node scripts/install-roam-skills.mjs` and links the skills into `~/.config/pi/skills`. Keep the checkout in place, or use `npm run install:roam -- --mode copy` for a self-contained copy. In Roam, type `@watch-pr` or `@lyrics`. A project skill with the same name takes precedence.
+
+The installer leaves existing personal skills in place and installs the rest. To back up and replace just one conflict, run `npm run install:roam -- --replace handoff`. Run `npm run install:roam -- --uninstall` to remove only managed entries.
+
+### Durable
+
+Bare Durable doesn't discover skills. Add this Git package to your app's dependencies, then install the bridge alongside the coding tools in the registry you pass to `Harness.open`:
+
+```js
+import { createRegistry } from "@earendil-works/pi-durable";
+import { createCodingTools } from "@earendil-works/pi-durable/tools";
+import { createBundledSkillsExtension, expandBundledSkill } from "@fitchmultz/pi-agent-skills/durable";
+
+const registry = createRegistry();
+registry.install(createCodingTools());
+registry.install(createBundledSkillsExtension());
+
+// For an explicit request, submit this text as user input.
+const { text } = expandBundledSkill("lyrics", "check verse 1");
+```
+
+The execution environment must be able to read the package paths in the prompt. The separate [fitchmultz/pi-durable](https://github.com/fitchmultz/pi-durable) Cloudflare app has its own skill storage and is outside this matrix.
+
 ## Skills
 
 | Skill                                                        | Use it for                                                                                                                                        |
@@ -27,10 +68,10 @@ Pi can also choose a skill from a plain-language request. Use `/skill:name` to c
 | [`code-smells`](skills/code-smells/SKILL.md)                 | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway. |
 | [`deslop`](skills/deslop/SKILL.md)                           | Remove AI noise from diffs or named files (TypeScript, Rust, C, and tests). Tighten existing docs, PR descriptions, messages, and drafts.         |
 | [`diagram-creation`](skills/diagram-creation/SKILL.md)       | Create high-craft technical diagrams with editable HTML, SVG, or D2 source.                                                                       |
-| [`dogfood`](skills/dogfood/SKILL.md)                         | Test real workflows in a browser, macOS app or terminal UI, including independent checks of changed user journeys.                                |
+| [`dogfood`](skills/dogfood/SKILL.md)                         | Test real workflows in a browser, macOS app, or terminal UI, including independent checks of changed user journeys.                               |
 | [`handoff`](skills/handoff/SKILL.md)                         | Write instructions for the next session or a delegated task.                                                                                      |
-| [`lyrics`](skills/lyrics/SKILL.md)                           | Find and respell lyrics for vocal synthesis. Command only: `/skill:lyrics`.                                                                       |
-| [`pi-development`](skills/pi-development/SKILL.md)           | Build, debug, review, or package Pi extensions.                                                                                                   |
+| [`lyrics`](skills/lyrics/SKILL.md)                           | Find and respell lyrics for vocal synthesis. Invoke explicitly with `/skill:lyrics`, `@lyrics`, or the Durable bridge.                            |
+| [`pi-development`](skills/pi-development/SKILL.md)           | Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins.                                                  |
 | [`spin-off`](skills/spin-off/SKILL.md)                       | Launch a named, independent Pi coordinator for a project with a copy of this session’s history. Requires a saved session and tmux.                |
 | [`ssh-unix-ops`](skills/ssh-unix-ops/SKILL.md)               | Work on Linux, macOS, or WSL2 hosts over SSH.                                                                                                     |
 | [`ux-review`](skills/ux-review/SKILL.md)                     | Review user-facing changes for usability and complete workflows.                                                                                  |

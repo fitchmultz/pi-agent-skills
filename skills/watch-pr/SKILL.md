@@ -5,20 +5,24 @@ description: "Wait for PR checks, reviews, or merge readiness; list, reply to, o
 
 # Watch a pull request
 
-Use the four read-only/helper scripts under `scripts/` instead of custom `gh` polling loops:
+If the host stores skills outside the workspace filesystem (for example, standalone `pi-durable`), materialize this skill before running scripts, use the returned on-disk directory as `SKILL_DIRECTORY`, and rematerialize after a workspace restart.
+
+Use the four helpers under `scripts/` instead of custom `gh` polling loops:
 
 - `scripts/watch-pr.mjs`: poll a PR until head-commit checks, configured reviewers, threads/comments, and GitHub merge state are ready (or blocked). Never merges, comments, reruns, or resolves.
 - `scripts/pr-threads.mjs`: list, reply to, or resolve inline review threads (`PRRT_...`) and PR comments (`IC_...`), or patch PR descriptions safely.
 - `scripts/pr-logs.mjs`: inspect failed GitHub Actions or Depot CI checks/jobs on the head commit.
 - `scripts/watch-run.mjs`: poll a GitHub Actions or Depot CI run until completion or an approval gate.
 
-All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and route through `watch-pr.json` (`~/.pi/agent/watch-pr.json` or `WATCH_PR_CONFIG`; see [config.example.json](config.example.json)).
+All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and use one [configuration file](config.example.json). A nonempty `WATCH_PR_CONFIG` wins, then `PI_CODING_AGENT_DIR/watch-pr.json` if the directory is set. Otherwise use `~/.pi/agent/watch-pr.json`, falling back to Roam's `${XDG_CONFIG_HOME:-~/.config}/pi/watch-pr.json` only if the first file is absent and the second exists.
+
+**Running either watcher:** Use `background_command` when available (Fitch Pi or a Durable/Roam host providing it). The JSON examples below start background jobs. Do other work or end the turn; never poll the job. Without it (official Pi, bare Durable, or stock Roam), run the example's `command` in foreground `bash`. Set the **script's** `--timeout SECONDS` below the shell tool's `timeout` budget, or take a single snapshot with `--once` (`watch-pr.mjs` also accepts `--once --json`). Both read-only watchers are safe to restart after interruption.
 
 **Polling:** Both watchers poll every 15 seconds for the first 3 minutes, every 30 seconds until 10 minutes, then every 60 seconds. Use `--interval SECONDS` for a fixed interval (positive values below 10 clamp to 10; `--interval 60` stays fixed). Eligible GitHub REST reads reuse ETags. GitHub rate-limit waits take precedence.
 
 ## Watch a PR (`watch-pr.mjs`)
 
-Run one `background_command` watcher per PR from the pushed worktree. Use `--sha HEAD` (resolved once in the invoking worktree) or an actual Git commit ID, never a manually expanded short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running. Do other work or end the turn; never poll the job. On hosts without `background_command`, use `bash` with `--timeout` below the tool deadline.
+Run one watcher per PR. From the pushed worktree use `--sha HEAD` (resolved once). When the shell is outside that checkout, as can happen on Durable or Roam, pass a PR URL or a number with `--repo OWNER/NAME` and an explicit `--sha` commit ID. Never manually expand a short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running.
 
 ```json
 {
@@ -30,7 +34,7 @@ Run one `background_command` watcher per PR from the pushed worktree. Use `--sha
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
 - **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha HEAD` or `--sha SHA` (wait for GitHub to reflect a fresh push; resolves `HEAD` once in the invoking worktree, follows newer pushes automatically, and accepts 7–40 hex digits for remote-only runs), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
 - **Shared commits:** When PRs share a head commit, `watch-pr.mjs` and `pr-logs.mjs` automatically check which runs belong to the requested PR. A newer passing run can clear a known failure only if the scripts can tie it to that PR.
-- **Completion notice:** exit `0` (`READY` or `MERGED`) prints no notice body; inspect the commit via `background_command` `status` if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
+- **Completion notice:** Only for jobs started with `background_command`, exit `0` (`READY` or `MERGED`) has no notice body; use `background_command` `status` to inspect the commit if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
 - **Merge queue:** if queued in GitHub's merge queue, the watcher stays active until `MERGED` (`0`), queue check failure (`4`), or queue ejection (`4`/`6`).
 
 | Exit | Verdict                              | Action                                                                                                                                                                                                                                                                                                                                                     |
@@ -64,7 +68,7 @@ EOF
 node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/123 --patch-body edits.json
 ```
 
-- Pass `expectedLatestCommentId` (from `--list --json` `latestComment.id`) when resolving an existing multi-comment thread in `--batch`; the script rechecks before posting/resolving so concurrent replies are not buried.
+- Before retrying an interrupted reply or batch, inspect live threads with `--list --all --json` and retry only missing operations. For inline threads, prefer `--batch` with `expectedLatestCommentId` (from `latestComment.id`); include it when resolving an existing multi-comment thread so concurrent replies are not buried.
 - Inspect batch JSON receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`); never re-post a `partial` item's reply when only resolution needs a retry.
 - Exit codes: `0` success, `7` GitHub error or incomplete batch item, `64` usage/patch/config error.
 
