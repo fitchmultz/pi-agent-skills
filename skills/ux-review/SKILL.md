@@ -1,6 +1,7 @@
 ---
 name: ux-review
 description: "Review code, plans, designs, and existing evidence for usability, recovery, and truthful outcomes. Supports review-first fixes when requested. Not live exploratory QA (use dogfood) or visual-polish review (use visual-design)."
+disable-model-invocation: true
 ---
 
 # End-User Experience Review

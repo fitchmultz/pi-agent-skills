@@ -17,11 +17,11 @@ In Pi, try this on a branch you’re reviewing:
 
 > /skill:ux-review Review the checkout changes. Can a customer recover if payment fails?
 
-Pi can also choose a skill from a plain-language request. Use `/skill:name` to choose one yourself. Only `lyrics` requires an explicit command.
+Pi can also choose a skill from a plain-language request. Use `/skill:name` to choose one yourself. Four manual-only skills (`code-smells`, `handoff`, `lyrics`, and `ux-review`) require explicit invocation.
 
 ## Choose your host
 
-The same 13 skills are available across three hosts on both distributions: each host offers 12 skills to the model and keeps `lyrics` available by request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
+The same 13 skills are available across three hosts on both distributions: each host offers 9 skills to the model and keeps `code-smells`, `handoff`, `lyrics`, and `ux-review` available by explicit request. (`spin-off` requires a saved coding-agent session and `tmux`, so stock Durable and Roam fall back to native session controls or `handoff`.)
 
 | Host                         | Official Pi 1.12.0+                            | Fitch Pi 1.12.0+                                                |
 | ---------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
@@ -41,7 +41,7 @@ pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills
 pi-roam plugin install /path/to/pi-agent-skills
 ```
 
-Start-screen and session `@` pickers then surface every skill (including manual-only `@lyrics`), and the worker materializes `SKILL.md` and companion files on the conversation's machine on demand. Enabled project and home filesystem skills take precedence over a bundled plugin skill of the same name; disabling filesystem switches keeps the plugin skills active. Node scripts, tooling, or custom Node setups that want the bundled `PluginSkill[]` data directly can import `loadBundledPluginSkills()` from `@fitchmultz/pi-agent-skills/roam` (do not import `./roam` inside a Roam plugin facet because it resolves `skills/` via `import.meta.url`, which Chord's facet loader refuses).
+Start-screen and session `@` pickers then surface every skill (including manual-only `@code-smells`, `@handoff`, `@lyrics`, and `@ux-review`), and the worker materializes `SKILL.md` and companion files on the conversation's machine on demand. Enabled project and home filesystem skills take precedence over a bundled plugin skill of the same name; disabling filesystem switches keeps the plugin skills active. Node scripts, tooling, or custom Node setups that want the bundled `PluginSkill[]` data directly can import `loadBundledPluginSkills()` from `@fitchmultz/pi-agent-skills/roam` (do not import `./roam` inside a Roam plugin facet because it resolves `skills/` via `import.meta.url`, which Chord's facet loader refuses).
 
 **Official Pi Roam 1.12.0 (machine-local install):** Official Pi Roam 1.12.0 does not include `PluginSkills` or the Fitch Pi `.npmrc` staging fix (`fitchmultz/pi#888`), so `pi-roam plugin install git:github.com/fitchmultz/pi-agent-skills` is refused (due to the repository's root `.npmrc`) and a local plugin install degrades to a clean no-op. From a checkout of this repository on the machine where the conversation runs, install into `~/.config/pi/skills`:
 
@@ -74,21 +74,21 @@ The execution environment must be able to read the package paths in the prompt. 
 
 ## Skills
 
-| Skill                                                        | Use it for                                                                                                                                            |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Check whether a performance measurement is repeatable and relevant.                                                                                   |
-| [`code-smells`](skills/code-smells/SKILL.md)                 | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway.     |
-| [`deslop`](skills/deslop/SKILL.md)                           | Remove AI noise from diffs or named files, modules, or directories in any language, and tighten existing docs, PR descriptions, messages, and drafts. |
-| [`diagram-creation`](skills/diagram-creation/SKILL.md)       | Create high-craft technical diagrams with editable HTML, SVG, or D2 source.                                                                           |
-| [`dogfood`](skills/dogfood/SKILL.md)                         | Test real workflows in a browser, macOS app, or terminal UI, including independent checks of changed user journeys.                                   |
-| [`handoff`](skills/handoff/SKILL.md)                         | Write instructions for the next session or a delegated task.                                                                                          |
-| [`lyrics`](skills/lyrics/SKILL.md)                           | Find and respell lyrics for vocal synthesis. Invoke explicitly with `/skill:lyrics`, `@lyrics`, or the Durable bridge.                                |
-| [`pi-development`](skills/pi-development/SKILL.md)           | Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins.                                                      |
-| [`spin-off`](skills/spin-off/SKILL.md)                       | Launch a named, independent Pi coordinator for a project with a copy of this session’s history. Requires a saved session and tmux.                    |
-| [`ssh-unix-ops`](skills/ssh-unix-ops/SKILL.md)               | Work on Linux, macOS, or WSL2 hosts over SSH.                                                                                                         |
-| [`ux-review`](skills/ux-review/SKILL.md)                     | Review user-facing changes for usability and complete workflows.                                                                                      |
-| [`visual-design`](skills/visual-design/SKILL.md)             | Design and build web pages, apps, and illustrated reports, then check them in a browser.                                                              |
-| [`watch-pr`](skills/watch-pr/SKILL.md)                       | Follow PR checks and reviews, inspect failed jobs, and respond to review threads.                                                                     |
+| Skill                                                        | Use it for                                                                                                                                                                                                                            |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Check whether a performance measurement is repeatable and relevant.                                                                                                                                                                   |
+| [`code-smells`](skills/code-smells/SKILL.md)                 | Find and rank maintainability problems without editing code. The independent source review requires Gemini Helium High via Cloudflare AI Gateway. Invoke explicitly with `/skill:code-smells`, `@code-smells`, or the Durable bridge. |
+| [`deslop`](skills/deslop/SKILL.md)                           | Remove AI noise from diffs or named files, modules, or directories in any language, and tighten existing docs, PR descriptions, messages, and drafts.                                                                                 |
+| [`diagram-creation`](skills/diagram-creation/SKILL.md)       | Create high-craft technical diagrams with editable HTML, SVG, or D2 source.                                                                                                                                                           |
+| [`dogfood`](skills/dogfood/SKILL.md)                         | Test real workflows in a browser, macOS app, or terminal UI, including independent checks of changed user journeys.                                                                                                                   |
+| [`handoff`](skills/handoff/SKILL.md)                         | Write instructions for the next session or a delegated task. Invoke explicitly with `/skill:handoff`, `@handoff`, or the Durable bridge.                                                                                              |
+| [`lyrics`](skills/lyrics/SKILL.md)                           | Find and respell lyrics for vocal synthesis. Invoke explicitly with `/skill:lyrics`, `@lyrics`, or the Durable bridge.                                                                                                                |
+| [`pi-development`](skills/pi-development/SKILL.md)           | Build, debug, review, or package coding-agent extensions, Durable integrations, or Roam plugins.                                                                                                                                      |
+| [`spin-off`](skills/spin-off/SKILL.md)                       | Launch a named, independent Pi coordinator for a project with a copy of this session’s history. Requires a saved session and tmux.                                                                                                    |
+| [`ssh-unix-ops`](skills/ssh-unix-ops/SKILL.md)               | Work on Linux, macOS, or WSL2 hosts over SSH.                                                                                                                                                                                         |
+| [`ux-review`](skills/ux-review/SKILL.md)                     | Review user-facing changes for usability and complete workflows. Invoke explicitly with `/skill:ux-review`, `@ux-review`, or the Durable bridge.                                                                                      |
+| [`visual-design`](skills/visual-design/SKILL.md)             | Design and build web pages, apps, and illustrated reports, then check them in a browser.                                                                                                                                              |
+| [`watch-pr`](skills/watch-pr/SKILL.md)                       | Follow PR checks and reviews, inspect failed jobs, and respond to review threads.                                                                                                                                                     |
 
 ## Compatibility and permissions
 

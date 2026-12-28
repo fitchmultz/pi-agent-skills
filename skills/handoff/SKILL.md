@@ -1,6 +1,7 @@
 ---
 name: handoff
-description: "Write a paste-ready continuation or bounded delegation prompt. On coding-agent hosts use /skill:handoff continue ... or /skill:handoff delegate ... (continue and delegate are modes, not separate slash commands); on Roam use @handoff; elsewhere request it in plain language. Does not launch another agent."
+description: "Write a paste-ready continuation or bounded delegation prompt. Manual invocation only: /skill:handoff continue ... or delegate ... on coding-agent hosts (modes, not slash commands), @handoff on Roam, or expandBundledSkill('handoff', ...).text on Durable. Does not launch another agent."
+disable-model-invocation: true
 ---
 
 # Handoff
@@ -11,7 +12,7 @@ Use the current conversation, decisions, constraints, repo state, and evidence. 
 
 ## Choose the mode
 
-On coding-agent hosts, invoke `/skill:handoff continue ...` or `/skill:handoff delegate ...`; `continue` and `delegate` are modes, not separate slash commands. On Roam use `@handoff`; on Durable and other hosts, make a plain-language request.
+On coding-agent hosts, invoke `/skill:handoff continue ...` or `/skill:handoff delegate ...`; `continue` and `delegate` are modes, not separate slash commands. On Roam use `@handoff`. On Durable submit the text from `expandBundledSkill("handoff", "continue ...")` or `expandBundledSkill("handoff", "delegate ...")` (or the host's explicit skill interface).
 
 Obey an explicit mode. Otherwise infer:
 

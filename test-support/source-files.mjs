@@ -90,6 +90,9 @@ export function skillNames(skillsDir) {
     .sort((a, b) => a.localeCompare(b));
 }
 
+/** Skills marked `disable-model-invocation: true` in frontmatter. */
+export const MANUAL_ONLY_SKILLS = ["code-smells", "handoff", "lyrics", "ux-review"];
+
 /**
  * Check the model's catalog against the source inventory and the execution machine's paths.
  * @param {string} text
@@ -102,7 +105,7 @@ export function assertSkillsCatalog(text, skillsDir) {
   /** @type {unknown} */
   const catalog = new XMLParser().parse(xml);
   assert.ok(isRecord(catalog) && isRecord(catalog.available_skills) && Array.isArray(catalog.available_skills.skill));
-  const names = skillNames(join(root, "skills")).filter((name) => name !== "lyrics");
+  const names = skillNames(join(root, "skills")).filter((name) => !MANUAL_ONLY_SKILLS.includes(name));
   const listed = catalog.available_skills.skill.map((entry) => {
     assert.ok(isRecord(entry) && typeof entry.name === "string");
     const expected = typeof skillsDir === "string" ? join(skillsDir, entry.name, "SKILL.md") : skillsDir(entry.name);
