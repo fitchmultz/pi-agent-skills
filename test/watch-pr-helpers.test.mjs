@@ -183,6 +183,7 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
         },
         workos: {
           gh: "gh-work",
+          summaryBot: "review-app",
           timeoutSeconds: 2400,
           optionalChecks: ["TARS verification task"],
           reviewers: [
@@ -197,6 +198,7 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
           ],
         },
         "workos/tars": {
+          summaryBot: "other-reviewer[bot]",
           mergeWithoutApproval: true,
           timeoutSeconds: 1800,
           optionalChecks: ["TARS verification task", "Nightly Smoke"],
@@ -217,6 +219,8 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
     const scopes = loadConfig(file);
     const tars = settingsFor(scopes, "workos", "tars");
     assert.equal(tars.gh, "gh-work");
+    assert.equal(tars.summaryBot, "other-reviewer[bot]");
+    assert.equal(settingsFor(scopes, "workos", "other").summaryBot, "review-app");
     assert.equal(tars.mergeWithoutApproval, true);
     assert.equal(tars.timeoutSeconds, 1800);
     assert.equal(settingsFor(scopes, "workos", "other").timeoutSeconds, 2400);
@@ -243,6 +247,7 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
     const empty = loadConfig(join(temp, "missing.json"));
     assert.deepEqual(settingsFor(empty, "workos", "tars"), {
       gh: null,
+      summaryBot: null,
       mergeWithoutApproval: false,
       timeoutSeconds: null,
       optionalChecks: [],
@@ -265,6 +270,10 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
     const unknownKey = join(temp, "unknown-key.json");
     writeFileSync(unknownKey, JSON.stringify({ workos: { unknownOption: true } }));
     assert.throws(() => loadConfig(unknownKey), ConfigError);
+    for (const summaryBot of [null, true, "", " ", "[bot]"]) {
+      writeFileSync(unknownKey, JSON.stringify({ "*": { summaryBot } }));
+      assert.throws(() => loadConfig(unknownKey), /summaryBot/);
+    }
 
     const baseTextRule = {
       name: "Greptile",

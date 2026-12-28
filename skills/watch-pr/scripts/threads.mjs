@@ -631,6 +631,21 @@ function isActionableIssueComment(comment, prAuthor, textReviewerRules) {
   return prAuthor !== null && prAuthor.length > 0 && login(comment.author) !== login(prAuthor);
 }
 
+export const SUMMARY_MARKER = "<!-- watch-pr:review-summary -->";
+
+/**
+ * @param {IssueComment} comment
+ * @param {string | null} author
+ */
+export function isReviewSummary(comment, author) {
+  return (
+    comment.authorType === "User" &&
+    author !== null &&
+    comment.author?.toLowerCase() === author.toLowerCase() &&
+    comment.body.startsWith(SUMMARY_MARKER)
+  );
+}
+
 /**
  * @param {IssueComment} comment
  * @param {string | null} prAuthor
@@ -819,7 +834,7 @@ export function unaddressedIssueComments(comments, { prAuthor = null, textReview
   if (!Array.isArray(comments) || comments.length === 0) {
     return [];
   }
-  const ordered = sortIssueComments(comments);
+  const ordered = sortIssueComments(comments).filter((comment) => !isReviewSummary(comment, prAuthor));
   /** @type {CommentEntry[]} */
   const entries = ordered.map((comment) => ({
     comment,

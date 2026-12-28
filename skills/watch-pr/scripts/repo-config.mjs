@@ -24,6 +24,7 @@ import { join } from "node:path";
  * @typedef {CheckReviewerRule | TextReviewerRule} ReviewerRule
  * @typedef {{
  *   gh: string | undefined,
+ *   summaryBot: string | undefined,
  *   mergeWithoutApproval: boolean | undefined,
  *   timeoutSeconds: number | undefined,
  *   optionalChecks: string[],
@@ -31,6 +32,7 @@ import { join } from "node:path";
  * }} ScopeSettings
  * @typedef {{
  *   gh: string | null,
+ *   summaryBot: string | null,
  *   mergeWithoutApproval: boolean,
  *   timeoutSeconds: number | null,
  *   optionalChecks: string[],
@@ -46,7 +48,14 @@ export class ConfigError extends Error {}
 export const DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS = 600;
 export const DEFAULT_WATCH_TIMEOUT_SECONDS = 3600;
 
-const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks", "timeoutSeconds"]);
+const ALLOWED_KEYS = new Set([
+  "gh",
+  "summaryBot",
+  "reviewers",
+  "mergeWithoutApproval",
+  "optionalChecks",
+  "timeoutSeconds",
+]);
 const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
 const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 
@@ -218,6 +227,21 @@ function parseOptionalChecks(path, scope, value) {
  * @param {string} path
  * @param {string} scope
  * @param {unknown} value
+ */
+function parseSummaryBot(path, scope, value) {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== "string" || !/^[^\s[\]]+(?:\[bot\])?$/i.test(value)) {
+    fail(path, `"${scope}".summaryBot must be a non-empty bot login`);
+  }
+  return value;
+}
+
+/**
+ * @param {string} path
+ * @param {string} scope
+ * @param {unknown} value
  * @returns {ScopeSettings}
  */
 function parseScopeSettings(path, scope, value) {
@@ -242,6 +266,7 @@ function parseScopeSettings(path, scope, value) {
   const rawReviewers = Array.isArray(value.reviewers) ? value.reviewers : [];
   return {
     gh: typeof value.gh === "string" ? value.gh : undefined,
+    summaryBot: parseSummaryBot(path, scope, value.summaryBot),
     mergeWithoutApproval: typeof value.mergeWithoutApproval === "boolean" ? value.mergeWithoutApproval : undefined,
     timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
     optionalChecks,
@@ -254,7 +279,7 @@ function parseScopeSettings(path, scope, value) {
  *
  * The file is a JSON object. Each key is `*` (every repository), an owner, or
  * `owner/repository`. Each value may hold `gh` (the GitHub CLI executable),
- * `reviewers`, `mergeWithoutApproval`, `optionalChecks`, and `timeoutSeconds`.
+ * `summaryBot`, `reviewers`, `mergeWithoutApproval`, `optionalChecks`, and `timeoutSeconds`.
  * Unknown keys are rejected: a misspelled rule must not be silently dropped.
  *
  * @param {string} path
@@ -305,6 +330,7 @@ export function settingsFor(scopes, owner, repo) {
     .filter((scope) => scope !== undefined);
   return {
     gh: matching.findLast((scope) => scope.gh !== undefined && scope.gh.length > 0)?.gh ?? null,
+    summaryBot: matching.findLast((scope) => scope.summaryBot !== undefined)?.summaryBot ?? null,
     mergeWithoutApproval:
       matching.findLast((scope) => scope.mergeWithoutApproval !== undefined)?.mergeWithoutApproval ?? false,
     timeoutSeconds: matching.findLast((scope) => scope.timeoutSeconds !== undefined)?.timeoutSeconds ?? null,
