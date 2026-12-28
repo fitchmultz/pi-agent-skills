@@ -9,7 +9,7 @@ Read this before you add a package, change its manifest, scripts, CI, or documen
 - This file grants no authority to push, merge, tag, or publish. The authority rules are in `SKILL.md` and in [publishing/workflow.md](publishing/workflow.md#authorization-boundary).
 - Related owners: [house-conventions-ux.md](house-conventions-ux.md) for what the person sees, [house-conventions-tool-contract.md](house-conventions-tool-contract.md) for what the model sees.
 
-Words: the *fleet* is the list of repositories in `fleet.json`. An *npm channel* is a fleet entry with `npmRelease: "automatic"`. A *Git-only* package has no `npmPackage` in its fleet entry and installs with `pi install git:github.com/fitchmultz/<repo>`. The *floor* is the oldest official Pi version that a package supports.
+Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_ is a fleet entry with `npmRelease: "automatic"`. A _Git-only_ package has no `npmPackage` in its fleet entry and installs with `pi install git:github.com/fitchmultz/<repo>`. The _floor_ is the oldest official Pi version that a package supports.
 
 ## Layout
 

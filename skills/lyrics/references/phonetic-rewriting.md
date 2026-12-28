@@ -171,17 +171,17 @@ Do not over-segment every few lines.
 
 ## Style target
 
-| Original | Accent drift (function words everywhere) | Preferred |
-| --- | --- | --- |
-| `know` / `whole` / `see` | `noe` / `whoal` / `seea` | `no` / `hole` / `sea` _(true homophones first)_ |
-| `How you like it, daddy?` | `How u lyke it daddee` | `How you lyke it, dad-E` |
-| `I don't want you back` | `ah dont wannt u bakk` | `I don't want you bakk` |
-| `Nothing but the blood of Jesus` | `nuthin butt da blud uv geezus` | `Nuthin but tha blud ov Jesus` |
-| `Oh, precious is the flow` | `o preshus iz da flo` | `O, preh-shush iz tha floe` |
-| `Would you be free from the burden of sin?` | `wood ya b free frum da burdn a syn` | `Would u be free from tha burdn of syn?` |
-| `There's wonderful power in the blood` | `ders wundafull pawer in da blud` | `Therez wonderphul powur in the blud` |
-| `Freek-a-leek` | `Phreek uh leek` | `Free-kuh-leak` |
-| `24, 34, 46, good and thick` | `24 34 46 gud an thick` | `Twen-T four, thir-T four, for-T six, good and thick` |
+| Original                                    | Accent drift (function words everywhere) | Preferred                                             |
+| ------------------------------------------- | ---------------------------------------- | ----------------------------------------------------- |
+| `know` / `whole` / `see`                    | `noe` / `whoal` / `seea`                 | `no` / `hole` / `sea` _(true homophones first)_       |
+| `How you like it, daddy?`                   | `How u lyke it daddee`                   | `How you lyke it, dad-E`                              |
+| `I don't want you back`                     | `ah dont wannt u bakk`                   | `I don't want you bakk`                               |
+| `Nothing but the blood of Jesus`            | `nuthin butt da blud uv geezus`          | `Nuthin but tha blud ov Jesus`                        |
+| `Oh, precious is the flow`                  | `o preshus iz da flo`                    | `O, preh-shush iz tha floe`                           |
+| `Would you be free from the burden of sin?` | `wood ya b free frum da burdn a syn`     | `Would u be free from tha burdn of syn?`              |
+| `There's wonderful power in the blood`      | `ders wundafull pawer in da blud`        | `Therez wonderphul powur in the blud`                 |
+| `Freek-a-leek`                              | `Phreek uh leek`                         | `Free-kuh-leak`                                       |
+| `24, 34, 46, good and thick`                | `24 34 46 gud an thick`                  | `Twen-T four, thir-T four, for-T six, good and thick` |
 
 ## Worked example: minimal-first (passed, then subtracted)
 

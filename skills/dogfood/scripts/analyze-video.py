@@ -12,20 +12,25 @@
 Creates contact sheets, anomaly triptychs, diff heatmaps, anomalies.ndjson,
 reports/manifest.json, and reports/review.md.
 """
+
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_left, bisect_right
 import json
 import math
 import sys
-from dataclasses import dataclass, asdict
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
+from contextlib import suppress
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 
-class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
+class HelpFormatter(
+    argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter
+):
     pass
 
 
@@ -40,15 +45,20 @@ def load_dependencies() -> int:
     """Import heavy CV dependencies after argparse can handle --help."""
     global cv2, np, Image, ImageDraw, ImageFont
     try:
-        import cv2 as cv2_module  # type: ignore
-        import numpy as np_module  # type: ignore
-    except Exception as exc:  # pragma: no cover
+        import cv2 as cv2_module
+        import numpy as np_module
+    except (ImportError, OSError) as exc:  # pragma: no cover
         print(f"error: OpenCV/numpy import failed: {exc}", file=sys.stderr)
-        print("install with: uv pip install opencv-python-headless numpy pillow", file=sys.stderr)
+        print(
+            "install with: uv pip install opencv-python-headless numpy pillow",
+            file=sys.stderr,
+        )
         return 4
     try:
-        from PIL import Image as Image_module, ImageDraw as ImageDraw_module, ImageFont as ImageFont_module  # type: ignore
-    except Exception as exc:  # pragma: no cover
+        from PIL import Image as Image_module
+        from PIL import ImageDraw as ImageDraw_module
+        from PIL import ImageFont as ImageFont_module
+    except (ImportError, OSError) as exc:  # pragma: no cover
         print(f"error: Pillow import failed: {exc}", file=sys.stderr)
         print("install with: uv pip install pillow", file=sys.stderr)
         return 4
@@ -80,8 +90,8 @@ class Anomaly:
     score: int
     time: float
     frame_no: int
-    details: dict
-    evidence: dict
+    details: dict[str, Any]
+    evidence: dict[str, str]
 
 
 @dataclass
@@ -109,22 +119,77 @@ def parse_args() -> argparse.Namespace:
             "exit codes: 0 success, 2 input file missing, 3 video decode failure, 4 missing Python dependency"
         ),
     )
-    parser.add_argument("--video", required=True, help="Input video path, usually RUN/video.webm")
-    parser.add_argument("--out-dir", required=True, help="Run/output directory to populate")
-    parser.add_argument("--sample-fps", type=float, default=6.0, help="FPS used for anomaly analysis")
-    parser.add_argument("--contact-fps", type=float, default=1.0, help="FPS used for contact sheets")
-    parser.add_argument("--max-anomalies", type=int, default=20, help="Maximum anomaly cards to write")
-    parser.add_argument("--actions", help="Optional actions.ndjson path. Defaults to OUT_DIR/actions.ndjson when present")
-    parser.add_argument("--analysis-width", type=int, default=320, help="Resize width for frame-diff analysis")
-    parser.add_argument("--contact-width", type=int, default=360, help="Tile width for contact sheet frames")
-    parser.add_argument("--tile-cols", type=int, default=5, help="Contact sheet columns")
+    parser.add_argument(
+        "--video", required=True, help="Input video path, usually RUN/video.webm"
+    )
+    parser.add_argument(
+        "--out-dir", required=True, help="Run/output directory to populate"
+    )
+    parser.add_argument(
+        "--sample-fps", type=float, default=6.0, help="FPS used for anomaly analysis"
+    )
+    parser.add_argument(
+        "--contact-fps", type=float, default=1.0, help="FPS used for contact sheets"
+    )
+    parser.add_argument(
+        "--max-anomalies", type=int, default=20, help="Maximum anomaly cards to write"
+    )
+    parser.add_argument(
+        "--actions",
+        help="Optional actions.ndjson path. Defaults to OUT_DIR/actions.ndjson when present",
+    )
+    parser.add_argument(
+        "--analysis-width",
+        type=int,
+        default=320,
+        help="Resize width for frame-diff analysis",
+    )
+    parser.add_argument(
+        "--contact-width",
+        type=int,
+        default=360,
+        help="Tile width for contact sheet frames",
+    )
+    parser.add_argument(
+        "--tile-cols", type=int, default=5, help="Contact sheet columns"
+    )
     parser.add_argument("--tile-rows", type=int, default=6, help="Contact sheet rows")
-    parser.add_argument("--blank-stddev", type=float, default=3.0, help="Stddev threshold for blank frame detection")
-    parser.add_argument("--white-mean", type=float, default=245.0, help="Mean threshold for white blank frames")
-    parser.add_argument("--black-mean", type=float, default=10.0, help="Mean threshold for black blank frames")
-    parser.add_argument("--major-change", type=float, default=0.25, help="Changed-pixel ratio for major visual changes")
-    parser.add_argument("--flicker-change", type=float, default=0.10, help="Adjacent changed-pixel ratio for flicker detection")
-    parser.add_argument("--flicker-return", type=float, default=0.02, help="Two-back ratio for A-B-A flicker detection")
+    parser.add_argument(
+        "--blank-stddev",
+        type=float,
+        default=3.0,
+        help="Stddev threshold for blank frame detection",
+    )
+    parser.add_argument(
+        "--white-mean",
+        type=float,
+        default=245.0,
+        help="Mean threshold for white blank frames",
+    )
+    parser.add_argument(
+        "--black-mean",
+        type=float,
+        default=10.0,
+        help="Mean threshold for black blank frames",
+    )
+    parser.add_argument(
+        "--major-change",
+        type=float,
+        default=0.25,
+        help="Changed-pixel ratio for major visual changes",
+    )
+    parser.add_argument(
+        "--flicker-change",
+        type=float,
+        default=0.10,
+        help="Adjacent changed-pixel ratio for flicker detection",
+    )
+    parser.add_argument(
+        "--flicker-return",
+        type=float,
+        default=0.02,
+        help="Two-back ratio for A-B-A flicker detection",
+    )
     return parser.parse_args()
 
 
@@ -150,7 +215,9 @@ def resize_width(frame: np.ndarray, width: int) -> np.ndarray:
     if w == width:
         return frame
     scale = width / float(w)
-    return cv2.resize(frame, (width, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    return cv2.resize(
+        frame, (width, max(1, int(h * scale))), interpolation=cv2.INTER_AREA
+    )
 
 
 def changed_ratio(a: np.ndarray, b: np.ndarray, threshold: int = 30) -> float:
@@ -160,7 +227,9 @@ def changed_ratio(a: np.ndarray, b: np.ndarray, threshold: int = 30) -> float:
     return float((diff > threshold).sum()) / float(diff.size)
 
 
-def read_samples(video: Path, sample_fps: float, analysis_width: int, contact_width: int = 360) -> tuple[list[Sample], dict]:
+def read_samples(
+    video: Path, sample_fps: float, analysis_width: int, contact_width: int = 360
+) -> tuple[list[Sample], dict[str, Any]]:
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         raise RuntimeError(f"could not open video: {video}")
@@ -168,7 +237,7 @@ def read_samples(video: Path, sample_fps: float, analysis_width: int, contact_wi
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     duration = frame_count / fps if frame_count else 0.0
-    step = max(1, int(round(fps / sample_fps)))
+    step = max(1, round(fps / sample_fps))
 
     samples: list[Sample] = []
     prev: np.ndarray | None = None
@@ -187,15 +256,36 @@ def read_samples(video: Path, sample_fps: float, analysis_width: int, contact_wi
             stddev = float(gray.std())
             cr = changed_ratio(gray, prev) if prev is not None else 0.0
             tbr = changed_ratio(gray, prev2) if prev2 is not None else 1.0
-            thumbnail = small if contact_width == analysis_width else resize_width(frame, contact_width)
-            samples.append(Sample(sample_idx, frame_no, frame_no / fps, mean, stddev, cr, tbr, thumbnail, gray))
+            thumbnail = (
+                small
+                if contact_width == analysis_width
+                else resize_width(frame, contact_width)
+            )
+            samples.append(
+                Sample(
+                    sample_idx,
+                    frame_no,
+                    frame_no / fps,
+                    mean,
+                    stddev,
+                    cr,
+                    tbr,
+                    thumbnail,
+                    gray,
+                )
+            )
             prev2 = prev
             prev = gray
             sample_idx += 1
         frame_no += 1
 
     cap.release()
-    meta = {"fps": fps, "frame_count": frame_count, "duration_seconds": duration, "sample_step_frames": step}
+    meta = {
+        "fps": fps,
+        "frame_count": frame_count,
+        "duration_seconds": duration,
+        "sample_step_frames": step,
+    }
     return samples, meta
 
 
@@ -210,10 +300,14 @@ def score_sample(sample: Sample, kind: str) -> int:
 
 
 def is_blank_sample(sample: Sample, args: argparse.Namespace) -> bool:
-    return sample.stddev < args.blank_stddev and (sample.mean > args.white_mean or sample.mean < args.black_mean)
+    return sample.stddev < args.blank_stddev and (
+        sample.mean > args.white_mean or sample.mean < args.black_mean
+    )
 
 
-def initial_blank_sample_ids(samples: list[Sample], args: argparse.Namespace) -> set[int]:
+def initial_blank_sample_ids(
+    samples: list[Sample], args: argparse.Namespace
+) -> set[int]:
     """Return leading blank samples caused by recorder/browser warmup.
 
     A blank prefix at t=0 is almost always capture startup, especially when HAR
@@ -232,8 +326,10 @@ def initial_blank_sample_ids(samples: list[Sample], args: argparse.Namespace) ->
     return set()
 
 
-def detect_anomalies(samples: list[Sample], args: argparse.Namespace) -> list[tuple[Sample, str, dict]]:
-    raw: list[tuple[Sample, str, dict]] = []
+def detect_anomalies(
+    samples: list[Sample], args: argparse.Namespace
+) -> list[tuple[Sample, str, dict[str, Any]]]:
+    raw: list[tuple[Sample, str, dict[str, Any]]] = []
     ignored_initial_blanks = initial_blank_sample_ids(samples, args)
     for s in samples:
         if s.idx in ignored_initial_blanks:
@@ -242,16 +338,32 @@ def detect_anomalies(samples: list[Sample], args: argparse.Namespace) -> list[tu
             raw.append((s, "white_blank", {"mean": s.mean, "stddev": s.stddev}))
         elif s.stddev < args.blank_stddev and s.mean < args.black_mean:
             raw.append((s, "black_blank", {"mean": s.mean, "stddev": s.stddev}))
-        elif s.idx >= 2 and s.changed_ratio > args.flicker_change and s.two_back_ratio < args.flicker_return:
-            raw.append((s, "flicker", {"changed_ratio": s.changed_ratio, "two_back_ratio": s.two_back_ratio}))
+        elif (
+            s.idx >= 2
+            and s.changed_ratio > args.flicker_change
+            and s.two_back_ratio < args.flicker_return
+        ):
+            raw.append(
+                (
+                    s,
+                    "flicker",
+                    {
+                        "changed_ratio": s.changed_ratio,
+                        "two_back_ratio": s.two_back_ratio,
+                    },
+                )
+            )
         elif s.changed_ratio > args.major_change:
             raw.append((s, "major_change", {"changed_ratio": s.changed_ratio}))
 
     # Suppress dense duplicates: keep highest-score anomaly per ~0.75s window.
-    raw.sort(key=lambda item: (score_sample(item[0], item[1]), item[0].changed_ratio), reverse=True)
-    kept: list[tuple[Sample, str, dict]] = []
+    raw.sort(
+        key=lambda item: (score_sample(item[0], item[1]), item[0].changed_ratio),
+        reverse=True,
+    )
+    kept: list[tuple[Sample, str, dict[str, Any]]] = []
     for candidate in raw:
-        s, kind, details = candidate
+        s = candidate[0]
         if all(abs(s.t - k[0].t) > 0.75 for k in kept):
             kept.append(candidate)
     kept.sort(key=lambda item: item[0].t)
@@ -266,7 +378,9 @@ def write_image(path: Path, frame: np.ndarray) -> str:
 
 def make_diff(prev: np.ndarray, cur: np.ndarray, out: Path) -> str:
     if prev.shape != cur.shape:
-        prev = cv2.resize(prev, (cur.shape[1], cur.shape[0]), interpolation=cv2.INTER_AREA)
+        prev = cv2.resize(
+            prev, (cur.shape[1], cur.shape[0]), interpolation=cv2.INTER_AREA
+        )
     diff = cv2.absdiff(prev, cur)
     heat = cv2.applyColorMap(cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY), cv2.COLORMAP_JET)
     overlay = cv2.addWeighted(cur, 0.65, heat, 0.35, 0)
@@ -276,7 +390,7 @@ def make_diff(prev: np.ndarray, cur: np.ndarray, out: Path) -> str:
 def load_actions(path: Path | None) -> list[Action]:
     if path is None or not path.exists():
         return []
-    raw: list[dict] = []
+    raw: list[dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -288,17 +402,21 @@ def load_actions(path: Path | None) -> list[Action]:
             raw.append(row)
     if not raw:
         return []
-    sync = next((row for row in raw if row.get("kind") in {"start_recording", "sync"}), raw[0])
+    sync = next(
+        (row for row in raw if row.get("kind") in {"start_recording", "sync"}), raw[0]
+    )
     sync_wall = int(sync["wall"])
     actions: list[Action] = []
     for row in raw:
         wall = int(row["wall"])
-        actions.append(Action(
-            t=max(0.0, (wall - sync_wall) / 1000.0),
-            wall=wall,
-            kind=str(row.get("kind") or "action"),
-            target=str(row.get("target") or row.get("text") or ""),
-        ))
+        actions.append(
+            Action(
+                t=max(0.0, (wall - sync_wall) / 1000.0),
+                wall=wall,
+                kind=str(row.get("kind") or "action"),
+                target=str(row.get("target") or row.get("text") or ""),
+            )
+        )
     return actions
 
 
@@ -307,14 +425,21 @@ def index_actions(actions: list[Action]) -> ActionIndex:
     return ActionIndex([action.t for action in ordered], ordered)
 
 
-def nearest_action(actions: list[Action] | ActionIndex, t: float) -> dict | None:
+def nearest_action(
+    actions: list[Action] | ActionIndex, t: float
+) -> dict[str, Any] | None:
     index = actions if isinstance(actions, ActionIndex) else index_actions(actions)
     position = bisect_right(index.times, t) - 1
     if position < 0:
         return None
     nearest_t = index.times[position]
     action = index.actions[bisect_left(index.times, nearest_t)]
-    return {"t": action.t, "kind": action.kind, "target": action.target, "seconds_before": t - action.t}
+    return {
+        "t": action.t,
+        "kind": action.kind,
+        "target": action.target,
+        "seconds_before": t - action.t,
+    }
 
 
 class FrameReader:
@@ -346,7 +471,9 @@ class FrameReader:
         cap = self.cap
         while self.position < frame_no:
             if not cap.grab():
-                raise RuntimeError(f"could not decode frame {frame_no} from {self.video}")
+                raise RuntimeError(
+                    f"could not decode frame {frame_no} from {self.video}"
+                )
             self.position += 1
         ok, frame = cap.read()
         if not ok:
@@ -358,7 +485,7 @@ class FrameReader:
 def write_anomaly_cards(
     out: Path,
     samples: list[Sample],
-    detected: list[tuple[Sample, str, dict]],
+    detected: list[tuple[Sample, str, dict[str, Any]]],
     actions: list[Action],
     video: Path | None = None,
 ) -> list[Anomaly]:
@@ -375,12 +502,18 @@ def write_anomaly_cards(
             after = by_idx.get(sample.idx + 1, sample)
             if reader is not None:
                 keep = {before.idx, sample.idx, after.idx}
-                prev_frames = {idx: frame for idx, frame in prev_frames.items() if idx in keep}
+                prev_frames = {
+                    idx: frame for idx, frame in prev_frames.items() if idx in keep
+                }
                 frames: dict[int, np.ndarray] = {}
                 for keyframe in (before, sample, after):
                     if keyframe.idx not in frames:
                         cached = prev_frames.pop(keyframe.idx, None)
-                        frames[keyframe.idx] = cached if cached is not None else reader.read(keyframe.frame_no)
+                        frames[keyframe.idx] = (
+                            cached
+                            if cached is not None
+                            else reader.read(keyframe.frame_no)
+                        )
                 before_frame = frames[before.idx]
                 during_frame = frames[sample.idx]
                 after_frame = frames[after.idx]
@@ -389,26 +522,36 @@ def write_anomaly_cards(
                 during_frame = sample.frame
                 after_frame = after.frame
             evidence = {
-                "before": write_image(out / "keyframes" / f"{base}.before.jpg", before_frame),
-                "during": write_image(out / "keyframes" / f"{base}.during.jpg", during_frame),
-                "after": write_image(out / "keyframes" / f"{base}.after.jpg", after_frame),
-                "diff": make_diff(before_frame, during_frame, out / "diffs" / f"{base}.diff.jpg"),
+                "before": write_image(
+                    out / "keyframes" / f"{base}.before.jpg", before_frame
+                ),
+                "during": write_image(
+                    out / "keyframes" / f"{base}.during.jpg", during_frame
+                ),
+                "after": write_image(
+                    out / "keyframes" / f"{base}.after.jpg", after_frame
+                ),
+                "diff": make_diff(
+                    before_frame, during_frame, out / "diffs" / f"{base}.diff.jpg"
+                ),
             }
             correlated_action = nearest_action(action_index, sample.t)
             if correlated_action is not None:
                 details = {**details, "nearest_action": correlated_action}
-            anomalies.append(Anomaly(
-                id=aid,
-                kind=kind,
-                score=score_sample(sample, kind),
-                time=sample.t,
-                frame_no=sample.frame_no,
-                details=details,
-                evidence=evidence,
-            ))
+            anomalies.append(
+                Anomaly(
+                    id=aid,
+                    kind=kind,
+                    score=score_sample(sample, kind),
+                    time=sample.t,
+                    frame_no=sample.frame_no,
+                    details=details,
+                    evidence=evidence,
+                )
+            )
             if reader is not None:
                 prev_frames = frames
-                before_frame = during_frame = after_frame = None
+                del before_frame, during_frame, after_frame
     finally:
         prev_frames.clear()
         if reader is not None:
@@ -420,7 +563,7 @@ def write_anomaly_cards(
 def label_font() -> Any:
     try:
         return ImageFont.truetype("Menlo.ttc", 16)
-    except Exception:
+    except OSError:
         return ImageFont.load_default()
 
 
@@ -437,8 +580,16 @@ def frame_to_pil(frame: np.ndarray, width: int, label: str) -> Image.Image:
     return img
 
 
-def make_contact_sheets(out: Path, samples: list[Sample], contact_fps: float, sample_fps: float, width: int, cols: int, rows: int) -> list[str]:
-    every = max(1, int(round(sample_fps / contact_fps)))
+def make_contact_sheets(
+    out: Path,
+    samples: list[Sample],
+    contact_fps: float,
+    sample_fps: float,
+    width: int,
+    cols: int,
+    rows: int,
+) -> list[str]:
+    every = max(1, round(sample_fps / contact_fps))
     chosen = samples[::every]
     if not chosen:
         return []
@@ -460,7 +611,7 @@ def make_contact_sheets(out: Path, samples: list[Sample], contact_fps: float, sa
     return paths
 
 
-def write_ndjson(path: Path, rows: Iterable[dict]) -> None:
+def write_ndjson(path: Path, rows: Iterable[dict[str, Any]]) -> None:
     with path.open("w", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -469,14 +620,14 @@ def write_ndjson(path: Path, rows: Iterable[dict]) -> None:
 def rel(path: str, root: Path) -> str:
     try:
         return str(Path(path).resolve().relative_to(root.resolve()))
-    except Exception:
+    except (OSError, ValueError):
         return path
 
 
-def read_json_following_agent_browser_artifact(path: Path) -> dict | None:
+def read_json_following_agent_browser_artifact(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     if isinstance(data, dict):
         full_output = data.get("fullOutputPath")
@@ -487,21 +638,25 @@ def read_json_following_agent_browser_artifact(path: Path) -> dict | None:
         if isinstance(full_output, str):
             nested_path = Path(full_output).expanduser()
             if nested_path.exists() and nested_path.resolve() != path.resolve():
-                try:
+                with suppress(OSError, ValueError, UnicodeDecodeError, RecursionError):
                     nested_data = json.loads(nested_path.read_text(encoding="utf-8"))
                     if isinstance(nested_data, dict):
                         return nested_data
-                except Exception:
-                    pass
     return data if isinstance(data, dict) else None
 
 
-def summarize_run_signals(out: Path) -> dict:
+def summarize_run_signals(out: Path) -> dict[str, Any]:
     console_paths = sorted((out / "logs").glob("console*.json"))
     error_paths = sorted((out / "logs").glob("errors*.txt"))
-    console_summary = {"messages": 0, "errors": 0, "warnings": 0, "qa_events": {}, "found": False}
+    console_summary: dict[str, Any] = {
+        "messages": 0,
+        "errors": 0,
+        "warnings": 0,
+        "qa_events": {},
+        "found": False,
+    }
     if console_paths:
-        try:
+        with suppress(OSError, ValueError, UnicodeDecodeError, RecursionError):
             data = read_json_following_agent_browser_artifact(console_paths[-1])
             messages = data.get("messages", []) if isinstance(data, dict) else []
             if isinstance(messages, list):
@@ -517,54 +672,77 @@ def summarize_run_signals(out: Path) -> dict:
                     if mtype == "warning":
                         console_summary["warnings"] += 1
                     if text.startswith("__QA_EVENT__"):
-                        try:
+                        with suppress(ValueError, AttributeError, RecursionError):
                             event = json.loads(text[len("__QA_EVENT__") :])
-                            kind = str(event.get("kind") or "unknown")
-                            console_summary["qa_events"][kind] = console_summary["qa_events"].get(kind, 0) + 1
-                        except Exception:
-                            pass
-        except Exception:
-            pass
+                            if isinstance(event, dict):
+                                kind = str(event.get("kind") or "unknown")
+                                console_summary["qa_events"][kind] = (
+                                    console_summary["qa_events"].get(kind, 0) + 1
+                                )
 
     page_errors_summary = {"found": bool(error_paths), "bytes": 0}
     if error_paths:
-        try:
+        with suppress(OSError):
             page_errors_summary["bytes"] = error_paths[-1].stat().st_size
-        except Exception:
-            pass
 
     har_path = out / "network" / "network.har"
-    har_summary = {"found": har_path.exists(), "entries": 0, "statuses": {}, "failed": 0}
+    har_summary: dict[str, Any] = {
+        "found": har_path.exists(),
+        "entries": 0,
+        "statuses": {},
+        "failed": 0,
+    }
     if har_path.exists():
-        try:
+        with suppress(OSError, ValueError, UnicodeDecodeError, RecursionError):
             data = read_json_following_agent_browser_artifact(har_path)
-            entries = data.get("log", {}).get("entries", []) if isinstance(data.get("log"), dict) else []
+            log = data.get("log") if isinstance(data, dict) else None
+            entries = log.get("entries", []) if isinstance(log, dict) else []
             if isinstance(entries, list):
                 har_summary["entries"] = len(entries)
                 for entry in entries:
                     if not isinstance(entry, dict):
                         continue
-                    response = entry.get("response") if isinstance(entry.get("response"), dict) else {}
+                    response = (
+                        entry.get("response")
+                        if isinstance(entry.get("response"), dict)
+                        else {}
+                    )
                     status = response.get("status")
                     key = str(status)
-                    har_summary["statuses"][key] = har_summary["statuses"].get(key, 0) + 1
+                    har_summary["statuses"][key] = (
+                        har_summary["statuses"].get(key, 0) + 1
+                    )
                     if isinstance(status, int) and status >= 400:
                         har_summary["failed"] += 1
-        except Exception:
-            pass
 
-    warnings = []
+    warnings: list[str] = []
     if console_summary["errors"]:
-        warnings.append(f"console contains {console_summary['errors']} error message(s)")
+        warnings.append(
+            f"console contains {console_summary['errors']} error message(s)"
+        )
     if har_summary["found"] and har_summary["entries"] == 0:
-        warnings.append("HAR has 0 entries; start HAR before navigation or before network-heavy actions")
+        warnings.append(
+            "HAR has 0 entries; start HAR before navigation or before network-heavy actions"
+        )
     if har_summary["failed"]:
         warnings.append(f"HAR contains {har_summary['failed']} failed request(s)")
 
-    return {"console": console_summary, "page_errors": page_errors_summary, "har": har_summary, "warnings": warnings}
+    return {
+        "console": console_summary,
+        "page_errors": page_errors_summary,
+        "har": har_summary,
+        "warnings": warnings,
+    }
 
 
-def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str], anomalies: list[Anomaly], signals: dict) -> None:
+def write_reports(
+    out: Path,
+    video: Path,
+    meta: dict[str, Any],
+    contact_sheets: list[str],
+    anomalies: list[Anomaly],
+    signals: dict[str, Any],
+) -> None:
     rows = [asdict(a) for a in anomalies]
     write_ndjson(out / "anomalies.ndjson", rows)
 
@@ -574,7 +752,9 @@ def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str],
             "duration_seconds": meta.get("duration_seconds"),
             "fps": meta.get("fps"),
             "frame_count": meta.get("frame_count"),
-            "initial_blank_samples_ignored": meta.get("initial_blank_samples_ignored", 0),
+            "initial_blank_samples_ignored": meta.get(
+                "initial_blank_samples_ignored", 0
+            ),
             "visual_anomalies": len(anomalies),
             "blank_frames": sum(1 for a in anomalies if "blank" in a.kind),
             "flickers": sum(1 for a in anomalies if a.kind == "flicker"),
@@ -588,7 +768,9 @@ def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str],
         "signals": signals,
         "top_findings": rows,
     }
-    (out / "reports" / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (out / "reports" / "manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
 
     lines = [
         "# Visual Flight Recorder Review",
@@ -601,8 +783,7 @@ def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str],
         "## Contact sheets",
         "",
     ]
-    for p in contact_sheets:
-        lines.append(f"- `{rel(p, out)}`")
+    lines.extend(f"- `{rel(p, out)}`" for p in contact_sheets)
     lines += ["", "## Signal summary", ""]
     console = signals.get("console", {}) if isinstance(signals, dict) else {}
     page_errors = signals.get("page_errors", {}) if isinstance(signals, dict) else {}
@@ -631,7 +812,9 @@ def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str],
         "",
     ]
     if not anomalies:
-        lines.append("No high-confidence visual anomalies detected by the mechanical pass. Still inspect contact sheets for semantic UX issues.")
+        lines.append(
+            "No high-confidence visual anomalies detected by the mechanical pass. Still inspect contact sheets for semantic UX issues."
+        )
     for a in anomalies:
         ev = {k: rel(v, out) for k, v in a.evidence.items()}
         nearest = a.details.get("nearest_action")
@@ -654,7 +837,9 @@ def write_reports(out: Path, video: Path, meta: dict, contact_sheets: list[str],
             "Review note: first check whether the nearest action was an expected theme, resize, scroll, or route transition. Convert to a finding only if the frames or correlated signals show blanking, flicker, lost input/focus, broken layout, console errors, or failed requests.",
             "",
         ]
-    (out / "reports" / "review.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "reports" / "review.md").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
 
 
 def main() -> int:
@@ -669,7 +854,9 @@ def main() -> int:
         return dependency_status
     ensure_dirs(out)
     try:
-        samples, meta = read_samples(video, args.sample_fps, args.analysis_width, args.contact_width)
+        samples, meta = read_samples(
+            video, args.sample_fps, args.analysis_width, args.contact_width
+        )
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
@@ -678,21 +865,38 @@ def main() -> int:
     if not samples:
         print("error: no frames decoded", file=sys.stderr)
         return 3
-    contacts = make_contact_sheets(out, samples, args.contact_fps, args.sample_fps, args.contact_width, args.tile_cols, args.tile_rows)
-    actions_path = Path(args.actions).expanduser().resolve() if args.actions else out / "actions.ndjson"
+    contacts = make_contact_sheets(
+        out,
+        samples,
+        args.contact_fps,
+        args.sample_fps,
+        args.contact_width,
+        args.tile_cols,
+        args.tile_rows,
+    )
+    actions_path = (
+        Path(args.actions).expanduser().resolve()
+        if args.actions
+        else out / "actions.ndjson"
+    )
     actions = load_actions(actions_path)
     detected = detect_anomalies(samples, args)
     anomalies = write_anomaly_cards(out, samples, detected, actions, video=video)
     signals = summarize_run_signals(out)
     write_reports(out, video, meta, contacts, anomalies, signals)
-    print(json.dumps({
-        "video": str(video),
-        "out_dir": str(out),
-        "samples": len(samples),
-        "anomalies": len(anomalies),
-        "review": str(out / "reports" / "review.md"),
-        "manifest": str(out / "reports" / "manifest.json"),
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "video": str(video),
+                "out_dir": str(out),
+                "samples": len(samples),
+                "anomalies": len(anomalies),
+                "review": str(out / "reports" / "review.md"),
+                "manifest": str(out / "reports" / "manifest.json"),
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

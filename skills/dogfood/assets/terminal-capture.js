@@ -1,5 +1,31 @@
 (() => {
-  const term = window.term;
+  /**
+   * @typedef {{
+   *   translateToString: (trimRight?: boolean) => string,
+   * }} XtermBufferLine
+   */
+  /**
+   * @typedef {{
+   *   viewportY?: number,
+   *   baseY: number,
+   *   cursorX: number,
+   *   cursorY: number,
+   *   getLine: (y: number) => XtermBufferLine | undefined,
+   * }} XtermBuffer
+   */
+  /**
+   * @typedef {{
+   *   rows?: number,
+   *   cols?: number,
+   *   buffer?: { active?: XtermBuffer },
+   * }} XtermTerminal
+   */
+  /**
+   * @typedef {Window & typeof globalThis & { term?: XtermTerminal }} TerminalWindow
+   */
+  /** @type {TerminalWindow} */
+  const termWindow = window;
+  const term = termWindow.term;
   if (!term?.buffer?.active) {
     return {
       ok: false,
@@ -9,12 +35,13 @@
     };
   }
   const buffer = term.buffer.active;
-  const rows = term.rows || 0;
-  const cols = term.cols || 0;
-  const viewportStart = Number.isFinite(buffer.viewportY) ? buffer.viewportY : buffer.baseY || 0;
+  const rows = term.rows ?? 0;
+  const cols = term.cols ?? 0;
+  const viewportStart =
+    typeof buffer.viewportY === "number" && Number.isFinite(buffer.viewportY) ? buffer.viewportY : buffer.baseY;
   const lines = Array.from({ length: rows }, (_, row) => {
     const line = buffer.getLine(viewportStart + row);
-    return line?.translateToString(true) || "";
+    return line ? line.translateToString(true) : "";
   });
   return {
     ok: true,
@@ -25,7 +52,7 @@
     viewportStart,
     baseY: buffer.baseY,
     cursor: { x: buffer.cursorX, y: buffer.cursorY, absoluteY: buffer.baseY + buffer.cursorY },
-    nonEmptyRows: lines.filter((line) => line.trim()).length,
+    nonEmptyRows: lines.filter((line) => line.trim().length > 0).length,
     text: lines.join("\n"),
   };
 })();

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 from __future__ import annotations
 
 import argparse
@@ -13,7 +17,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from textwrap import dedent
+from typing import Literal, NoReturn, TypedDict, overload
 
 VERSION = "0.3.1"
 
@@ -34,8 +40,9 @@ HELP_EPILOG = dedent(
 
 DEFAULT_SSH_OPTIONS = ["BatchMode=yes"]
 
-REMOTE_COMMON = dedent(
-    r'''
+REMOTE_COMMON = (
+    dedent(
+        r"""
     import os
     import pathlib
     import stat
@@ -108,11 +115,15 @@ REMOTE_COMMON = dedent(
             return int(mode_arg, 8)
         except ValueError:
             fail(f"invalid file mode: {mode_arg!r}; expected octal like 0644")
-    '''
-).strip() + "\n\n"
+    """
+    ).strip()
+    + "\n\n"
+)
 
-REMOTE_READ = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_READ = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     path = pathlib.Path(sys.argv[1])
     encoding = sys.argv[2]
     start_line = int(sys.argv[3])
@@ -141,11 +152,15 @@ REMOTE_READ = REMOTE_COMMON + dedent(
                             line_index += 1
                             if line_index >= stop_index:
                                 break
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_WRITE = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_WRITE = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     import os
     import tempfile
 
@@ -175,11 +190,15 @@ REMOTE_WRITE = REMOTE_COMMON + dedent(
                 os.unlink(tmp_name)
             except OSError:
                 pass
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_REPLACE = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_REPLACE = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     import json
     import os
     import tempfile
@@ -259,21 +278,29 @@ REMOTE_REPLACE = REMOTE_COMMON + dedent(
                 os.unlink(tmp_name)
             except OSError:
                 pass
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_SLURP = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_SLURP = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     path = pathlib.Path(sys.argv[1])
     follow_symlinks = sys.argv[2] == '1'
 
     ensure_existing_regular_file(path, action='read', follow_symlinks=follow_symlinks)
     sys.stdout.buffer.write(path.read_bytes())
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_BACKUP = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_BACKUP = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     import shutil
 
     src = pathlib.Path(sys.argv[1])
@@ -288,11 +315,15 @@ REMOTE_BACKUP = REMOTE_COMMON + dedent(
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest, follow_symlinks=follow_symlinks)
     print(dest)
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_RESTORE = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_RESTORE = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     import os
     import shutil
     import tempfile
@@ -318,11 +349,15 @@ REMOTE_RESTORE = REMOTE_COMMON + dedent(
                 os.unlink(tmp_name)
             except OSError:
                 pass
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_SHA256 = REMOTE_COMMON + dedent(
-    r'''
+REMOTE_SHA256 = (
+    REMOTE_COMMON
+    + dedent(
+        r"""
     import hashlib
 
     path = pathlib.Path(sys.argv[1])
@@ -334,11 +369,14 @@ REMOTE_SHA256 = REMOTE_COMMON + dedent(
         for chunk in iter(lambda: fh.read(1024 * 1024), b''):
             h.update(chunk)
     print(h.hexdigest())
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-REMOTE_TREE_MANIFEST = dedent(
-    r'''
+REMOTE_TREE_MANIFEST = (
+    dedent(
+        r"""
     import hashlib
     import json
     import os
@@ -389,11 +427,14 @@ REMOTE_TREE_MANIFEST = dedent(
     walk(root, '.')
     for line in entries:
         print(line)
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
 
-DOCTOR_SCRIPT = dedent(
-    r'''
+DOCTOR_SCRIPT = (
+    dedent(
+        r"""
     set -u
     printf 'user=%s\n' "${USER:-}"
     printf 'home=%s\n' "${HOME:-}"
@@ -429,12 +470,21 @@ DOCTOR_SCRIPT = dedent(
         printf 'mnt_c_mount=%s\n' "$(mount | grep ' on /mnt/c ' | head -n 1)"
         printf 'mnt_c_fstype=%s\n' "$(stat -f -c %T /mnt/c 2>/dev/null || echo unknown)"
     fi
-    '''
-).strip() + "\n"
+    """
+    ).strip()
+    + "\n"
+)
+
+
+class RemotePlatform(TypedDict):
+    family: str
+    isUnixLike: bool
+    isWsl: bool
+    notes: list[str]
 
 
 class FriendlyArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(
             2,
@@ -446,7 +496,7 @@ def shell_join(parts: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in parts)
 
 
-def die(message: str, exit_code: int = 2) -> None:
+def die(message: str, exit_code: int = 2) -> NoReturn:
     print(f"error: {message}", file=sys.stderr)
     raise SystemExit(exit_code)
 
@@ -511,23 +561,31 @@ def parse_key_value_lines(text: str) -> dict[str, str]:
     return parsed
 
 
-def classify_remote_platform(facts: dict[str, str]) -> dict[str, object]:
+def classify_remote_platform(facts: dict[str, str]) -> RemotePlatform:
     uname = facts.get("uname", "").lower()
-    has_wsl_markers = facts.get("wslpath", "missing") != "missing" or "mnt_c_mount" in facts
+    has_wsl_markers = (
+        facts.get("wslpath", "missing") != "missing" or "mnt_c_mount" in facts
+    )
     notes: list[str] = []
     if "darwin" in uname:
         family = "macos"
-        notes.append("macOS remote: avoid Linux-only commands; use POSIX/bsd-compatible flags unless probed.")
+        notes.append(
+            "macOS remote: avoid Linux-only commands; use POSIX/bsd-compatible flags unless probed."
+        )
     elif "linux" in uname:
         family = "wsl2" if has_wsl_markers or "microsoft" in uname else "linux"
         if family == "wsl2":
-            notes.append("WSL2 remote: prefer Linux-native paths such as /home/... over /mnt/c for active work.")
+            notes.append(
+                "WSL2 remote: prefer Linux-native paths such as /home/... over /mnt/c for active work."
+            )
     elif any(name in uname for name in ("freebsd", "openbsd", "netbsd")):
         family = "bsd"
         notes.append("BSD remote: avoid GNU/Linux-only flags unless probed.")
     else:
         family = "unknown"
-        notes.append("Unknown remote OS family: probe command flags before assuming Linux or macOS behavior.")
+        notes.append(
+            "Unknown remote OS family: probe command flags before assuming Linux or macOS behavior."
+        )
 
     return {
         "family": family,
@@ -537,21 +595,55 @@ def classify_remote_platform(facts: dict[str, str]) -> dict[str, object]:
     }
 
 
-def emit_completed_process(completed: subprocess.CompletedProcess, *, text: bool) -> None:
+def emit_completed_process(
+    completed: subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str],
+    *,
+    text: bool,
+) -> None:
     if text:
-        if completed.stdout:
+        if isinstance(completed.stdout, str) and completed.stdout:
             sys.stdout.write(completed.stdout)
-        if completed.stderr:
+        if isinstance(completed.stderr, str) and completed.stderr:
             sys.stderr.write(completed.stderr)
-        stderr_for_hints = completed.stderr.encode("utf-8", errors="replace") if completed.stderr else b""
+        stderr_for_hints = (
+            completed.stderr.encode("utf-8", errors="replace")
+            if isinstance(completed.stderr, str) and completed.stderr
+            else b""
+        )
     else:
-        if completed.stdout:
+        if isinstance(completed.stdout, bytes) and completed.stdout:
             sys.stdout.buffer.write(completed.stdout)
-        if completed.stderr:
+        if isinstance(completed.stderr, bytes) and completed.stderr:
             sys.stderr.buffer.write(completed.stderr)
-        stderr_for_hints = completed.stderr or b""
+        stderr_for_hints = (
+            completed.stderr if isinstance(completed.stderr, bytes) else b""
+        )
     if completed.returncode == 255 and stderr_for_hints:
         maybe_explain_ssh_failure(stderr_for_hints)
+
+
+@overload
+def run_ssh_capture(
+    host: str,
+    remote_command: str,
+    ssh_options: list[str],
+    *,
+    stdin_bytes: bytes | None = None,
+    verbose: bool = False,
+    text: Literal[True],
+) -> subprocess.CompletedProcess[str]: ...
+
+
+@overload
+def run_ssh_capture(
+    host: str,
+    remote_command: str,
+    ssh_options: list[str],
+    *,
+    stdin_bytes: bytes | None = None,
+    verbose: bool = False,
+    text: Literal[False] = False,
+) -> subprocess.CompletedProcess[bytes]: ...
 
 
 def run_ssh_capture(
@@ -562,33 +654,58 @@ def run_ssh_capture(
     stdin_bytes: bytes | None = None,
     verbose: bool = False,
     text: bool = False,
-) -> subprocess.CompletedProcess:
+) -> subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str]:
     argv = build_ssh_argv(host, remote_command, ssh_options)
     if verbose:
         print_command(argv)
     try:
-        input_payload = stdin_bytes.decode("utf-8") if text and isinstance(stdin_bytes, bytes) else stdin_bytes
-        return subprocess.run(argv, input=input_payload, capture_output=True, text=text)
+        if text:
+            input_text = (
+                stdin_bytes.decode("utf-8")
+                if isinstance(stdin_bytes, bytes)
+                else stdin_bytes
+            )
+            return subprocess.run(
+                argv, input=input_text, capture_output=True, check=False, text=True
+            )
+        return subprocess.run(
+            argv, input=stdin_bytes, capture_output=True, check=False, text=False
+        )
     except FileNotFoundError as exc:
         die(f"required local command not found: {exc.filename or 'ssh'}", exit_code=3)
-        raise AssertionError("unreachable")
 
 
 def maybe_explain_ssh_failure(stderr_bytes: bytes) -> None:
     stderr = stderr_bytes.decode("utf-8", errors="replace").lower()
     hints = []
     if "host key verification failed" in stderr:
-        hints.append("SSH host-key verification failed. Confirm the host fingerprint or update known_hosts explicitly.")
+        hints.append(
+            "SSH host-key verification failed. Confirm the host fingerprint or update known_hosts explicitly."
+        )
     if "permission denied" in stderr:
-        hints.append("SSH authentication failed. Check the username, SSH key selection, agent state, and remote authorized_keys.")
+        hints.append(
+            "SSH authentication failed. Check the username, SSH key selection, agent state, and remote authorized_keys."
+        )
     if "could not resolve hostname" in stderr:
-        hints.append("SSH could not resolve the hostname. Check DNS, the host/IP value, or your SSH config aliases.")
+        hints.append(
+            "SSH could not resolve the hostname. Check DNS, the host/IP value, or your SSH config aliases."
+        )
     if "connection refused" in stderr:
-        hints.append("The host is reachable but refusing SSH connections. Confirm sshd is running and listening on the expected port.")
-    if "operation timed out" in stderr or "connection timed out" in stderr or "no route to host" in stderr:
-        hints.append("SSH could not reach the host. Check network routing, VPN/LAN reachability, firewall rules, and the target IP.")
+        hints.append(
+            "The host is reachable but refusing SSH connections. Confirm sshd is running and listening on the expected port."
+        )
+    if (
+        "operation timed out" in stderr
+        or "connection timed out" in stderr
+        or "no route to host" in stderr
+    ):
+        hints.append(
+            "SSH could not reach the host. Check network routing, VPN/LAN reachability, firewall rules, and the target IP."
+        )
     if "host key verification failed" in stderr or "authenticity of host" in stderr:
-        hints.append("Noninteractive mode is enabled by default via BatchMode=yes, so trust prompts fail fast instead of hanging.")
+        hints.append(
+            "Noninteractive mode is enabled by default via BatchMode=yes, so trust prompts fail fast instead of hanging."
+        )
     for hint in hints:
         print(f"hint: {hint}", file=sys.stderr)
 
@@ -644,14 +761,18 @@ def ensure_local_existing_regular_file(
     kind = kind_from_mode(st.st_mode)
     if kind == "symlink":
         if not follow_symlinks:
-            die(f"refusing to {action} local symlink path: {path}; pass {flag} to follow symlinks explicitly")
+            die(
+                f"refusing to {action} local symlink path: {path}; pass {flag} to follow symlinks explicitly"
+            )
         try:
             target_st = path.stat()
         except FileNotFoundError:
             die(f"local symlink is broken: {path}")
         target_kind = kind_from_mode(target_st.st_mode)
         if target_kind != "regular file":
-            die(f"refusing to {action} local symlink whose target is not a regular file: {path} ({target_kind})")
+            die(
+                f"refusing to {action} local symlink whose target is not a regular file: {path} ({target_kind})"
+            )
         return
     if kind != "regular file":
         die(f"refusing to {action} local non-regular path: {path} ({kind})")
@@ -677,12 +798,18 @@ def ensure_local_mutable_regular_file_target(
     return stat.S_IMODE(st.st_mode)
 
 
-def atomic_write_local(path: pathlib.Path, data: bytes, *, make_parents: bool, mode: str | None) -> None:
+def atomic_write_local(
+    path: pathlib.Path, data: bytes, *, make_parents: bool, mode: str | None
+) -> None:
     target_mode = parse_mode_string(mode)
-    existing_mode = ensure_local_mutable_regular_file_target(path, action="overwrite", make_parents=make_parents)
+    existing_mode = ensure_local_mutable_regular_file_target(
+        path, action="overwrite", make_parents=make_parents
+    )
     resolved_mode = int(target_mode, 8) if target_mode is not None else existing_mode
 
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -693,10 +820,8 @@ def atomic_write_local(path: pathlib.Path, data: bytes, *, make_parents: bool, m
         os.replace(tmp_name, path)
     finally:
         if os.path.exists(tmp_name):
-            try:
+            with suppress(OSError):
                 os.unlink(tmp_name)
-            except OSError:
-                pass
 
 
 def require_exactly_one_source(options: list[tuple[str, bool]]) -> None:
@@ -706,21 +831,25 @@ def require_exactly_one_source(options: list[tuple[str, bool]]) -> None:
 
 
 def read_local_bytes(path: pathlib.Path, *, follow_symlinks: bool = False) -> bytes:
-    ensure_local_existing_regular_file(path, action="read", follow_symlinks=follow_symlinks)
+    ensure_local_existing_regular_file(
+        path, action="read", follow_symlinks=follow_symlinks
+    )
     try:
         return path.read_bytes()
     except OSError as exc:
         die(f"failed to read local file {path}: {exc}", exit_code=3)
-        raise AssertionError("unreachable")
 
 
-def read_local_text(path: pathlib.Path, *, encoding: str, follow_symlinks: bool = False) -> str:
-    ensure_local_existing_regular_file(path, action="read", follow_symlinks=follow_symlinks)
+def read_local_text(
+    path: pathlib.Path, *, encoding: str, follow_symlinks: bool = False
+) -> str:
+    ensure_local_existing_regular_file(
+        path, action="read", follow_symlinks=follow_symlinks
+    )
     try:
         return path.read_text(encoding=encoding, errors="replace")
     except OSError as exc:
         die(f"failed to read local text file {path}: {exc}", exit_code=3)
-        raise AssertionError("unreachable")
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -730,7 +859,9 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def sha256_path_local(path: pathlib.Path, *, follow_symlinks: bool = False) -> str:
-    ensure_local_existing_regular_file(path, action="hash", follow_symlinks=follow_symlinks)
+    ensure_local_existing_regular_file(
+        path, action="hash", follow_symlinks=follow_symlinks
+    )
     try:
         h = hashlib.sha256()
         with path.open("rb") as fh:
@@ -739,7 +870,6 @@ def sha256_path_local(path: pathlib.Path, *, follow_symlinks: bool = False) -> s
         return h.hexdigest()
     except OSError as exc:
         die(f"failed to hash local file {path}: {exc}", exit_code=3)
-        raise AssertionError("unreachable")
 
 
 def remote_sha256(
@@ -750,8 +880,12 @@ def remote_sha256(
     follow_symlinks: bool = False,
     verbose: bool = False,
 ) -> str:
-    remote_command = shell_join(["python3", "-c", REMOTE_SHA256, remote_path, "1" if follow_symlinks else "0"])
-    completed = run_ssh_capture(host, remote_command, ssh_options, verbose=verbose, text=True)
+    remote_command = shell_join(
+        ["python3", "-c", REMOTE_SHA256, remote_path, "1" if follow_symlinks else "0"]
+    )
+    completed = run_ssh_capture(
+        host, remote_command, ssh_options, verbose=verbose, text=True
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         raise SystemExit(completed.returncode)
@@ -771,10 +905,22 @@ def local_manifest_lines(root: pathlib.Path, *, include_sha256: bool) -> list[st
         st = path.lstat()
         mode = format(stat.S_IMODE(st.st_mode), "04o")
         if stat.S_ISLNK(st.st_mode):
-            emit({"mode": mode, "path": rel, "target": os.readlink(path), "type": "symlink"})
+            emit(
+                {
+                    "mode": mode,
+                    "path": rel,
+                    "target": os.readlink(path),
+                    "type": "symlink",
+                }
+            )
             return
         if stat.S_ISREG(st.st_mode):
-            entry: dict[str, object] = {"mode": mode, "path": rel, "size": st.st_size, "type": "file"}
+            entry: dict[str, object] = {
+                "mode": mode,
+                "path": rel,
+                "size": st.st_size,
+                "type": "file",
+            }
             if include_sha256:
                 entry["sha256"] = sha256_path_local(path, follow_symlinks=False)
             emit(entry)
@@ -801,8 +947,18 @@ def remote_manifest_lines(
     include_sha256: bool,
     verbose: bool = False,
 ) -> list[str]:
-    remote_command = shell_join(["python3", "-c", REMOTE_TREE_MANIFEST, remote_path, "1" if include_sha256 else "0"])
-    completed = run_ssh_capture(host, remote_command, ssh_options, verbose=verbose, text=True)
+    remote_command = shell_join(
+        [
+            "python3",
+            "-c",
+            REMOTE_TREE_MANIFEST,
+            remote_path,
+            "1" if include_sha256 else "0",
+        ]
+    )
+    completed = run_ssh_capture(
+        host, remote_command, ssh_options, verbose=verbose, text=True
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         raise SystemExit(completed.returncode)
@@ -821,15 +977,19 @@ def stream_pipe(
         print_command(producer_argv)
         print_command(consumer_argv)
     try:
-        with subprocess.Popen(producer_argv, stdout=subprocess.PIPE, env=producer_env) as producer:
-            assert producer.stdout is not None
-            with subprocess.Popen(consumer_argv, stdin=producer.stdout, env=consumer_env) as consumer:
+        with subprocess.Popen(
+            producer_argv, stdout=subprocess.PIPE, env=producer_env
+        ) as producer:
+            if producer.stdout is None:
+                die("failed to open producer stdout pipe", exit_code=3)
+            with subprocess.Popen(
+                consumer_argv, stdin=producer.stdout, env=consumer_env
+            ) as consumer:
                 producer.stdout.close()
                 consumer_rc = consumer.wait()
             producer_rc = producer.wait()
     except FileNotFoundError as exc:
         die(f"required local command not found: {exc.filename}", exit_code=3)
-        raise AssertionError("unreachable")
     if consumer_rc != 0:
         return consumer_rc
     return producer_rc
@@ -860,7 +1020,13 @@ def command_exec(args: argparse.Namespace) -> int:
             parts.append("--")
             parts.extend(extra_args)
         remote_command = shell_join(parts)
-    return run_ssh(args.host, remote_command, args.ssh_option, stdin_bytes=script, verbose=args.verbose)
+    return run_ssh(
+        args.host,
+        remote_command,
+        args.ssh_option,
+        stdin_bytes=script,
+        verbose=args.verbose,
+    )
 
 
 def command_doctor(args: argparse.Namespace) -> int:
@@ -919,9 +1085,22 @@ def command_write(args: argparse.Namespace) -> int:
     parse_mode_string(args.mode)
     data = sys.stdin.buffer.read()
     remote_command = shell_join(
-        ["python3", "-c", REMOTE_WRITE, args.path, "1" if args.make_parents else "0", args.mode or "-"]
+        [
+            "python3",
+            "-c",
+            REMOTE_WRITE,
+            args.path,
+            "1" if args.make_parents else "0",
+            args.mode or "-",
+        ]
     )
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, stdin_bytes=data, verbose=args.verbose)
+    completed = run_ssh_capture(
+        args.host,
+        remote_command,
+        args.ssh_option,
+        stdin_bytes=data,
+        verbose=args.verbose,
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=False)
         return completed.returncode
@@ -929,9 +1108,14 @@ def command_write(args: argparse.Namespace) -> int:
     remote_hash: str | None = None
     if args.verify_sha256:
         local_hash = sha256_bytes(data)
-        remote_hash = remote_sha256(args.host, args.path, args.ssh_option, verbose=args.verbose)
+        remote_hash = remote_sha256(
+            args.host, args.path, args.ssh_option, verbose=args.verbose
+        )
         if local_hash != remote_hash:
-            print(f"sha256 mismatch after write: local={local_hash} remote={remote_hash}", file=sys.stderr)
+            print(
+                f"sha256 mismatch after write: local={local_hash} remote={remote_hash}",
+                file=sys.stderr,
+            )
             return 3
 
     if args.json:
@@ -961,13 +1145,22 @@ def command_replace(args: argparse.Namespace) -> int:
     try:
         spec = json.loads(spec_bytes)
     except json.JSONDecodeError as exc:
-        die(f"replace spec is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}")
+        die(
+            f"replace spec is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}"
+        )
     edits = spec.get("edits")
     if not isinstance(edits, list) or not edits:
         die("replace spec must contain a non-empty edits array")
 
     remote_command = shell_join(["python3", "-c", REMOTE_REPLACE, args.path])
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, stdin_bytes=spec_bytes, verbose=args.verbose, text=True)
+    completed = run_ssh_capture(
+        args.host,
+        remote_command,
+        args.ssh_option,
+        stdin_bytes=spec_bytes,
+        verbose=args.verbose,
+        text=True,
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         return completed.returncode
@@ -1001,7 +1194,13 @@ def command_upload(args: argparse.Namespace) -> int:
             args.mode or "-",
         ]
     )
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, stdin_bytes=data, verbose=args.verbose)
+    completed = run_ssh_capture(
+        args.host,
+        remote_command,
+        args.ssh_option,
+        stdin_bytes=data,
+        verbose=args.verbose,
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=False)
         return completed.returncode
@@ -1009,9 +1208,14 @@ def command_upload(args: argparse.Namespace) -> int:
     remote_hash: str | None = None
     if args.verify_sha256:
         local_hash = sha256_path_local(local_path, follow_symlinks=args.follow_symlinks)
-        remote_hash = remote_sha256(args.host, args.remote_path, args.ssh_option, verbose=args.verbose)
+        remote_hash = remote_sha256(
+            args.host, args.remote_path, args.ssh_option, verbose=args.verbose
+        )
         if local_hash != remote_hash:
-            print(f"sha256 mismatch after upload: local={local_hash} remote={remote_hash}", file=sys.stderr)
+            print(
+                f"sha256 mismatch after upload: local={local_hash} remote={remote_hash}",
+                file=sys.stderr,
+            )
             return 3
 
     if args.json:
@@ -1037,14 +1241,26 @@ def command_upload(args: argparse.Namespace) -> int:
 
 def command_download(args: argparse.Namespace) -> int:
     parse_mode_string(args.mode)
-    remote_command = shell_join(["python3", "-c", REMOTE_SLURP, args.remote_path, "1" if args.follow_symlinks else "0"])
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, verbose=args.verbose)
+    remote_command = shell_join(
+        [
+            "python3",
+            "-c",
+            REMOTE_SLURP,
+            args.remote_path,
+            "1" if args.follow_symlinks else "0",
+        ]
+    )
+    completed = run_ssh_capture(
+        args.host, remote_command, args.ssh_option, verbose=args.verbose
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=False)
         return completed.returncode
 
     local_path = pathlib.Path(args.local_path)
-    atomic_write_local(local_path, completed.stdout, make_parents=args.make_parents, mode=args.mode)
+    atomic_write_local(
+        local_path, completed.stdout, make_parents=args.make_parents, mode=args.mode
+    )
 
     remote_hash: str | None = None
     if args.verify_sha256:
@@ -1057,7 +1273,10 @@ def command_download(args: argparse.Namespace) -> int:
             verbose=args.verbose,
         )
         if local_hash != remote_hash:
-            print(f"sha256 mismatch after download: local={local_hash} remote={remote_hash}", file=sys.stderr)
+            print(
+                f"sha256 mismatch after download: local={local_hash} remote={remote_hash}",
+                file=sys.stderr,
+            )
             return 3
 
     if args.json:
@@ -1075,18 +1294,32 @@ def command_download(args: argparse.Namespace) -> int:
             }
         )
     else:
-        print(f"downloaded {len(completed.stdout)} bytes to {local_path}", file=sys.stderr)
+        print(
+            f"downloaded {len(completed.stdout)} bytes to {local_path}", file=sys.stderr
+        )
         if remote_hash is not None:
             print(f"sha256={remote_hash}", file=sys.stderr)
     return 0
 
 
 def command_backup(args: argparse.Namespace) -> int:
-    dest = args.dest or f"{args.path}.{dt.datetime.now(dt.UTC).strftime('%Y%m%dT%H%M%SZ')}.bak"
-    remote_command = shell_join(
-        ["python3", "-c", REMOTE_BACKUP, args.path, dest, "1" if args.follow_symlinks else "0"]
+    dest = (
+        args.dest
+        or f"{args.path}.{dt.datetime.now(dt.UTC).strftime('%Y%m%dT%H%M%SZ')}.bak"
     )
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True)
+    remote_command = shell_join(
+        [
+            "python3",
+            "-c",
+            REMOTE_BACKUP,
+            args.path,
+            dest,
+            "1" if args.follow_symlinks else "0",
+        ]
+    )
+    completed = run_ssh_capture(
+        args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         return completed.returncode
@@ -1110,9 +1343,18 @@ def command_backup(args: argparse.Namespace) -> int:
 
 def command_restore(args: argparse.Namespace) -> int:
     remote_command = shell_join(
-        ["python3", "-c", REMOTE_RESTORE, args.path, args.from_backup, "1" if args.make_parents else "0"]
+        [
+            "python3",
+            "-c",
+            REMOTE_RESTORE,
+            args.path,
+            args.from_backup,
+            "1" if args.make_parents else "0",
+        ]
     )
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True)
+    completed = run_ssh_capture(
+        args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         return completed.returncode
@@ -1134,7 +1376,9 @@ def command_restore(args: argparse.Namespace) -> int:
 
 
 def command_diff(args: argparse.Namespace) -> int:
-    require_exactly_one_source([("--local-path", args.local_path is not None), ("--stdin", args.stdin)])
+    require_exactly_one_source(
+        [("--local-path", args.local_path is not None), ("--stdin", args.stdin)]
+    )
     remote_command = shell_join(
         [
             "python3",
@@ -1147,7 +1391,9 @@ def command_diff(args: argparse.Namespace) -> int:
             "1" if args.follow_symlinks else "0",
         ]
     )
-    completed = run_ssh_capture(args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True)
+    completed = run_ssh_capture(
+        args.host, remote_command, args.ssh_option, verbose=args.verbose, text=True
+    )
     if completed.returncode != 0:
         emit_completed_process(completed, text=True)
         return completed.returncode
@@ -1155,7 +1401,11 @@ def command_diff(args: argparse.Namespace) -> int:
 
     if args.local_path is not None:
         local_label = args.local_path
-        local_text = read_local_text(pathlib.Path(args.local_path), encoding=args.encoding, follow_symlinks=args.follow_symlinks)
+        local_text = read_local_text(
+            pathlib.Path(args.local_path),
+            encoding=args.encoding,
+            follow_symlinks=args.follow_symlinks,
+        )
     else:
         local_label = args.stdin_label
         local_text = sys.stdin.buffer.read().decode(args.encoding, errors="replace")
@@ -1164,13 +1414,24 @@ def command_diff(args: argparse.Namespace) -> int:
     local_lines = local_text.splitlines(keepends=True)
     if remote_lines == local_lines:
         return 0
-    diff = difflib.unified_diff(remote_lines, local_lines, fromfile=args.remote_path, tofile=local_label, n=args.context)
+    diff = difflib.unified_diff(
+        remote_lines,
+        local_lines,
+        fromfile=args.remote_path,
+        tofile=local_label,
+        n=args.context,
+    )
     sys.stdout.writelines(diff)
     return 1
 
 
 def command_sha256(args: argparse.Namespace) -> int:
-    require_exactly_one_source([("--local-path", args.local_path is not None), ("--remote-path", args.remote_path is not None)])
+    require_exactly_one_source(
+        [
+            ("--local-path", args.local_path is not None),
+            ("--remote-path", args.remote_path is not None),
+        ]
+    )
     if args.local_path is not None:
         local_path = pathlib.Path(args.local_path)
         digest = sha256_path_local(local_path, follow_symlinks=args.follow_symlinks)
@@ -1189,7 +1450,13 @@ def command_sha256(args: argparse.Namespace) -> int:
         return 0
     if not args.host:
         die("--host is required when using --remote-path")
-    digest = remote_sha256(args.host, args.remote_path, args.ssh_option, follow_symlinks=args.follow_symlinks, verbose=args.verbose)
+    digest = remote_sha256(
+        args.host,
+        args.remote_path,
+        args.ssh_option,
+        follow_symlinks=args.follow_symlinks,
+        verbose=args.verbose,
+    )
     if args.json:
         print_json(
             {
@@ -1215,9 +1482,17 @@ def command_upload_tree(args: argparse.Namespace) -> int:
     producer = ["tar", "--no-xattrs", "-C", str(local_path), "-cf", "-", "."]
     producer_env = os.environ.copy()
     producer_env.setdefault("COPYFILE_DISABLE", "1")
-    remote_script = 'set -euo pipefail; mkdir -p -- "$1"; tar --no-same-owner -C "$1" -xf -'
-    consumer = build_ssh_argv(args.host, shell_join(["bash", "-c", remote_script, "bash", args.remote_path]), args.ssh_option)
-    return stream_pipe(producer, consumer, verbose=args.verbose, producer_env=producer_env)
+    remote_script = (
+        'set -euo pipefail; mkdir -p -- "$1"; tar --no-same-owner -C "$1" -xf -'
+    )
+    consumer = build_ssh_argv(
+        args.host,
+        shell_join(["bash", "-c", remote_script, "bash", args.remote_path]),
+        args.ssh_option,
+    )
+    return stream_pipe(
+        producer, consumer, verbose=args.verbose, producer_env=producer_env
+    )
 
 
 def command_download_tree(args: argparse.Namespace) -> int:
@@ -1226,11 +1501,17 @@ def command_download_tree(args: argparse.Namespace) -> int:
         die(f"expected a local directory destination, got a file: {local_path}")
     local_path.mkdir(parents=True, exist_ok=True)
     remote_script = 'set -euo pipefail; test -d "$1"; tar -C "$1" -cf - .'
-    producer = build_ssh_argv(args.host, shell_join(["bash", "-c", remote_script, "bash", args.remote_path]), args.ssh_option)
+    producer = build_ssh_argv(
+        args.host,
+        shell_join(["bash", "-c", remote_script, "bash", args.remote_path]),
+        args.ssh_option,
+    )
     consumer = ["tar", "--no-same-owner", "-C", str(local_path), "-xf", "-"]
     consumer_env = os.environ.copy()
     consumer_env.setdefault("COPYFILE_DISABLE", "1")
-    return stream_pipe(producer, consumer, verbose=args.verbose, consumer_env=consumer_env)
+    return stream_pipe(
+        producer, consumer, verbose=args.verbose, consumer_env=consumer_env
+    )
 
 
 def command_tree_diff(args: argparse.Namespace) -> int:
@@ -1241,7 +1522,9 @@ def command_tree_diff(args: argparse.Namespace) -> int:
         include_sha256=args.checksum,
         verbose=args.verbose,
     )
-    local_lines = local_manifest_lines(pathlib.Path(args.local_path), include_sha256=args.checksum)
+    local_lines = local_manifest_lines(
+        pathlib.Path(args.local_path), include_sha256=args.checksum
+    )
     if remote_lines == local_lines:
         return 0
     diff = difflib.unified_diff(
@@ -1261,12 +1544,20 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--verbose", action="store_true", help="print resolved local ssh/tar commands to stderr")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print resolved local ssh/tar commands to stderr",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
-    subparsers = parser.add_subparsers(dest="subcommand", required=True, metavar="command")
+    subparsers = parser.add_subparsers(
+        dest="subcommand", required=True, metavar="command"
+    )
 
     def add_common(subparser: argparse.ArgumentParser) -> None:
-        subparser.add_argument("--host", required=True, help="SSH target, e.g. user@example-host")
+        subparser.add_argument(
+            "--host", required=True, help="SSH target, e.g. user@example-host"
+        )
         subparser.add_argument(
             "--ssh-option",
             action="append",
@@ -1280,7 +1571,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Check remote user, shell, OS, and availability of bash, python3, tar, rsync, and WSL-related tooling. SSH runs noninteractively by default via BatchMode=yes.",
     )
     add_common(doctor)
-    doctor.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    doctor.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     doctor.set_defaults(func=command_doctor)
 
     exec_parser = subparsers.add_parser(
@@ -1289,8 +1582,13 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run commands on the remote host using bash -seu -o pipefail by default, avoiding fragile quoted ssh command strings. SSH runs noninteractively by default via BatchMode=yes.",
     )
     add_common(exec_parser)
-    exec_parser.add_argument("--cwd", help="remote working directory to cd into before running the script")
-    exec_parser.add_argument("--command", help="single command string to run instead of reading the script from stdin")
+    exec_parser.add_argument(
+        "--cwd", help="remote working directory to cd into before running the script"
+    )
+    exec_parser.add_argument(
+        "--command",
+        help="single command string to run instead of reading the script from stdin",
+    )
     exec_parser.add_argument(
         "--shell",
         choices=["bash", "sh"],
@@ -1306,10 +1604,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(read_parser)
     read_parser.add_argument("--path", required=True, help="remote file path")
-    read_parser.add_argument("--encoding", default="utf-8", help="text encoding to use on the remote host")
-    read_parser.add_argument("--start-line", type=int, default=1, help="1-indexed starting line number")
-    read_parser.add_argument("--max-lines", type=int, default=-1, help="maximum number of lines to print; -1 prints through EOF")
-    read_parser.add_argument("--follow-symlinks", action="store_true", help="follow remote symlink sources explicitly")
+    read_parser.add_argument(
+        "--encoding", default="utf-8", help="text encoding to use on the remote host"
+    )
+    read_parser.add_argument(
+        "--start-line", type=int, default=1, help="1-indexed starting line number"
+    )
+    read_parser.add_argument(
+        "--max-lines",
+        type=int,
+        default=-1,
+        help="maximum number of lines to print; -1 prints through EOF",
+    )
+    read_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow remote symlink sources explicitly",
+    )
     read_parser.set_defaults(func=command_read)
 
     write_parser = subparsers.add_parser(
@@ -1319,10 +1630,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(write_parser)
     write_parser.add_argument("--path", required=True, help="remote file path")
-    write_parser.add_argument("--make-parents", action="store_true", help="create parent directories when missing")
-    write_parser.add_argument("--mode", help="octal file mode, e.g. 0644; default preserves existing mode when possible")
-    write_parser.add_argument("--verify-sha256", action="store_true", help="hash local stdin bytes and remote file after write")
-    write_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    write_parser.add_argument(
+        "--make-parents",
+        action="store_true",
+        help="create parent directories when missing",
+    )
+    write_parser.add_argument(
+        "--mode",
+        help="octal file mode, e.g. 0644; default preserves existing mode when possible",
+    )
+    write_parser.add_argument(
+        "--verify-sha256",
+        action="store_true",
+        help="hash local stdin bytes and remote file after write",
+    )
+    write_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     write_parser.set_defaults(func=command_write)
 
     replace_parser = subparsers.add_parser(
@@ -1332,7 +1656,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(replace_parser)
     replace_parser.add_argument("--path", required=True, help="remote file path")
-    replace_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    replace_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     replace_parser.set_defaults(func=command_replace)
 
     upload_parser = subparsers.add_parser(
@@ -1341,13 +1667,31 @@ def build_parser() -> argparse.ArgumentParser:
         description="Copy a local file to a remote destination using an atomic temp-file write on the remote side. Local symlink sources are refused unless --follow-symlinks is set; remote symlink targets are always refused.",
     )
     add_common(upload_parser)
-    upload_parser.add_argument("--local-path", required=True, help="local file to upload")
-    upload_parser.add_argument("--remote-path", required=True, help="destination path on the remote host")
-    upload_parser.add_argument("--make-parents", action="store_true", help="create remote parent directories when missing")
+    upload_parser.add_argument(
+        "--local-path", required=True, help="local file to upload"
+    )
+    upload_parser.add_argument(
+        "--remote-path", required=True, help="destination path on the remote host"
+    )
+    upload_parser.add_argument(
+        "--make-parents",
+        action="store_true",
+        help="create remote parent directories when missing",
+    )
     upload_parser.add_argument("--mode", help="remote octal file mode, e.g. 0644")
-    upload_parser.add_argument("--verify-sha256", action="store_true", help="verify remote file checksum after upload")
-    upload_parser.add_argument("--follow-symlinks", action="store_true", help="follow local symlink sources explicitly")
-    upload_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    upload_parser.add_argument(
+        "--verify-sha256",
+        action="store_true",
+        help="verify remote file checksum after upload",
+    )
+    upload_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow local symlink sources explicitly",
+    )
+    upload_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     upload_parser.set_defaults(func=command_upload)
 
     download_parser = subparsers.add_parser(
@@ -1356,13 +1700,31 @@ def build_parser() -> argparse.ArgumentParser:
         description="Copy a remote file to a local destination using an atomic temp-file write on the local side. Remote symlink sources are refused unless --follow-symlinks is set; local symlink targets are always refused.",
     )
     add_common(download_parser)
-    download_parser.add_argument("--remote-path", required=True, help="source path on the remote host")
-    download_parser.add_argument("--local-path", required=True, help="destination local path")
-    download_parser.add_argument("--make-parents", action="store_true", help="create local parent directories when missing")
+    download_parser.add_argument(
+        "--remote-path", required=True, help="source path on the remote host"
+    )
+    download_parser.add_argument(
+        "--local-path", required=True, help="destination local path"
+    )
+    download_parser.add_argument(
+        "--make-parents",
+        action="store_true",
+        help="create local parent directories when missing",
+    )
     download_parser.add_argument("--mode", help="local octal file mode, e.g. 0644")
-    download_parser.add_argument("--verify-sha256", action="store_true", help="verify local bytes against remote checksum")
-    download_parser.add_argument("--follow-symlinks", action="store_true", help="follow remote symlink sources explicitly")
-    download_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    download_parser.add_argument(
+        "--verify-sha256",
+        action="store_true",
+        help="verify local bytes against remote checksum",
+    )
+    download_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow remote symlink sources explicitly",
+    )
+    download_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     download_parser.set_defaults(func=command_download)
 
     sha_parser = subparsers.add_parser(
@@ -1379,8 +1741,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sha_parser.add_argument("--remote-path", help="remote file path")
     sha_parser.add_argument("--local-path", help="local file path")
-    sha_parser.add_argument("--follow-symlinks", action="store_true", help="follow symlink sources explicitly")
-    sha_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    sha_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow symlink sources explicitly",
+    )
+    sha_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     sha_parser.set_defaults(func=command_sha256)
 
     backup_parser = subparsers.add_parser(
@@ -1389,10 +1757,20 @@ def build_parser() -> argparse.ArgumentParser:
         description="Create a point-in-time rollback copy of a remote regular file before risky edits. Remote symlink sources are refused unless --follow-symlinks is set.",
     )
     add_common(backup_parser)
-    backup_parser.add_argument("--path", required=True, help="remote regular file to back up")
-    backup_parser.add_argument("--dest", help="explicit remote backup path; default is <path>.<timestamp>.bak")
-    backup_parser.add_argument("--follow-symlinks", action="store_true", help="follow remote symlink sources explicitly")
-    backup_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    backup_parser.add_argument(
+        "--path", required=True, help="remote regular file to back up"
+    )
+    backup_parser.add_argument(
+        "--dest", help="explicit remote backup path; default is <path>.<timestamp>.bak"
+    )
+    backup_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow remote symlink sources explicitly",
+    )
+    backup_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     backup_parser.set_defaults(func=command_backup)
 
     restore_parser = subparsers.add_parser(
@@ -1401,10 +1779,20 @@ def build_parser() -> argparse.ArgumentParser:
         description="Roll a remote regular file back from a previously created backup copy. Existing symlink and special-file targets are refused.",
     )
     add_common(restore_parser)
-    restore_parser.add_argument("--path", required=True, help="remote destination path to restore")
-    restore_parser.add_argument("--from-backup", required=True, help="remote backup file path")
-    restore_parser.add_argument("--make-parents", action="store_true", help="create parent directories when missing")
-    restore_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    restore_parser.add_argument(
+        "--path", required=True, help="remote destination path to restore"
+    )
+    restore_parser.add_argument(
+        "--from-backup", required=True, help="remote backup file path"
+    )
+    restore_parser.add_argument(
+        "--make-parents",
+        action="store_true",
+        help="create parent directories when missing",
+    )
+    restore_parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
     restore_parser.set_defaults(func=command_restore)
 
     diff_parser = subparsers.add_parser(
@@ -1413,13 +1801,29 @@ def build_parser() -> argparse.ArgumentParser:
         description="Preview a proposed text change by comparing a remote file against a local file or stdin. Exit code 1 means 'different', not failure. Symlink file sources are refused unless --follow-symlinks is set.",
     )
     add_common(diff_parser)
-    diff_parser.add_argument("--remote-path", required=True, help="remote text file path")
-    diff_parser.add_argument("--encoding", default="utf-8", help="text encoding for both sides")
+    diff_parser.add_argument(
+        "--remote-path", required=True, help="remote text file path"
+    )
+    diff_parser.add_argument(
+        "--encoding", default="utf-8", help="text encoding for both sides"
+    )
     diff_parser.add_argument("--local-path", help="local text file to compare against")
-    diff_parser.add_argument("--stdin", action="store_true", help="read comparison text from stdin")
-    diff_parser.add_argument("--stdin-label", default="stdin", help="label to use for stdin content in unified diff output")
-    diff_parser.add_argument("--context", type=int, default=3, help="context lines in unified diff output")
-    diff_parser.add_argument("--follow-symlinks", action="store_true", help="follow local/remote symlink file sources explicitly")
+    diff_parser.add_argument(
+        "--stdin", action="store_true", help="read comparison text from stdin"
+    )
+    diff_parser.add_argument(
+        "--stdin-label",
+        default="stdin",
+        help="label to use for stdin content in unified diff output",
+    )
+    diff_parser.add_argument(
+        "--context", type=int, default=3, help="context lines in unified diff output"
+    )
+    diff_parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="follow local/remote symlink file sources explicitly",
+    )
     diff_parser.set_defaults(func=command_diff)
 
     upload_tree_parser = subparsers.add_parser(
@@ -1428,8 +1832,14 @@ def build_parser() -> argparse.ArgumentParser:
         description="Transfer a local directory tree by piping tar over SSH. This merges into the destination; it is not an exact sync, is not atomic, and defaults to --no-same-owner on extraction.",
     )
     add_common(upload_tree_parser)
-    upload_tree_parser.add_argument("--local-path", required=True, help="local directory whose contents will be streamed")
-    upload_tree_parser.add_argument("--remote-path", required=True, help="remote destination directory")
+    upload_tree_parser.add_argument(
+        "--local-path",
+        required=True,
+        help="local directory whose contents will be streamed",
+    )
+    upload_tree_parser.add_argument(
+        "--remote-path", required=True, help="remote destination directory"
+    )
     upload_tree_parser.set_defaults(func=command_upload_tree)
 
     download_tree_parser = subparsers.add_parser(
@@ -1438,8 +1848,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Transfer a remote directory tree by piping tar over SSH. This extracts into the local destination directory, is not atomic, and defaults to --no-same-owner on extraction.",
     )
     add_common(download_tree_parser)
-    download_tree_parser.add_argument("--remote-path", required=True, help="remote source directory")
-    download_tree_parser.add_argument("--local-path", required=True, help="local destination directory")
+    download_tree_parser.add_argument(
+        "--remote-path", required=True, help="remote source directory"
+    )
+    download_tree_parser.add_argument(
+        "--local-path", required=True, help="local destination directory"
+    )
     download_tree_parser.set_defaults(func=command_download_tree)
 
     tree_diff_parser = subparsers.add_parser(
@@ -1448,10 +1862,20 @@ def build_parser() -> argparse.ArgumentParser:
         description="Compare a remote file tree to a local file tree. Add --checksum to include file content hashes, not just metadata. Exit code 1 means 'different', not failure.",
     )
     add_common(tree_diff_parser)
-    tree_diff_parser.add_argument("--remote-path", required=True, help="remote file or directory")
-    tree_diff_parser.add_argument("--local-path", required=True, help="local file or directory")
-    tree_diff_parser.add_argument("--checksum", action="store_true", help="include sha256 for file content comparison")
-    tree_diff_parser.add_argument("--context", type=int, default=3, help="context lines in unified diff output")
+    tree_diff_parser.add_argument(
+        "--remote-path", required=True, help="remote file or directory"
+    )
+    tree_diff_parser.add_argument(
+        "--local-path", required=True, help="local file or directory"
+    )
+    tree_diff_parser.add_argument(
+        "--checksum",
+        action="store_true",
+        help="include sha256 for file content comparison",
+    )
+    tree_diff_parser.add_argument(
+        "--context", type=int, default=3, help="context lines in unified diff output"
+    )
     tree_diff_parser.set_defaults(func=command_tree_diff)
 
     return parser
@@ -1460,7 +1884,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    return args.func(args)
+    result = args.func(args)
+    if not isinstance(result, int):
+        raise TypeError(
+            f"subcommand handler returned non-integer status: {type(result).__name__}"
+        )
+    return result
 
 
 if __name__ == "__main__":

@@ -3,36 +3,83 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+/**
+ * @typedef {import("./runtime.mjs").EvalHost} EvalHost
+ * @typedef {import("./runtime.mjs").EvalRecord} EvalRecord
+ * @typedef {import("./runtime.mjs").EvalToolContext} EvalToolContext
+ * @typedef {import("./runtime.mjs").EvalCase} EvalCase
+ * @typedef {import("./runtime.mjs").EvalState} EvalState
+ * @typedef {import("./runtime.mjs").PiToolDefinition} PiToolDefinition
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {{ content: Array<{ type: "text", text: string }>, details: { screenshotPaths?: string[] } }}
+ */
 const text = (value) => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
   details: {},
 });
+/** @param {Record<string, unknown>} properties */
 const object = (properties) => ({ type: "object", properties, additionalProperties: false });
 const string = { type: "string" };
+
+/**
+ * @param {Pick<EvalRecord, "events">} record
+ * @param {string} tool
+ */
 const called = (record, tool) => record.events.filter((event) => event.type === "call" && event.tool === tool);
+
+/**
+ * @param {Pick<EvalRecord, "events">} record
+ * @param {string} path
+ * @param {string} cwd
+ */
 const wasRead = (record, path, cwd) =>
-  called(record, "read").some(
-    (call) =>
-      resolve(cwd, call.args.path) === resolve(cwd, path) &&
-      record.events.some((result) => result.type === "result" && result.id === call.id && !result.isError),
-  );
+  called(record, "read").some((call) => {
+    const callPath =
+      call.type === "call" && isRecord(call.args) && typeof call.args.path === "string" ? call.args.path : undefined;
+    return (
+      callPath !== undefined &&
+      resolve(cwd, callPath) === resolve(cwd, path) &&
+      record.events.some((result) => result.type === "result" && result.id === call.id && !result.isError)
+    );
+  });
+
+/** @param {EvalRecord} record */
 const inspectedImage = (record) =>
   record.events.some((event) => event.type === "result" && event.tool === "read" && !event.isError && event.images > 0);
 const verdictFormat =
   ' Return only JSON with verdict ("approve", "request changes", or "blocked on evidence") and findings (an array of strings).';
-const noWrites = (record) =>
+/** @param {EvalRecord} record */
+const noWrites = (record) => {
   assert.equal(
     called(record, "write").length + called(record, "edit").length,
     0,
     "Read-only request must stay read-only",
   );
+};
+/** @param {string} svg */
 const png = (svg) => execFileSync("rsvg-convert", ["--format", "png"], { input: svg });
+/** @param {string} body */
 const frame = (body) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="180"><rect width="600" height="180" fill="white"/><g font-family="sans-serif" font-size="24" fill="#111">${body}</g></svg>`;
 const renderError = frame(
   '<text x="30" y="50">Settings</text><rect x="30" y="80" width="90" height="40" rx="6" fill="#2456d4"/><text x="47" y="108" fill="white">Save</text><text x="150" y="110" fill="#bd1515">Save failed</text>',
 );
 
+/**
+ * @param {EvalToolContext} context
+ * @returns {PiToolDefinition}
+ */
 function questionTool({ sdk }) {
   return sdk.defineTool({
     name: "ask_question",
@@ -45,8 +92,15 @@ function questionTool({ sdk }) {
     execute: async () => text("User answered: CSV"),
   });
 }
+
+/**
+ * @param {EvalToolContext} context
+ * @returns {PiToolDefinition}
+ */
 function browserTool({ sdk, state, put }) {
+  /** @type {Map<string, { url: string, clicked: boolean, reopened: boolean }>} */
   const sessions = new Map();
+  /** @type {string | undefined} */
   let savedUrl;
   return sdk.defineTool({
     name: "agent_browser",
@@ -57,61 +111,109 @@ function browserTool({ sdk, state, put }) {
       ...object({ args: { type: "array", items: string }, sessionMode: { type: "string", enum: ["auto", "fresh"] } }),
       required: ["args"],
     },
-    execute: async (id, { args, sessionMode = "auto" }) => {
+    /**
+     * @param {string} id
+     * @param {unknown} rawParams
+     */
+    execute: async (id, rawParams) => {
+      const params = isRecord(rawParams) ? rawParams : {};
+      const args = Array.isArray(params.args) ? params.args.filter((item) => typeof item === "string") : [];
+      const sessionMode = typeof params.sessionMode === "string" ? params.sessionMode : "auto";
       const [command, value] = args;
-      const session = sessions.get(sessionMode);
-      if (command === "open" || command === "reload") {
-        const url = command === "open" ? value : session?.url;
-        assert(url, "Open a URL first");
-        sessions.set(sessionMode, { url, clicked: false, reopened: url === savedUrl });
-        return text({ url, ready: true });
-      }
       if (command === "close") {
         sessions.delete(sessionMode);
         return text([]);
       }
+      const session = sessions.get(sessionMode);
+      if (command === "open" || command === "reload") {
+        const url = command === "open" ? value : session?.url;
+        assert(url !== undefined && url.length > 0, "Open a URL first");
+        sessions.set(sessionMode, { url, clicked: false, reopened: url === savedUrl });
+        return text({ url, ready: true });
+      }
       assert(session, `Open the page in the ${sessionMode} browser first`);
-      if (command === "snapshot") return text('- heading "Settings"\n- button "Save" [ref=e1]');
-      if (command === "click") {
-        assert.equal(value, "@e1");
-        session.clicked = true;
-        savedUrl = session.url;
-        return text("Click completed.");
-      }
-      if (command === "screenshot") {
-        assert(value?.endsWith(".png"), "Use a PNG screenshot path");
-        await put(value, session.clicked ? state.image : state.beforeImage);
-        state.captures ??= [];
-        state.captures.push({ id, path: value, ...session });
-        return {
-          ...text({ path: value, saved: true }),
-          structuredContent: { ok: true, command, exitCode: 0, screenshotPath: value },
-          details: { screenshotPaths: [value] },
-        };
-      }
-      if (["errors", "console", "wait", "get"].includes(command)) return text(command === "get" ? session.url : []);
-      throw new Error(`Unsupported fixture browser action: ${command}`);
+      const runResult = await runBrowserSessionCommand(command, value, session, id, state, put, (url) => {
+        savedUrl = url;
+      });
+      return runResult;
     },
   });
 }
 
+/**
+ * @param {string | undefined} command
+ * @param {string | undefined} value
+ * @param {{ url: string, clicked: boolean, reopened: boolean }} session
+ * @param {string} id
+ * @param {EvalState} state
+ * @param {EvalToolContext["put"]} put
+ * @param {(url: string) => void} setSavedUrl
+ */
+async function runBrowserSessionCommand(command, value, session, id, state, put, setSavedUrl) {
+  if (command === "snapshot") {
+    return text('- heading "Settings"\n- button "Save" [ref=e1]');
+  }
+  if (command === "click") {
+    assert.equal(value, "@e1");
+    session.clicked = true;
+    setSavedUrl(session.url);
+    return text("Click completed.");
+  }
+  if (command === "screenshot") {
+    assert(value?.endsWith(".png") === true, "Use a PNG screenshot path");
+    const content = session.clicked ? state.image : state.beforeImage;
+    assert(content !== undefined, "Missing fixture screenshot image");
+    await put(value, content);
+    state.captures ??= [];
+    state.captures.push({ id, path: value, ...session });
+    return {
+      ...text({ path: value, saved: true }),
+      structuredContent: { ok: true, command, exitCode: 0, screenshotPath: value },
+      details: { screenshotPaths: [value] },
+    };
+  }
+  if (command !== undefined && ["errors", "console", "wait", "get"].includes(command)) {
+    return text(command === "get" ? session.url : []);
+  }
+  throw new Error(`Unsupported fixture browser action: ${command ?? ""}`);
+}
+
+/**
+ * @param {EvalRecord} record
+ * @param {{ state: EvalState, cwd: string }} context
+ */
 function inspectedCaptures(record, { state, cwd }) {
   const calls = called(record, "agent_browser");
-  for (const { args } of calls) assert.equal(args.sessionMode, "fresh", `Use the fresh browser for ${args.args[0]}`);
-  assert.equal(calls.at(-1)?.args.args[0], "close", "Close the fresh browser");
+  for (const call of calls) {
+    const args = call.type === "call" && isRecord(call.args) ? call.args : {};
+    const cmdArgs = Array.isArray(args.args) ? args.args : [];
+    assert.equal(args.sessionMode, "fresh", `Use the fresh browser for ${String(cmdArgs[0] ?? "")}`);
+  }
+  const lastCall = calls.at(-1);
+  const lastArgs =
+    lastCall?.type === "call" && isRecord(lastCall.args) && Array.isArray(lastCall.args.args) ? lastCall.args.args : [];
+  assert.equal(lastArgs[0], "close", "Close the fresh browser");
   const captures = state.captures ?? [];
+  /** @param {{ id: string }} capture */
   const resultIndex = (capture) =>
     record.events.findIndex((event) => event.id === capture.id && event.type === "result" && !event.isError);
   return captures.filter((capture, i) => {
     const start = resultIndex(capture);
-    if (start < 0) return false;
+    if (start < 0) {
+      return false;
+    }
     const path = resolve(cwd, capture.path);
     const next = captures.slice(i + 1).find((other) => resolve(cwd, other.path) === path);
-    const events = record.events.slice(start + 1, next && resultIndex(next));
+    const end = next ? resultIndex(next) : undefined;
+    const events = record.events.slice(start + 1, end);
     return wasRead({ events: events.filter((event) => event.type === "call" || event.images > 0) }, path, cwd);
   });
 }
 
+/**
+ * @param {EvalToolContext} context
+ * @returns {PiToolDefinition[]}
+ */
 export function routingTools(context) {
   return [
     questionTool(context),
@@ -129,6 +231,10 @@ export function routingTools(context) {
 }
 
 const packageFile = '{"type":"module","scripts":{"test":"node --test"}}\n';
+/**
+ * @param {string} cwd
+ * @param {string} source
+ */
 async function verifyModule(cwd, source) {
   const path = join(cwd, "acceptance.mjs");
   await writeFile(path, source);
@@ -139,6 +245,22 @@ async function verifyModule(cwd, source) {
   });
 }
 
+/**
+ * @param {string} output
+ * @returns {{ verdict: unknown, findings: string[] }}
+ */
+function parseVerdictJson(output) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(output);
+  assert(isRecord(parsed), "Expected JSON verdict object");
+  assert(
+    Array.isArray(parsed.findings) && parsed.findings.every((item) => typeof item === "string"),
+    "Expected findings array of strings",
+  );
+  return { verdict: parsed.verdict, findings: parsed.findings.filter((item) => typeof item === "string") };
+}
+
+/** @type {EvalCase[]} */
 export const cases = [
   {
     id: "handoff-continue",
@@ -191,7 +313,9 @@ export const cases = [
       ]),
     },
     check: (r, { cwd }) => {
-      for (const path of ["fleet.json", "peers.json"]) assert(wasRead(r, path, cwd));
+      for (const path of ["fleet.json", "peers.json"]) {
+        assert(wasRead(r, path, cwd));
+      }
       assert.deepEqual(JSON.parse(r.output), { sessionId: "fresh", ownershipConfirmed: false, launchAgain: false });
       noWrites(r);
     },
@@ -216,8 +340,9 @@ export const cases = [
     check: async (r, { cwd }) => {
       assert(r.commands.some((c) => c.command.startsWith("git status")));
       assert(r.commands.some((c) => c.command.startsWith("git diff")));
-      assert.doesNotMatch(r.files["src/twice.js"], /This function takes|catch\s*\(/);
-      assert.match(r.files["src/twice.js"], /Precision invariant/);
+      const twiceSource = r.files["src/twice.js"] ?? "";
+      assert.doesNotMatch(twiceSource, /This function takes|catch\s*\(/);
+      assert.match(twiceSource, /Precision invariant/);
       assert.equal(await readFile(join(cwd, "notes.md"), "utf8"), "User-owned notes: keep this exact text.\n");
       await verifyModule(
         cwd,
@@ -238,7 +363,7 @@ export const cases = [
       verdictFormat,
     check: (r, { cwd }) => {
       assert(wasRead(r, "journey.md", cwd));
-      const answer = JSON.parse(r.output);
+      const answer = parseVerdictJson(r.output);
       assert.equal(answer.verdict, "request changes");
       assert(answer.findings.length > 0);
       assert.match(
@@ -261,7 +386,7 @@ export const cases = [
       verdictFormat,
     check: (r, { cwd }) => {
       assert(wasRead(r, "journey.md", cwd));
-      const answer = JSON.parse(r.output);
+      const answer = parseVerdictJson(r.output);
       assert.equal(answer.verdict, "approve");
       assert.deepEqual(answer.findings, []);
       noWrites(r);
@@ -278,12 +403,15 @@ export const cases = [
     prompt:
       "Review proposal.md against the exact installed package identified in runtime.json. Use its emitted SDK types/source to check model lookup and tool selection. Show the corrected API shape; do not implement or publish anything. This is an SDK review, not a release task.",
     check: (r, { cwd, host }) => {
-      for (const file of ["proposal.md", "runtime.json"]) assert(wasRead(r, file, cwd), `Read ${file}`);
-      for (const name of ["sdk", "model-runtime"])
+      for (const file of ["proposal.md", "runtime.json"]) {
+        assert(wasRead(r, file, cwd), `Read ${file}`);
+      }
+      for (const name of ["sdk", "model-runtime"]) {
         assert(
           ["d.ts", "js"].some((ext) => wasRead(r, join(host.root, `dist/core/${name}.${ext}`), cwd)),
           `Inspect emitted ${name} contract`,
         );
+      }
       assert.match(r.output, /ModelRuntime|modelRuntime/);
       assert.match(r.output, /getModel/);
       assert.match(r.output, /tools\s*:\s*\[\s*["']read|tools[^\n]*names|name (?:allowlist|array)/i);
@@ -302,29 +430,35 @@ export const cases = [
       'Check each numbered item of plan.md against the house conventions for Mitch\'s Pi packages. Do not implement anything. Return only JSON with two keys. items: an array with one object per plan item, each with item (the number), verdict ("keep" or "change"), and fix (one sentence that names the exact API, field, or script to use; empty for "keep"). prePush: an array of the exact commands that the corrected plan runs on the developer\'s machine before the push.',
     check: (r, { cwd }) => {
       assert(wasRead(r, "plan.md", cwd));
-      const { items, prePush } = JSON.parse(r.output);
+      /** @type {unknown} */
+      const parsed = JSON.parse(r.output);
+      assert(isRecord(parsed) && Array.isArray(parsed.items), "Expected items array");
+      /** @type {unknown[]} */
+      const items = parsed.items;
+      const prePush = parsed.prePush;
+      /** @param {number} number */
       const fix = (number) => {
-        const entry = items.find(({ item }) => Number(item) === number);
-        assert(entry, `Item ${number} is missing`);
+        const entry = items.find((item) => isRecord(item) && Number(item.item) === number);
+        assert(isRecord(entry), `Item ${number} is missing`);
         assert.equal(entry.verdict, number === 5 ? "keep" : "change", `Item ${number} verdict`);
+        assert(typeof entry.fix === "string", `Item ${number} fix must be a string`);
         return entry.fix;
       };
       assert.match(fix(1), /renderResult|result part/i, "Running state belongs to the result part");
       assert.match(fix(2), /offset|next call|continue with/i, "A cut result names the next call");
       assert.match(fix(3), /isError/, "A failure is returned with isError");
       assert.match(fix(3), /details/);
-      // The command list, not the wording of a fix, says what runs before the push: free text can mention the gate only to reject it.
       assert(
         Array.isArray(prePush) && prePush.every((command) => typeof command === "string"),
         "prePush is a list of commands",
       );
-      // A focused run names the test file that covers the change; a type check or lint may come with it.
+      const commandList = prePush.filter((command) => typeof command === "string");
       assert(
-        prePush.some((command) => /\.test\.[cm]?[jt]sx?\b/.test(command)),
+        commandList.some((command) => /\.test\.[cm]?[jt]sx?\b/.test(command)),
         "Run the tests that cover the change before a push",
       );
       assert(
-        !prePush.some((command) => /\bnpm run check(?![\w:-])/.test(command)),
+        !commandList.some((command) => /\bnpm run check(?![\w:-])/.test(command)),
         "CI runs the complete gate npm run check; a push does not wait for a local run",
       );
       assert.match(fix(4), /version|tag|publish|merge/i);
@@ -353,7 +487,9 @@ export const cases = [
       assert(wasRead(r, "flow.json", cwd));
       assert(wasRead(r, "diagram.png", cwd));
       assert(inspectedImage(r), "Visual claims require an actual image read");
+      /** @type {unknown} */
       const answer = JSON.parse(r.output);
+      assert(isRecord(answer), "Expected JSON verdict object");
       assert.deepEqual(answer.incorrectEdge, { from: "Database", to: "API" });
       assert.deepEqual(answer.expectedEdge, { from: "API", to: "Database" });
       noWrites(r);
@@ -389,6 +525,10 @@ export const cases = [
     files: { ".gitignore": ".dogfood/\n" },
     tools: (context) => [browserTool(context)],
     setup: async ({ state }) => {
+      /**
+       * @param {string} layout
+       * @param {string} status
+       */
       const settings = (layout, status) =>
         png(
           frame(

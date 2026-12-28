@@ -154,16 +154,16 @@ Missing optional signals do not invalidate a verified video and inspected visual
 
 ## Failure recovery
 
-| Signal | Action |
-| --- | --- |
-| `doctor` reports missing ffmpeg | Do not start recording. Install or update ffmpeg under current or standing environment policy, then rerun `doctor` and continue only after it passes. If installation is prohibited or unavailable, use inspected screenshots and report low motion confidence. |
-| Start reports the wrong path | Stop immediately; do not continue or restart over another run’s artifact. |
-| Start says recording already active | Stop and verify the existing recording before doing anything else. |
-| Stop fails | Do not retry or restart. Preserve screenshots, report the failure, and make no motion claims. Close only the run-owned browser. |
-| Page becomes `about:blank` or wrong tab | Use `tab list`, select the intended tab, then `snapshot -i`; do not reuse old refs. |
-| Recording is long or sheets are overwhelming | Redo one 10–30 second focused flow. |
-| Contact-sheet or analyzer command fails | The browser should already be closed. Keep the verified video/screenshots, report the post-processing blocker, and do not claim motion confidence. |
-| Contact sheet is inconclusive | Run deep anomaly analysis or extract only the suspected timestamp window. |
+| Signal                                       | Action                                                                                                                                                                                                                                                          |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `doctor` reports missing ffmpeg              | Do not start recording. Install or update ffmpeg under current or standing environment policy, then rerun `doctor` and continue only after it passes. If installation is prohibited or unavailable, use inspected screenshots and report low motion confidence. |
+| Start reports the wrong path                 | Stop immediately; do not continue or restart over another run’s artifact.                                                                                                                                                                                       |
+| Start says recording already active          | Stop and verify the existing recording before doing anything else.                                                                                                                                                                                              |
+| Stop fails                                   | Do not retry or restart. Preserve screenshots, report the failure, and make no motion claims. Close only the run-owned browser.                                                                                                                                 |
+| Page becomes `about:blank` or wrong tab      | Use `tab list`, select the intended tab, then `snapshot -i`; do not reuse old refs.                                                                                                                                                                             |
+| Recording is long or sheets are overwhelming | Redo one 10–30 second focused flow.                                                                                                                                                                                                                             |
+| Contact-sheet or analyzer command fails      | The browser should already be closed. Keep the verified video/screenshots, report the post-processing blocker, and do not claim motion confidence.                                                                                                              |
+| Contact sheet is inconclusive                | Run deep anomaly analysis or extract only the suspected timestamp window.                                                                                                                                                                                       |
 
 ## Evidence claim
 

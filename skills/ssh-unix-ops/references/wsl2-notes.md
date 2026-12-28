@@ -5,6 +5,7 @@ These notes matter when the remote Unix-like host is actually WSL2 on Windows.
 ## What was observed
 
 On the probed host:
+
 - `/mnt/c` is mounted as a Windows-backed filesystem (`9p` / `v9fs`)
 - `wslpath` is available for Windows↔Linux path conversion
 - Linux permission semantics on `/mnt/c` are not reliable in the same way they are on `/home`
@@ -15,16 +16,19 @@ On the probed host:
 ### Prefer Linux-native paths for active work
 
 For repos, config edits, temp files, and scripts, prefer:
+
 - `/home/...`
 - `/tmp/...`
 - other Linux-native mount points
 
 Avoid doing routine edit/build/test loops in:
+
 - `/mnt/c/...`
 - `/mnt/d/...`
 - other Windows-backed drvfs/9p mounts
 
 Why:
+
 - permission metadata can differ from normal Linux expectations
 - file watching and IO can behave differently
 - tools that rely on Unix ownership/mode semantics may misbehave
@@ -32,6 +36,7 @@ Why:
 ### Treat `/mnt/c` as an interoperability boundary
 
 Use Windows-mounted paths mainly for:
+
 - exchanging files with Windows applications
 - grabbing artifacts that must be visible to Windows
 - one-off imports/exports
@@ -39,6 +44,7 @@ Use Windows-mounted paths mainly for:
 ### Be cautious with chmod/chown assumptions
 
 On Windows-backed mounts:
+
 - `chmod` may not behave as expected
 - executable bits and strict mode checks may not reflect Linux-native semantics
 - backup/restore workflows that depend on exact mode preservation may not be meaningful

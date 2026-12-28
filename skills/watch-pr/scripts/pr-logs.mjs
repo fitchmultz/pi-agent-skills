@@ -7,6 +7,106 @@ import { createGitHub } from "./github.mjs";
 import { ConfigError, configPath, loadConfig, parsePrTarget, resolveGitHubCli, settingsFor } from "./repo-config.mjs";
 import { BLOCK_LINES, EXIT } from "./verdict.mjs";
 
+/**
+ * @typedef {import("./depot.mjs").DepotRun} DepotRun
+ * @typedef {import("./depot.mjs").DepotStatus} DepotStatus
+ * @typedef {import("./depot.mjs").DepotTarget} DepotTarget
+ * @typedef {import("./gh-client.mjs").GhClient} GhClient
+ * @typedef {import("./github.mjs").CheckItem} CheckItem
+ * @typedef {import("./github.mjs").RawCheckRun} RawCheckRun
+ * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
+ * @typedef {import("./repo-config.mjs").RepoRef} RepoRef
+ * @typedef {{
+ *   provider: "depot",
+ *   url: string,
+ *   org: string,
+ *   id: string,
+ *   jobId: string | null,
+ *   attemptId: string | null,
+ *   check?: CheckRef | undefined,
+ *   checkRepo?: RepoRef | undefined,
+ * }} DepotLogTarget
+ * @typedef {{
+ *   provider: "github",
+ *   owner: string,
+ *   repo: string,
+ *   runId: string,
+ *   attempt: string | undefined,
+ *   jobId: string | undefined,
+ *   host: string,
+ *   url: string,
+ *   check?: CheckRef | undefined,
+ *   checkRepo?: RepoRef | undefined,
+ * }} GithubLogTarget
+ * @typedef {{
+ *   provider: "check",
+ *   owner: string,
+ *   repo: string,
+ *   checkId: string,
+ *   host: string,
+ *   url: string,
+ *   check?: CheckRef | undefined,
+ *   checkRepo?: RepoRef | undefined,
+ * }} CheckLogTarget
+ * @typedef {{
+ *   provider: "unsupported",
+ *   url: string,
+ *   check?: CheckRef | undefined,
+ *   checkRepo?: RepoRef | undefined,
+ * }} UnsupportedLogTarget
+ * @typedef {DepotLogTarget | GithubLogTarget | CheckLogTarget | UnsupportedLogTarget} LogTarget
+ * @typedef {{ id?: number | undefined, name: string, detail: string | null, link: string, detailsUrl?: string | null | undefined }} CheckRef
+ * @typedef {Record<string, unknown>} Annotation
+ * @typedef {{
+ *   id: string,
+ *   name: string,
+ *   status: string | null,
+ *   url: string | undefined,
+ *   failedSteps: string[],
+ *   annotations: Annotation[],
+ *   logTail: string[],
+ *   omitted?: string,
+ * }} JobDetail
+ * @typedef {{
+ *   provider: string,
+ *   url: string,
+ *   name?: string,
+ *   status?: string | null,
+ *   runId?: string,
+ *   jobs: JobDetail[],
+ *   annotations: Annotation[],
+ *   workflowErrors: Array<{ name: string, message: string }>,
+ *   rerunCommands: string[][],
+ *   errors: string[],
+ * }} TargetReport
+ * @typedef {{
+ *   id: number,
+ *   run_id: number,
+ *   name: string,
+ *   status: string,
+ *   conclusion: string | null,
+ *   html_url?: string,
+ *   steps?: Array<{ name?: string, number?: number, status: string, conclusion: string | null }>,
+ * }} ActionsJob
+ * @typedef {{
+ *   name?: string,
+ *   status: string,
+ *   conclusion: string | null,
+ * }} ActionsRun
+ * @typedef {{
+ *   maxLines: number,
+ *   clientFor: (target: { owner: string, repo: string, host?: string | undefined }) => GhClient,
+ *   runs: Map<string, Promise<{ run: DepotRun, workflowId: string | null }>>,
+ *   statuses: Map<string, Promise<DepotStatus>>,
+ *   checks: Map<string, Promise<RawCheckRun[]>>,
+ *   diagnoses: Map<string, Promise<unknown>>,
+ *   failedJobsByRun: Map<string, Set<string>>,
+ *   annotations: Map<string, Promise<Annotation[]>>,
+ *   actionRuns: Map<string, Promise<{ run: ActionsRun, jobs: ActionsJob[] }>>,
+ *   limit: <T>(task: () => Promise<T>) => Promise<T>,
+ * }} InspectContext
+ */
+
 const USAGE = `Usage: pr-logs.mjs <PR URL|number> [--repo OWNER/NAME] [--max-lines N] [--json]
        pr-logs.mjs <GitHub Actions, GitHub check, or Depot CI URL> ... [--max-lines N] [--json]
 
@@ -20,119 +120,253 @@ Exit: 0 inspection complete, 7 a request failed, 64 usage or configuration error
 class UsageError extends Error {}
 
 const CONCURRENCY = 6;
-const mapConcurrent = (items, concurrency, fn) => Readable.from(items).map(fn, { concurrency }).toArray();
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * @template T, R
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T) => Promise<R>} fn
+ * @returns {Promise<R[]>}
+ */
+async function mapConcurrent(items, concurrency, fn) {
+  /** @type {R[]} */
+  const results = [];
+  /** @param {[number, T]} entry */
+  async function mapEntry([index, item]) {
+    results[index] = await fn(item);
+  }
+  await Readable.from(items.entries()).forEach(mapEntry, { concurrency });
+  return results;
+}
+
+/**
+ * @param {number} concurrency
+ * @returns {<T>(task: () => Promise<T>) => Promise<T>}
+ */
 function createConcurrencyLimit(concurrency) {
   let active = 0;
+  /** @type {Array<() => void>} */
   const queue = [];
-  const run = (task, resolve, reject) => {
-    Promise.resolve()
-      .then(task)
-      .then(
-        (value) => {
-          resolve(value);
-          release();
-        },
-        (error) => {
-          reject(error);
-          release();
-        },
-      );
-  };
   const release = () => {
     const next = queue.shift();
-    if (next) run(next.task, next.resolve, next.reject);
-    else active--;
+    if (next !== undefined) {
+      next();
+    } else {
+      active--;
+    }
   };
   return (task) =>
     new Promise((resolve, reject) => {
+      const start = () => {
+        Promise.resolve()
+          .then(task)
+          .then(
+            (value) => {
+              resolve(value);
+              release();
+            },
+            (/** @type {unknown} */ error) => {
+              reject(error instanceof Error ? error : new Error(String(error)));
+              release();
+            },
+          )
+          .catch((/** @type {unknown} */ error) => {
+            reject(error instanceof Error ? error : new Error(String(error)));
+            release();
+          });
+      };
       if (active < concurrency) {
         active++;
-        run(task, resolve, reject);
+        start();
       } else {
-        queue.push({ task, resolve, reject });
+        queue.push(start);
       }
     });
 }
 
-function parseUrl(value) {
-  const depot = parseDepotUrl(value);
-  if (depot) return { provider: "depot", ...depot };
-  const url = URL.parse(value);
-  if (!url) return null;
-  if (url.origin === "https://api.github.com") {
-    const match = /^\/repos\/([\w.-]+)\/([\w.-]+)\/check-runs\/(\d+)\/?$/.exec(url.pathname);
-    if (!match) return null;
-    const [, owner, repo, checkId] = match;
-    return { provider: "check", owner, repo, checkId, host: "github.com", url: url.href };
-  }
-  if (url.origin !== "https://github.com") return null;
+/**
+ * @param {URL} url
+ * @returns {LogTarget | null}
+ */
+function parseGithubLogUrl(url) {
   const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(
     url.pathname,
   );
-  if (actions) {
-    const [, owner, repo, runId, attempt, jobId] = actions;
-    return { provider: "github", owner, repo, runId, attempt, jobId, host: "github.com", url: url.href };
+  if (actions?.[1] !== undefined && actions[2] !== undefined && actions[3] !== undefined) {
+    return {
+      provider: "github",
+      owner: actions[1],
+      repo: actions[2],
+      runId: actions[3],
+      attempt: actions[4],
+      jobId: actions[5],
+      host: "github.com",
+      url: url.href,
+    };
   }
   const check = /^\/([\w.-]+)\/([\w.-]+)\/(?:runs\/(\d+)|pull\/\d+\/checks)\/?$/.exec(url.pathname);
   const checkId = check?.[3] ?? url.searchParams.get("check_run_id");
-  return check && /^\d+$/.test(checkId ?? "")
-    ? { provider: "check", owner: check[1], repo: check[2], checkId, host: "github.com", url: url.href }
-    : null;
+  if (check?.[1] !== undefined && check[2] !== undefined && checkId !== null && /^\d+$/.test(checkId)) {
+    return { provider: "check", owner: check[1], repo: check[2], checkId, host: "github.com", url: url.href };
+  }
+  return null;
 }
 
-async function parse(argv) {
-  let parsed;
-  try {
-    parsed = parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: {
-        repo: { type: "string" },
-        "max-lines": { type: "string", default: String(BLOCK_LINES) },
-        json: { type: "boolean" },
-        help: { type: "boolean", short: "h" },
-      },
-    });
-  } catch (error) {
-    throw new UsageError(error.message);
+/**
+ * @param {string} value
+ * @returns {LogTarget | null}
+ */
+function parseUrl(value) {
+  const depot = parseDepotUrl(value);
+  if (depot) {
+    return { provider: "depot", ...depot };
   }
+  const url = URL.parse(value);
+  if (!url) {
+    return null;
+  }
+  if (url.origin === "https://api.github.com") {
+    const match = /^\/repos\/([\w.-]+)\/([\w.-]+)\/check-runs\/(\d+)\/?$/.exec(url.pathname);
+    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) {
+      return null;
+    }
+    return { provider: "check", owner: match[1], repo: match[2], checkId: match[3], host: "github.com", url: url.href };
+  }
+  return url.origin === "https://github.com" ? parseGithubLogUrl(url) : null;
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @returns {Promise<{ pr: PrTarget, targets?: undefined, maxLines: number, json: boolean } | { targets: LogTarget[], pr?: undefined, maxLines: number, json: boolean } | null>}
+ */
+async function parse(argv) {
+  const parsed = (() => {
+    try {
+      return parseArgs({
+        args: [...argv],
+        allowPositionals: true,
+        options: {
+          repo: { type: "string" },
+          "max-lines": { type: "string", default: String(BLOCK_LINES) },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      throw new UsageError(errorMessage(error));
+    }
+  })();
   const { values, positionals } = parsed;
-  if (values.help) return null;
+  if (values.help) {
+    return null;
+  }
   const maxLines = Number(values["max-lines"]);
   if (!/^\d+$/.test(values["max-lines"]) || !Number.isSafeInteger(maxLines) || maxLines < 1) {
     throw new UsageError("--max-lines must be a positive integer");
   }
-  if (!positionals.length) throw new UsageError("name a pull request or a check, run, or job URL");
-  const [first] = positionals;
+  const first = positionals[0];
+  if (first === undefined) {
+    throw new UsageError("name a pull request or a check, run, or job URL");
+  }
   if (/^(?:#?\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?(?:[?#].*)?)$/.test(first)) {
-    if (positionals.length !== 1) throw new UsageError("name one pull request or one or more CI URLs");
-    const { pr, error } = await parsePrTarget(first, { repo: values.repo });
-    if (error) throw new UsageError(error);
-    return { pr, maxLines, json: values.json };
+    if (positionals.length !== 1) {
+      throw new UsageError("name one pull request or one or more CI URLs");
+    }
+    const resolved = await parsePrTarget(first, { repo: values.repo });
+    if (resolved.error !== undefined) {
+      throw new UsageError(resolved.error);
+    }
+    return { pr: resolved.pr, maxLines, json: values.json };
   }
   const targets = positionals.map((value) => {
     const target = parseUrl(value);
-    if (!target) throw new UsageError(`unrecognized CI URL: ${value}`);
+    if (!target) {
+      throw new UsageError(`unrecognized CI URL: ${value}`);
+    }
     return target;
   });
   return { targets, maxLines, json: values.json };
 }
 
+/** @param {RepoRef} ref */
 const repoPath = ({ owner, repo }) => `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+/** @param {{ status?: string | undefined, conclusion?: string | null | undefined }} item */
 const githubFailed = ({ status, conclusion }) =>
-  status === "completed" && conclusion && !["success", "neutral", "skipped"].includes(conclusion);
+  status === "completed" &&
+  conclusion !== null &&
+  conclusion !== undefined &&
+  conclusion.length > 0 &&
+  !["success", "neutral", "skipped"].includes(conclusion);
+/** @param {string} status */
 const depotFailed = (status) => status === "failed" || status === "cancelled";
-const hasOmittedDuplicates = (diagnosis) =>
-  diagnosis?.bounds?.omitted_failure_group_count > 0 ||
-  diagnosis?.bounds?.omitted_attempt_count > 0 ||
-  (diagnosis?.failure_groups ?? []).some((group) => group.omitted_representative_count > 0);
-const tail = (text, count) => text.trimEnd().split(/\r?\n/).filter(Boolean).slice(-count);
 
+/**
+ * @param {unknown} diagnosis
+ * @returns {boolean}
+ */
+function hasOmittedDuplicates(diagnosis) {
+  if (!isRecord(diagnosis)) {
+    return false;
+  }
+  const bounds = isRecord(diagnosis.bounds) ? diagnosis.bounds : undefined;
+  const omittedGroups =
+    typeof bounds?.omitted_failure_group_count === "number" ? bounds.omitted_failure_group_count : 0;
+  const omittedAttempts = typeof bounds?.omitted_attempt_count === "number" ? bounds.omitted_attempt_count : 0;
+  const groups = Array.isArray(diagnosis.failure_groups) ? diagnosis.failure_groups : [];
+  return (
+    omittedGroups > 0 ||
+    omittedAttempts > 0 ||
+    groups.some(
+      (group) =>
+        isRecord(group) &&
+        typeof group.omitted_representative_count === "number" &&
+        group.omitted_representative_count > 0,
+    )
+  );
+}
+
+/**
+ * @param {string} text
+ * @param {number} count
+ * @returns {string[]}
+ */
+const tail = (text, count) =>
+  text
+    .trimEnd()
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0)
+    .slice(-count);
+
+/**
+ * @param {RepoRef} repo
+ * @param {CheckRef} check
+ * @returns {LogTarget}
+ */
 function targetForCheck(repo, check) {
   for (const url of [check.detailsUrl, check.link]) {
+    if (url === null || url === undefined || url.length === 0) {
+      continue;
+    }
     const target = parseUrl(url);
-    if (target?.provider === "depot") return { ...target, check, checkRepo: repo };
+    if (target?.provider === "depot") {
+      return { ...target, check, checkRepo: repo };
+    }
     if (target?.provider === "github" && repoPath(target).toLowerCase() === repoPath(repo).toLowerCase()) {
       return { ...target, check, checkRepo: repo };
     }
@@ -140,365 +374,788 @@ function targetForCheck(repo, check) {
   return { url: check.link, provider: "unsupported", check, checkRepo: repo };
 }
 
+/**
+ * @param {unknown} error
+ * @returns {error is QueryError | DepotError}
+ */
 function isReadFailure(error) {
   return error instanceof QueryError || error instanceof DepotError;
 }
 
+/**
+ * @param {QueryError | DepotError} error
+ * @returns {string}
+ */
+const formatReadFailure = (error) =>
+  error instanceof QueryError && error.rateLimit !== undefined ? formatRateLimit(error.rateLimit) : error.message;
+
+/**
+ * @template T
+ * @param {string[]} errors
+ * @param {() => Promise<T>} read
+ * @param {T} fallback
+ * @returns {Promise<T>}
+ */
 async function collect(errors, read, fallback) {
   try {
     return await read();
   } catch (error) {
-    if (!isReadFailure(error)) throw error;
+    if (!isReadFailure(error)) {
+      throw error;
+    }
     errors.push(formatReadFailure(error));
     return fallback;
   }
 }
 
-const formatReadFailure = (error) => (error.rateLimit ? formatRateLimit(error.rateLimit) : error.message);
-
+/**
+ * @param {GhClient} client
+ * @param {RepoRef} repo
+ * @param {number | string} checkId
+ * @returns {Promise<Annotation[]>}
+ */
 async function annotations(client, repo, checkId) {
-  return (await client.rest(`${repoPath(repo)}/check-runs/${checkId}/annotations?per_page=100`)).flat();
+  const raw = await client.rest(`${repoPath(repo)}/check-runs/${checkId}/annotations?per_page=100`);
+  const pages = Array.isArray(raw) ? raw : [];
+  return pages.flat().filter(isRecord);
 }
 
+/**
+ * @param {InspectContext} context
+ * @param {GhClient} client
+ * @param {RepoRef} repo
+ * @param {number | string} checkId
+ * @returns {Promise<Annotation[]>}
+ */
 function annotationsFor(context, client, repo, checkId) {
   const key = `${repoPath(repo)}\0${checkId}`;
-  if (!context.annotations.has(key)) {
-    let pending;
-    pending = annotations(client, repo, checkId).catch((error) => {
-      if (context.annotations.get(key) === pending) context.annotations.delete(key);
-      throw error;
-    });
-    context.annotations.set(key, pending);
+  const existing = context.annotations.get(key);
+  if (existing !== undefined) {
+    return existing;
   }
-  return context.annotations.get(key);
+  /** @type {Promise<Annotation[]>} */
+  const pending = annotations(client, repo, checkId).catch((/** @type {unknown} */ error) => {
+    if (context.annotations.get(key) === pending) {
+      context.annotations.delete(key);
+    }
+    throw error;
+  });
+  context.annotations.set(key, pending);
+  return pending;
 }
 
+/** @param {string} text */
 const scrubUrls = (text) => text.replace(/https?:\/\/\S+/gi, "");
 
+/**
+ * @param {string} executable
+ * @param {number} jobId
+ * @param {number} code
+ * @param {string} stderr
+ * @returns {QueryError}
+ */
+/**
+ * @param {number | undefined} status
+ * @param {string} diagnostic
+ * @returns {boolean}
+ */
+const isFallbackRateLimit = (status, diagnostic) =>
+  status === 429 ||
+  ((status === 403 || status === undefined) && /\b(?:api\s+)?rate limit\s+exceeded\b/i.test(diagnostic));
+
+/**
+ * @param {string} executable
+ * @param {number} jobId
+ * @param {number} code
+ * @param {string} stderr
+ * @returns {QueryError}
+ */
 function classifyRunViewFailure(executable, jobId, code, stderr) {
-  const detail = stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`;
-  const message = `${executable} run view --job ${jobId}: ${detail}`;
+  const detail = stderr.trim().split(/\r?\n/, 1)[0] ?? "";
+  const message = `${executable} run view --job ${jobId}: ${detail.length > 0 ? detail : `exit ${code}`}`;
   const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(stderr)?.[1];
   const status = httpStatus === undefined ? undefined : Number(httpStatus);
   const diagnostic = scrubUrls(stderr);
+  /** @type {Map<string, string>} */
   const headers = new Map();
   const sso = samlSsoOf({ status, headers, body: { message: diagnostic } });
-  if (sso) return new QueryError(message, { retryable: false, status: status ?? 403, sso });
-  if (code === 4 || status === 401) return new QueryError(message, { retryable: true, status: 401, authError: true });
-  const rateLimit = rateLimitOf({ status, headers, body: { message: diagnostic } });
-  if (rateLimit) return new QueryError(message, { status, rateLimit });
-  const primaryRateLimit =
-    status === 429 ||
-    ((status === 403 || status === undefined) && /\b(?:api\s+)?rate limit\s+exceeded\b/i.test(diagnostic));
-  if (primaryRateLimit) {
-    return new QueryError(message, {
-      status,
-      rateLimit: { kind: status === 429 ? null : "primary", notBefore: Date.now() + 60_000 },
-    });
+  if (sso !== undefined) {
+    return new QueryError(message, { retryable: false, status: status ?? 403, sso });
   }
-  return new QueryError(message, { status, retryable: ![403, 404, 410, 422].includes(status) });
+  if (code === 4 || status === 401) {
+    return new QueryError(message, { retryable: true, status: 401, authError: true });
+  }
+  const rateLimit = rateLimitOf({ status, headers, body: { message: diagnostic } });
+  if (rateLimit !== undefined) {
+    return new QueryError(message, { status, rateLimit });
+  }
+  if (isFallbackRateLimit(status, diagnostic)) {
+    const kind = status === 429 ? null : "primary";
+    return new QueryError(message, { status, rateLimit: { kind, notBefore: Date.now() + 60_000 } });
+  }
+  return new QueryError(message, { status, retryable: status === undefined || ![403, 404, 410, 422].includes(status) });
 }
 
+/**
+ * @param {QueryError} error
+ * @param {string} text
+ * @returns {boolean}
+ */
 const isAuthOrRateLimit = (error, text) => {
-  if (error.authError || error.sso || error.rateLimit || error.status === 401 || error.status === 403) return true;
-  if (error.status === 404) return false;
+  if (
+    error.authError ||
+    error.sso !== undefined ||
+    error.rateLimit !== undefined ||
+    error.status === 401 ||
+    error.status === 403
+  ) {
+    return true;
+  }
+  if (error.status === 404) {
+    return false;
+  }
   return /\b(?:unauthorized|forbidden|bad credentials|resource not accessible|saml\s+(?:enforcement|sso)|sso\s+(?:enforcement|required)|rate limit(?:ed|\s+exceeded)?|secondary rate limit|authentication\s+required|not\s+authenticated|authorization\s+required)\b/i.test(
     scrubUrls(text),
   );
 };
+
+/**
+ * @param {QueryError} error
+ * @param {string} text
+ * @returns {boolean}
+ */
 const isUnavailableLog = (error, text) =>
   !isAuthOrRateLimit(error, text) &&
   (error.status === 404 || /(?:not available|log not found)/i.test(text) || /\b404\s+Not Found\b/i.test(text));
 
-async function actionRun(client, target, context) {
-  const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;
-  if (!context.actionRuns.has(cacheKey)) {
-    const runPath = `${repoPath(target)}/actions/runs/${target.runId}`;
-    const snapshotPath = target.attempt ? `${runPath}/attempts/${target.attempt}` : runPath;
-    let pending;
-    pending = readTogether([
-      client.rest(snapshotPath, { paginate: false }),
-      client.rest(`${snapshotPath}/jobs?per_page=100`),
-    ])
-      .then(([run, pages]) => ({ run, jobs: pages.flatMap((page) => page.jobs) }))
-      .catch((error) => {
-        if (context.actionRuns.get(cacheKey) === pending) context.actionRuns.delete(cacheKey);
-        throw error;
-      });
-    context.actionRuns.set(cacheKey, pending);
+/**
+ * @param {unknown} raw
+ * @returns {ActionsJob | null}
+ */
+function asActionsJob(raw) {
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== "number" ||
+    typeof raw.run_id !== "number" ||
+    typeof raw.name !== "string" ||
+    typeof raw.status !== "string"
+  ) {
+    return null;
   }
-  return context.actionRuns.get(cacheKey);
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps
+        .filter(isRecord)
+        .filter((step) => typeof step.status === "string")
+        .map((step) => {
+          /** @type {{ name?: string, number?: number, status: string, conclusion: string | null }} */
+          const item = {
+            status: typeof step.status === "string" ? step.status : "",
+            conclusion: typeof step.conclusion === "string" ? step.conclusion : null,
+          };
+          if (typeof step.name === "string") {
+            item.name = step.name;
+          }
+          if (typeof step.number === "number") {
+            item.number = step.number;
+          }
+          return item;
+        })
+    : undefined;
+  return {
+    id: raw.id,
+    run_id: raw.run_id,
+    name: raw.name,
+    status: raw.status,
+    conclusion: typeof raw.conclusion === "string" ? raw.conclusion : null,
+    ...(typeof raw.html_url === "string" ? { html_url: raw.html_url } : {}),
+    ...(steps !== undefined ? { steps } : {}),
+  };
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {ActionsRun}
+ */
+function asActionsRun(raw) {
+  const record = isRecord(raw) ? raw : {};
+  return {
+    ...(typeof record.name === "string" ? { name: record.name } : {}),
+    status: typeof record.status === "string" ? record.status : "unknown",
+    conclusion: typeof record.conclusion === "string" ? record.conclusion : null,
+  };
+}
+
+/**
+ * @param {GhClient} client
+ * @param {GithubLogTarget} target
+ * @param {InspectContext} context
+ * @returns {Promise<{ run: ActionsRun, jobs: ActionsJob[] }>}
+ */
+function actionRun(client, target, context) {
+  const cacheKey = `${repoPath(target)}\0${target.runId}\0${target.attempt ?? ""}`;
+  const existing = context.actionRuns.get(cacheKey);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const runPath = `${repoPath(target)}/actions/runs/${target.runId}`;
+  const snapshotPath = target.attempt !== undefined ? `${runPath}/attempts/${target.attempt}` : runPath;
+  /** @type {Promise<{ run: ActionsRun, jobs: ActionsJob[] }>} */
+  const pending = readTogether([
+    client.rest(snapshotPath, { paginate: false }),
+    client.rest(`${snapshotPath}/jobs?per_page=100`),
+  ])
+    .then(([rawRun, rawPages]) => {
+      const pages = Array.isArray(rawPages) ? rawPages : [];
+      /** @type {ActionsJob[]} */
+      const jobs = [];
+      for (const page of pages) {
+        if (isRecord(page) && Array.isArray(page.jobs)) {
+          for (const entry of page.jobs) {
+            const job = asActionsJob(entry);
+            if (job) {
+              jobs.push(job);
+            }
+          }
+        }
+      }
+      return { run: asActionsRun(rawRun), jobs };
+    })
+    .catch((/** @type {unknown} */ error) => {
+      if (context.actionRuns.get(cacheKey) === pending) {
+        context.actionRuns.delete(cacheKey);
+      }
+      throw error;
+    });
+  context.actionRuns.set(cacheKey, pending);
+  return pending;
+}
+
+/**
+ * @param {GhClient} client
+ * @param {ActionsJob} job
+ * @param {Array<{ name?: string, number?: number, status: string, conclusion: string | null }>} failedSteps
+ * @param {string} base
+ * @param {string} githubRepo
+ * @param {number} maxLines
+ * @param {string[]} logErrors
+ * @returns {Promise<string[]>}
+ */
+async function readActionsJobLogTail(client, job, failedSteps, base, githubRepo, maxLines, logErrors) {
+  try {
+    const { code, stdout, stderr } = await client.run([
+      "run",
+      "view",
+      "--repo",
+      githubRepo,
+      "--job",
+      String(job.id),
+      "--log-failed",
+    ]);
+    if (code === 0) {
+      return tail(stdout, maxLines);
+    }
+    const failure = classifyRunViewFailure(client.executable, job.id, code ?? 1, stderr);
+    const inProgress = !isAuthOrRateLimit(failure, stderr) && /still in progress/i.test(stderr);
+    if (inProgress || isUnavailableLog(failure, stderr)) {
+      const jobPath = `${base}/jobs/${job.id}`;
+      const numberedSteps = failedSteps.filter((step) => step.number !== undefined);
+      /** @type {string[]} */
+      let paths = [];
+      if (numberedSteps.length > 0) {
+        paths = numberedSteps.map((step) => `${jobPath}/steps/${String(step.number)}/logs`);
+      } else if (inProgress) {
+        paths = [`${jobPath}/logs`];
+      }
+      if (paths.length > 0) {
+        /** @type {string[]} */
+        const logs = [];
+        for (const path of paths) {
+          logs.push(await collect(logErrors, () => client.text(path), ""));
+        }
+        return tail(logs.join("\n"), maxLines);
+      }
+    }
+    throw failure;
+  } catch (error) {
+    if (!isReadFailure(error)) {
+      throw error;
+    }
+    logErrors.push(formatReadFailure(error));
+    return [];
+  }
+}
+
+/**
+ * @param {GhClient} client
+ * @param {GithubLogTarget} target
+ * @param {TargetReport} report
+ * @param {number} maxLines
+ * @param {InspectContext} context
+ */
 async function inspectActions(client, target, report, maxLines, context) {
   const repo = `${target.owner}/${target.repo}`;
   const base = `${repoPath(target)}/actions`;
-  let jobs, run;
-  if (target.jobId) {
-    const job = await client.rest(`${base}/jobs/${target.jobId}`, { paginate: false });
-    if (String(job.run_id) !== target.runId)
+  /** @type {ActionsJob[]} */
+  let jobs;
+  /** @type {ActionsRun | undefined} */
+  let run;
+  if (target.jobId !== undefined) {
+    const job = asActionsJob(await client.rest(`${base}/jobs/${target.jobId}`, { paginate: false }));
+    if (!job || String(job.run_id) !== target.runId) {
       throw new QueryError(`job ${target.jobId} does not belong to run ${target.runId}`);
+    }
     jobs = [job];
-    report.status = job.conclusion || job.status;
+    report.status = job.conclusion ?? job.status;
   } else {
     ({ run, jobs } = await actionRun(client, target, context));
-    report.status = run.conclusion || run.status;
-    report.name ??= run.name;
+    report.status = run.conclusion ?? run.status;
+    if (report.name === undefined && run.name !== undefined) {
+      report.name = run.name;
+    }
   }
   report.runId = target.runId;
-  const githubRepo = target.host ? `${target.host}/${repo}` : repo;
+  const githubRepo = `${target.host}/${repo}`;
   const failed = jobs.filter(githubFailed);
-  if (failed.length || (run && githubFailed(run))) {
+  if (failed.length > 0 || (run !== undefined && githubFailed(run))) {
     report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", githubRepo]);
   }
   report.jobs = await mapConcurrent(failed, CONCURRENCY, (job) =>
     context.limit(async () => {
       const failedSteps = (job.steps ?? []).filter(githubFailed);
-      const detail = {
+      /** @type {string[]} */
+      const annotationErrors = [];
+      /** @type {string[]} */
+      const logErrors = [];
+      /** @type {Annotation[]} */
+      let jobAnnotations = [];
+      /** @type {string[]} */
+      let logTail = [];
+      await Promise.all([
+        (async () => {
+          if (target.check?.id === job.id) {
+            return;
+          }
+          jobAnnotations = await collect(annotationErrors, () => annotationsFor(context, client, target, job.id), []);
+        })(),
+        (async () => {
+          logTail = await readActionsJobLogTail(client, job, failedSteps, base, githubRepo, maxLines, logErrors);
+        })(),
+      ]);
+      report.errors.push(...annotationErrors, ...logErrors);
+      return {
         id: String(job.id),
         name: job.name,
         status: job.conclusion,
         url: job.html_url,
-        failedSteps: failedSteps.map((step) => step.name),
+        failedSteps: failedSteps.map((step) => step.name ?? ""),
+        annotations: jobAnnotations,
+        logTail,
       };
-      const annotationErrors = [];
-      const logErrors = [];
-      let annotations = [];
-      let logTail = [];
-      await Promise.all([
-        (async () => {
-          if (target.check?.id === job.id) return;
-          annotations = await collect(annotationErrors, () => annotationsFor(context, client, target, job.id), []);
-        })(),
-        (async () => {
-          try {
-            const { code, stdout, stderr } = await client.run([
-              "run",
-              "view",
-              "--repo",
-              githubRepo,
-              "--job",
-              String(job.id),
-              "--log-failed",
-            ]);
-            if (code === 0) {
-              logTail = tail(stdout, maxLines);
-              return;
-            }
-            const failure = classifyRunViewFailure(client.executable, job.id, code, stderr);
-            const inProgress = !isAuthOrRateLimit(failure, stderr) && /still in progress/i.test(stderr);
-            if (inProgress || isUnavailableLog(failure, stderr)) {
-              const jobPath = `${base}/jobs/${job.id}`;
-              const numberedSteps = failedSteps.filter((step) => step.number != null);
-              const paths = numberedSteps.length
-                ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`)
-                : inProgress
-                  ? [`${jobPath}/logs`]
-                  : [];
-              if (paths.length) {
-                const logs = [];
-                for (const path of paths) logs.push(await collect(logErrors, () => client.text(path), ""));
-                logTail = tail(logs.join("\n"), maxLines);
-                return;
-              }
-            }
-            throw failure;
-          } catch (error) {
-            if (!isReadFailure(error)) throw error;
-            logErrors.push(formatReadFailure(error));
-          }
-        })(),
-      ]);
-      for (const error of [...annotationErrors, ...logErrors]) report.errors.push(error);
-      detail.annotations = annotations;
-      detail.logTail = logTail;
-      return detail;
     }),
   );
 }
 
+/**
+ * @param {DepotLogTarget} target
+ * @param {DepotRun} run
+ */
 const depotRunKey = (target, run) => `${target.org}/${run.run_id}`;
 
+/**
+ * @param {DepotLogTarget} target
+ * @param {Map<string, Promise<{ run: DepotRun, workflowId: string | null }>>} runs
+ */
 function getDepotRun(target, runs) {
   const key = `${target.org}/${target.id}`;
-  if (!runs.has(key)) runs.set(key, resolveDepotRun(target));
-  return runs.get(key);
+  const existing = runs.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const pending = resolveDepotRun(target);
+  runs.set(key, pending);
+  return pending;
 }
 
+/**
+ * @param {unknown} raw
+ * @param {string} attemptId
+ * @returns {Record<string, unknown> | undefined}
+ */
+function findAttemptDiagnosis(raw, attemptId) {
+  if (!isRecord(raw) || !Array.isArray(raw.representative_attempts)) {
+    return;
+  }
+  for (const item of raw.representative_attempts) {
+    if (isRecord(item) && item.attempt_id === attemptId) {
+      return item;
+    }
+  }
+  return;
+}
+
+/**
+ * @param {DepotLogTarget} target
+ * @param {DepotRun} run
+ * @param {import("./depot.mjs").DepotWorkflow} workflow
+ * @param {import("./depot.mjs").DepotJob} job
+ * @param {TargetReport} report
+ * @param {InspectContext} context
+ * @returns {Promise<Annotation[]>}
+ */
+async function readDepotAnnotations(target, run, workflow, job, report, context) {
+  const [owner, repo] = (run.repo ?? "").split("/");
+  const sha = run.head_sha ?? run.sha;
+  if (
+    target.check !== undefined ||
+    owner === undefined ||
+    owner.length === 0 ||
+    repo === undefined ||
+    repo.length === 0 ||
+    sha === undefined ||
+    sha.length === 0
+  ) {
+    return [];
+  }
+  const repoTarget = { owner, repo };
+  return collect(
+    report.errors,
+    async () => {
+      const client = context.clientFor(repoTarget);
+      const key = `${run.repo ?? ""}@${sha}`;
+      const existing = context.checks.get(key) ?? createGitHub(client).commitCheckRuns(repoTarget, sha);
+      context.checks.set(key, existing);
+      const match = (await existing).find((check) => {
+        const link = check.details_url !== null ? parseDepotUrl(check.details_url) : null;
+        return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
+      });
+      return match ? annotationsFor(context, client, repoTarget, match.id) : [];
+    },
+    [],
+  );
+}
+
+/**
+ * @param {DepotLogTarget} target
+ * @param {DepotRun} run
+ * @param {string} attemptId
+ * @param {string} statusKey
+ * @param {boolean} diagnoseRun
+ * @param {TargetReport} report
+ * @param {InspectContext} context
+ * @returns {Promise<{ failure: Record<string, unknown> | undefined, omitted: boolean }>}
+ */
+async function fetchDepotFailureDiagnosis(target, run, attemptId, statusKey, diagnoseRun, report, context) {
+  /** @type {Record<string, unknown> | undefined} */
+  let failure;
+  if (diagnoseRun) {
+    const existingDiag = context.diagnoses.get(statusKey) ?? depotJson(target.org, ["diagnose", "--run", run.run_id]);
+    context.diagnoses.set(statusKey, existingDiag);
+    const runDiagnosis = await collect(report.errors, () => existingDiag, null);
+    failure = findAttemptDiagnosis(runDiagnosis, attemptId);
+    if (!failure && hasOmittedDuplicates(runDiagnosis)) {
+      return { failure: undefined, omitted: true };
+    }
+  }
+  if (!failure) {
+    const attemptDiag = await collect(
+      report.errors,
+      () => depotJson(target.org, ["diagnose", "--attempt", attemptId]),
+      null,
+    );
+    failure = findAttemptDiagnosis(attemptDiag, attemptId);
+  }
+  return { failure, omitted: false };
+}
+
+/**
+ * @param {{
+ *   target: DepotLogTarget,
+ *   run: DepotRun,
+ *   workflow: import("./depot.mjs").DepotWorkflow,
+ *   job: import("./depot.mjs").DepotJob,
+ *   jobAttempt: import("./depot.mjs").DepotAttempt | null,
+ *   statusKey: string,
+ *   diagnoseRun: boolean,
+ *   report: TargetReport,
+ *   context: InspectContext,
+ * }} input
+ * @returns {Promise<JobDetail>}
+ */
+async function inspectDepotJob({ target, run, workflow, job, jobAttempt, statusKey, diagnoseRun, report, context }) {
+  /** @type {JobDetail} */
+  const detail = {
+    id: job.job_id,
+    name: job.job_display_name,
+    status: jobAttempt?.status ?? job.status,
+    url: jobAttempt?.view_url,
+    failedSteps: [],
+    logTail: [],
+    annotations: await readDepotAnnotations(target, run, workflow, job, report, context),
+  };
+  if (!jobAttempt || jobAttempt.status === "cancelled") {
+    return detail;
+  }
+  const { attempt_id: attemptId } = jobAttempt;
+  const { failure, omitted } = await fetchDepotFailureDiagnosis(
+    target,
+    run,
+    attemptId,
+    statusKey,
+    diagnoseRun,
+    report,
+    context,
+  );
+  if (omitted) {
+    detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
+    return detail;
+  }
+  const stepsPayload = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
+  const stepsList = isRecord(stepsPayload) && Array.isArray(stepsPayload.steps) ? stepsPayload.steps : [];
+  detail.failedSteps = stepsList
+    .filter(isRecord)
+    .filter((step) =>
+      githubFailed({
+        status: typeof step.status === "string" ? step.status : undefined,
+        conclusion: typeof step.conclusion === "string" ? step.conclusion : null,
+      }),
+    )
+    .map((step) => (typeof step.name === "string" ? step.name : ""));
+  const relevantLines = Array.isArray(failure?.relevant_lines)
+    ? failure.relevant_lines
+        .filter(isRecord)
+        .map((line) => (typeof line.content === "string" ? line.content : ""))
+        .join("\n")
+    : "";
+  const errorMsg = typeof failure?.error_message === "string" ? failure.error_message : "";
+  detail.logTail = tail(relevantLines.length > 0 ? relevantLines : errorMsg, context.maxLines);
+  return detail;
+}
+
+/**
+ * @param {DepotLogTarget} target
+ * @param {TargetReport} report
+ * @param {InspectContext} context
+ */
 async function inspectDepot(target, report, context) {
-  const { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun } = context;
+  const { runs, statuses, failedJobsByRun } = context;
   const { run, workflowId } = await getDepotRun(target, runs);
   report.runId = run.run_id;
   const statusKey = depotRunKey(target, run);
-  if (!statuses.has(statusKey)) statuses.set(statusKey, depotStatus(target.org, run.run_id));
-  const snapshot = await statuses.get(statusKey);
+  const existingStatus = statuses.get(statusKey) ?? depotStatus(target.org, run.run_id);
+  statuses.set(statusKey, existingStatus);
+  const snapshot = await existingStatus;
   const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
   report.status = status;
-  const [owner, repo] = (run.repo || "").split("/");
-  const repoTarget = { owner, repo };
-  const sha = run.head_sha || run.sha;
   const retry = ["depot", "ci", "retry", run.run_id, "--org", target.org];
-  const diagnoseRun = !target.jobId || failedJobsByRun.get(statusKey)?.size > 1;
+  const diagnoseRun = target.jobId === null || (failedJobsByRun.get(statusKey)?.size ?? 0) > 1;
+  /** @type {Array<{ workflow: import("./depot.mjs").DepotWorkflow, job: import("./depot.mjs").DepotJob }>} */
   const failedJobs = [];
   for (const workflow of workflows) {
     const failures = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
     failedJobs.push(...failures.map((job) => ({ workflow, job })));
-    if (workflow.error_message) report.workflowErrors.push({ name: workflow.name, message: workflow.error_message });
-    if (target.jobId) {
+    if (workflow.error_message !== undefined && workflow.error_message.length > 0) {
+      report.workflowErrors.push({ name: workflow.name, message: workflow.error_message });
+    }
+    if (target.jobId !== null) {
       for (const job of failures) {
-        if (depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
+        if (depotFailed(job.status)) {
+          report.rerunCommands.push([...retry, "--job", job.job_id]);
+        }
       }
-    } else if (failures.length) {
+    } else if (failures.length > 0) {
       report.rerunCommands.push([...retry, "--failed", "--workflow", workflow.workflow_id]);
     }
   }
   report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, ({ workflow, job }) =>
-    context.limit(async () => {
+    context.limit(() => {
       const jobAttempt =
         attempt ??
-        job.attempts.reduce((latest, item) => (!latest || item.attempt > latest.attempt ? item : latest), null);
-      const detail = {
-        id: job.job_id,
-        name: job.job_display_name,
-        status: attempt?.status ?? job.status,
-        url: jobAttempt?.view_url,
-        failedSteps: [],
-        logTail: [],
-        annotations: [],
-      };
-      if (!target.check && owner && repo && sha) {
-        detail.annotations = await collect(
-          report.errors,
-          async () => {
-            const client = clientFor(repoTarget);
-            const key = `${run.repo}@${sha}`;
-            if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
-            const match = (await checks.get(key)).find((check) => {
-              const link = parseDepotUrl(check.details_url);
-              return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
-            });
-            return match ? annotationsFor(context, client, repoTarget, match.id) : [];
-          },
-          [],
-        );
-      }
-      if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
-      const { attempt_id: attemptId } = jobAttempt;
-      let failure;
-      if (diagnoseRun) {
-        if (!diagnoses.has(statusKey))
-          diagnoses.set(statusKey, depotJson(target.org, ["diagnose", "--run", run.run_id]));
-        const runDiagnosis = await collect(report.errors, () => diagnoses.get(statusKey), null);
-        failure = runDiagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-        if (!failure && hasOmittedDuplicates(runDiagnosis)) {
-          detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
-          return detail;
-        }
-      }
-      if (!failure) {
-        const attemptDiag = await collect(
-          report.errors,
-          () => depotJson(target.org, ["diagnose", "--attempt", attemptId]),
+        (job.attempts ?? []).reduce(
+          (/** @type {import("./depot.mjs").DepotAttempt | null} */ latest, item) =>
+            latest === null || item.attempt > latest.attempt ? item : latest,
           null,
         );
-        failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-      }
-      const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
-      detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
-      // Depot bounds and selects the log lines around the failing step on the server.
-      const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
-      detail.logTail = tail(lines || failure?.error_message || "", maxLines);
-      return detail;
+      return inspectDepotJob({ target, run, workflow, job, jobAttempt, statusKey, diagnoseRun, report, context });
     }),
   );
 }
 
-async function inspect(target, context) {
+/**
+ * @param {LogTarget} initialTarget
+ * @param {InspectContext} context
+ * @returns {Promise<TargetReport>}
+ */
+async function inspect(initialTarget, context) {
+  let target = initialTarget;
+  /** @type {TargetReport} */
   const report = {
     provider: target.provider,
-    url: target.check?.link || target.url,
+    url: target.check?.link ?? target.url,
     jobs: [],
     annotations: [],
     workflowErrors: [],
     rerunCommands: [],
     errors: [],
   };
-  await collect(report.errors, async () => {
-    if (target.provider === "check") {
-      const client = context.clientFor(target);
-      const raw = await client.rest(`${repoPath(target)}/check-runs/${target.checkId}`, { paginate: false });
-      const check = {
-        id: raw.id,
-        name: raw.name,
-        detail: raw.conclusion || raw.status,
-        link: raw.html_url,
-        detailsUrl: raw.details_url,
-      };
-      target = targetForCheck(target, check);
-      report.provider = target.provider;
-    }
-    if (target.check) {
-      report.name = target.check.name;
-      report.status = target.check.detail;
-      if (target.check.id != null) {
-        report.annotations = await collect(
-          report.errors,
-          () => annotationsFor(context, context.clientFor(target.checkRepo), target.checkRepo, target.check.id),
-          [],
-        );
+  await collect(
+    report.errors,
+    async () => {
+      if (target.provider === "check") {
+        const client = context.clientFor(target);
+        const raw = await client.rest(`${repoPath(target)}/check-runs/${target.checkId}`, { paginate: false });
+        if (!isRecord(raw)) {
+          throw new QueryError(`GitHub returned no check run for ${target.checkId}`);
+        }
+        let detail = typeof raw.status === "string" ? raw.status : null;
+        if (typeof raw.conclusion === "string") {
+          detail = raw.conclusion;
+        }
+        /** @type {CheckRef} */
+        const check = {
+          ...(typeof raw.id === "number" ? { id: raw.id } : {}),
+          name: typeof raw.name === "string" ? raw.name : "",
+          detail,
+          link: typeof raw.html_url === "string" ? raw.html_url : "",
+          detailsUrl: typeof raw.details_url === "string" ? raw.details_url : null,
+        };
+        target = targetForCheck(target, check);
+        report.provider = target.provider;
       }
-    }
-    if (target.provider === "github")
-      await inspectActions(context.clientFor(target), target, report, context.maxLines, context);
-    else if (target.provider === "depot") await inspectDepot(target, report, context);
-  });
+      if (target.check !== undefined && target.checkRepo !== undefined) {
+        report.name = target.check.name;
+        report.status = target.check.detail;
+        const checkId = target.check.id;
+        const checkRepo = target.checkRepo;
+        if (checkId !== undefined) {
+          report.annotations = await collect(
+            report.errors,
+            () => annotationsFor(context, context.clientFor(checkRepo), checkRepo, checkId),
+            [],
+          );
+        }
+      }
+      if (target.provider === "github") {
+        await inspectActions(context.clientFor(target), target, report, context.maxLines, context);
+      } else if (target.provider === "depot") {
+        await inspectDepot(target, report, context);
+      }
+    },
+    undefined,
+  );
   return report;
 }
 
+/** @param {string} value */
 const shellWord = (value) => (/^[\w./=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
-function render({ pr, head, results }) {
-  if (pr) console.log(`PR: ${pr}\nHead: ${head}`);
-  if (!results.length) console.log("No failed checks on this head.");
-  const printAnnotations = (entries) => {
-    for (const note of entries)
-      console.log(`  ${note.annotation_level}: ${note.path}:${note.start_line} ${note.message}`);
-  };
-  for (const report of results) {
-    console.log(`\n${report.name || report.url || "Check"}${report.status ? ` (${report.status})` : ""}`);
-    if (report.url && report.name) console.log(`  Check: ${report.url}`);
-    if (report.runId) console.log(`  Run: ${report.runId}`);
-    if (report.provider === "unsupported")
-      console.log("  This check does not link to GitHub Actions or Depot CI logs.");
-    printAnnotations(report.annotations);
-    for (const { name, message } of report.workflowErrors) console.log(`  ${name}: ${message}`);
-    for (const job of report.jobs) {
-      console.log(`  Job: ${job.name} (${job.status})`);
-      if (job.omitted) console.log(`    ${job.omitted}`);
-      for (const step of job.failedSteps) console.log(`    Failed step: ${step}`);
-      printAnnotations(job.annotations);
-      for (const line of job.logTail) console.log(`    ${line}`);
-    }
-    for (const argv of report.rerunCommands) console.log(`  Rerun: ${argv.map(shellWord).join(" ")}`);
-    for (const error of report.errors) console.log(`  Read failed: ${error}`);
+
+/**
+ * @param {readonly Annotation[]} entries
+ */
+function printAnnotations(entries) {
+  for (const note of entries) {
+    const level = typeof note.annotation_level === "string" ? note.annotation_level : "";
+    const filePath = typeof note.path === "string" ? note.path : "";
+    const line = typeof note.start_line === "number" ? String(note.start_line) : "";
+    const message = typeof note.message === "string" ? note.message : "";
+    console.log(`  ${level}: ${filePath}:${line} ${message}`);
   }
 }
 
+/**
+ * @param {TargetReport} report
+ */
+/**
+ * @param {JobDetail} job
+ */
+function renderJob(job) {
+  console.log(`  Job: ${job.name} (${job.status ?? ""})`);
+  if (job.omitted !== undefined) {
+    console.log(`    ${job.omitted}`);
+  }
+  for (const step of job.failedSteps) {
+    console.log(`    Failed step: ${step}`);
+  }
+  printAnnotations(job.annotations);
+  for (const line of job.logTail) {
+    console.log(`    ${line}`);
+  }
+}
+
+/**
+ * @param {TargetReport} report
+ */
+function renderReport(report) {
+  const label = report.name ?? (report.url.length > 0 ? report.url : "Check");
+  const statusText = typeof report.status === "string" && report.status.length > 0 ? ` (${report.status})` : "";
+  console.log(`\n${label}${statusText}`);
+  if (report.url.length > 0 && report.name !== undefined) {
+    console.log(`  Check: ${report.url}`);
+  }
+  if (report.runId !== undefined) {
+    console.log(`  Run: ${report.runId}`);
+  }
+  if (report.provider === "unsupported") {
+    console.log("  This check does not link to GitHub Actions or Depot CI logs.");
+  }
+  printAnnotations(report.annotations);
+  for (const { name, message } of report.workflowErrors) {
+    console.log(`  ${name}: ${message}`);
+  }
+  for (const job of report.jobs) {
+    renderJob(job);
+  }
+  for (const argv of report.rerunCommands) {
+    console.log(`  Rerun: ${argv.map(shellWord).join(" ")}`);
+  }
+  for (const error of report.errors) {
+    console.log(`  Read failed: ${error}`);
+  }
+}
+
+/**
+ * @param {{ pr?: string, head?: string, results: TargetReport[] }} payload
+ */
+function render({ pr, head, results }) {
+  if (pr !== undefined) {
+    console.log(`PR: ${pr}\nHead: ${head ?? ""}`);
+  }
+  if (results.length === 0) {
+    console.log("No failed checks on this head.");
+  }
+  for (const report of results) {
+    renderReport(report);
+  }
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<number>}
+ */
 async function main(argv, env) {
   const options = await parse(argv);
-  if (!options) {
+  if (options === null) {
     process.stdout.write(USAGE);
     return 0;
   }
   const settingsPath = configPath(env);
   const config = loadConfig(settingsPath);
+  /** @type {Map<string, GhClient>} */
   const clients = new Map();
+  /** @param {{ owner: string, repo: string, host?: string | undefined }} target */
   function clientFor({ owner, repo, host }) {
     const { executable } = resolveGitHubCli(settingsFor(config, owner, repo), { env, settingsPath });
     const key = `${executable}\0${host ?? ""}`;
-    if (!clients.has(key)) clients.set(key, createGhClient(executable, { env, host }));
-    return clients.get(key);
+    const existing = clients.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const created = createGhClient(executable, { env, host });
+    clients.set(key, created);
+    return created;
   }
   try {
+    /** @type {InspectContext} */
     const context = {
       maxLines: options.maxLines,
       clientFor,
@@ -511,9 +1168,11 @@ async function main(argv, env) {
       actionRuns: new Map(),
       limit: createConcurrencyLimit(CONCURRENCY),
     };
-    let targets = options.targets;
+    /** @type {LogTarget[]} */
+    let targets = options.targets ?? [];
+    /** @type {{ pr?: string, head?: string, results: TargetReport[] }} */
     const payload = { results: [] };
-    if (options.pr) {
+    if (options.pr !== undefined) {
       const pr = options.pr;
       const github = createGitHub(clientFor(pr));
       payload.pr = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -526,32 +1185,48 @@ async function main(argv, env) {
         .filter((check) => !hasFailure || check.detail !== "cancelled")
         .map((check) => targetForCheck(pr, check));
       const depotJobs = targets.filter(
-        (target) => target.provider === "depot" && target.jobId && target.check.detail !== "cancelled",
+        /** @returns {target is DepotLogTarget & { jobId: string }} */
+        (target) => target.provider === "depot" && target.jobId !== null && target.check?.detail !== "cancelled",
       );
-      // Distinct workflow dashboard URLs can point at jobs in the same run.
       await mapConcurrent(depotJobs, CONCURRENCY, async (target) => {
         const resolved = await collect([], () => getDepotRun(target, context.runs), null);
-        if (!resolved) return; // The target report will show the failed read.
+        if (!resolved) {
+          return;
+        }
         const key = depotRunKey(target, resolved.run);
-        if (!context.failedJobsByRun.has(key)) context.failedJobsByRun.set(key, new Set());
-        context.failedJobsByRun.get(key).add(target.jobId);
+        const set = context.failedJobsByRun.get(key) ?? new Set();
+        set.add(target.jobId);
+        context.failedJobsByRun.set(key, set);
       });
     }
     payload.results = await mapConcurrent(targets, CONCURRENCY, (target) => inspect(target, context));
-    if (options.json) console.log(JSON.stringify(payload, null, 2));
-    else render(payload);
+    if (options.json) {
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      render(payload);
+    }
     return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;
   } finally {
-    for (const client of clients.values()) client.close();
+    for (const client of clients.values()) {
+      client.close();
+    }
   }
 }
 
+/**
+ * @param {readonly string[]} argv
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Promise<number>}
+ */
 export async function runPrLogs(argv, env = process.env) {
   try {
     return await main(argv, env);
   } catch (error) {
-    if (!(isReadFailure(error) || error instanceof ConfigError || error instanceof UsageError)) throw error;
-    const message = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
+    if (!(isReadFailure(error) || error instanceof ConfigError || error instanceof UsageError)) {
+      throw error;
+    }
+    const message =
+      error instanceof QueryError && error.rateLimit !== undefined ? formatRateLimit(error.rateLimit) : error.message;
     process.stderr.write(`pr-logs: ${message}\n${error instanceof UsageError ? USAGE : ""}`);
     return isReadFailure(error) ? EXIT.queryFailed : EXIT.usage;
   }

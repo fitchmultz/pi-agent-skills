@@ -97,11 +97,11 @@ Both hosts ship `gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.2-sol` on `openai`, 
 
 All three have 128,000 output tokens. Context and logical thinking differ:
 
-| Route | Context | Logical levels |
-| --- | --- | --- |
-| OpenAI Responses | 272,000 short-context cap for all three | `low`, `medium`, `high`, `xhigh`, `max`; no `off` (`none` returns HTTP 400) or `minimal`; rejects `temperature` |
-| Azure Responses | Official `gpt-6.3-astra` 272,000; fork `gpt-6.3-astra` and both hosts' GPT-6.2 entries 1,050,000 | The same five levels (`none` and `temperature` rejected) |
-| Codex Responses | Astra (`gpt-6.3-astra`, `gpt-6.2-astra`) 272,000; Sol (`gpt-6.2-sol`) 500,000 | The same five plus `minimal` mapped to wire `low`; no `off` |
+| Route            | Context                                                                                          | Logical levels                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| OpenAI Responses | 272,000 short-context cap for all three                                                          | `low`, `medium`, `high`, `xhigh`, `max`; no `off` (`none` returns HTTP 400) or `minimal`; rejects `temperature` |
+| Azure Responses  | Official `gpt-6.3-astra` 272,000; fork `gpt-6.3-astra` and both hosts' GPT-6.2 entries 1,050,000 | The same five levels (`none` and `temperature` rejected)                                                        |
+| Codex Responses  | Astra (`gpt-6.3-astra`, `gpt-6.2-astra`) 272,000; Sol (`gpt-6.2-sol`) 500,000                    | The same five plus `minimal` mapped to wire `low`; no `off`                                                     |
 
 Check `getSupportedThinkingLevels()`; never infer parser acceptance or route parity. OpenAI's finalizer enables search, additional tools, positional system messages, and mid-conversation effort; its configuration-update effort path excludes ChatGPT sign-in. Azure clones pre-finalizer metadata and does not acquire those flags merely by sharing the family, so Azure serializes ordinary reasoning effort.
 
@@ -113,11 +113,11 @@ In `models.json`, verify exact maps, positive limits, prices and route compat. V
 
 ### Qwen credentials and catalogs
 
-| Provider | Preferred per-plan variable | Shared regional fallback |
-| --- | --- | --- |
-| `qwen-token-plan` | `QWEN_TOKEN_PLAN_TEAM_API_KEY` | `QWEN_TOKEN_PLAN_API_KEY` |
-| `qwen-token-plan-cn` | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` | `QWEN_TOKEN_PLAN_CN_API_KEY` |
-| `qwen-token-plan-individual` | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` | `QWEN_TOKEN_PLAN_API_KEY` |
+| Provider                        | Preferred per-plan variable             | Shared regional fallback     |
+| ------------------------------- | --------------------------------------- | ---------------------------- |
+| `qwen-token-plan`               | `QWEN_TOKEN_PLAN_TEAM_API_KEY`          | `QWEN_TOKEN_PLAN_API_KEY`    |
+| `qwen-token-plan-cn`            | `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY`       | `QWEN_TOKEN_PLAN_CN_API_KEY` |
+| `qwen-token-plan-individual`    | `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY`    | `QWEN_TOKEN_PLAN_API_KEY`    |
 | `qwen-token-plan-individual-cn` | `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` | `QWEN_TOKEN_PLAN_CN_API_KEY` |
 
 Both hosts try the per-plan variable first. Use `https://token-plan.maas.qwencloudapi.com/compatible-mode/v1` internationally and `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1` in China (the earlier gateways remain supported). Provider IDs stay the same. The Individual catalog lists `qwen4-max` and `deepseek-v4.1-flash`. `pi.dev` can refresh metadata without client releases. Check thinking support, not names.

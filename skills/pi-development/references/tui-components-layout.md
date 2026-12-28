@@ -6,19 +6,19 @@ Choose a UI surface here, then see [renderers, images and transcript history](tu
 
 Pick the smallest good UI surface:
 
-| Need | Best API |
-|---|---|
-| Simple choice/confirm/text | `ctx.ui.select/confirm/input/editor` |
-| Cancellable async task | `BorderedLoader` |
-| Pick list/settings | `SelectList`, `SettingsList`, `DynamicBorder` |
-| Ambient state | `setStatus`, `setWidget`, `setFooter`, `setHeader`, `setWorkingMessage`, `setWorkingVisible`, `setWorkingIndicator`, `setHiddenThinkingLabel`, `setToolsExpanded` |
-| Transient modal/side panel | `ctx.ui.custom(..., { overlay: true })` |
-| Passive HUD/timer | non-capturing overlay or component widget |
-| Full flow/game/multi-panel UI | custom `Component` with `handleInput`, caching, `dispose` |
-| Editor replacement | `setEditorComponent()` with `CustomEditor` |
-| Slash command UX | `registerCommand` + `getArgumentCompletions` |
-| Tool-row or model-visible session display | `renderCall`/`renderResult` for TUI rows; `registerMessageRenderer` plus custom-message `content` for model-visible session messages |
-| Persisted display-only session entry | `appendEntry` + `registerEntryRenderer` |
+| Need                                      | Best API                                                                                                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Simple choice/confirm/text                | `ctx.ui.select/confirm/input/editor`                                                                                                                              |
+| Cancellable async task                    | `BorderedLoader`                                                                                                                                                  |
+| Pick list/settings                        | `SelectList`, `SettingsList`, `DynamicBorder`                                                                                                                     |
+| Ambient state                             | `setStatus`, `setWidget`, `setFooter`, `setHeader`, `setWorkingMessage`, `setWorkingVisible`, `setWorkingIndicator`, `setHiddenThinkingLabel`, `setToolsExpanded` |
+| Transient modal/side panel                | `ctx.ui.custom(..., { overlay: true })`                                                                                                                           |
+| Passive HUD/timer                         | non-capturing overlay or component widget                                                                                                                         |
+| Full flow/game/multi-panel UI             | custom `Component` with `handleInput`, caching, `dispose`                                                                                                         |
+| Editor replacement                        | `setEditorComponent()` with `CustomEditor`                                                                                                                        |
+| Slash command UX                          | `registerCommand` + `getArgumentCompletions`                                                                                                                      |
+| Tool-row or model-visible session display | `renderCall`/`renderResult` for TUI rows; `registerMessageRenderer` plus custom-message `content` for model-visible session messages                              |
+| Persisted display-only session entry      | `appendEntry` + `registerEntryRenderer`                                                                                                                           |
 
 ## TUI component rules
 
@@ -104,16 +104,16 @@ Behavior:
 
 ## Mode behavior
 
-| API | TUI | RPC | print/json/no UI |
-|---|---:|---:|---:|
-| `select/confirm/input/editor` | yes | yes via extension UI protocol | no-op fallback |
-| `notify`, `setStatus`, `setTitle`, `setEditorText` | yes | fire-and-forget request | no-op |
-| `setWidget` string array | yes | fire-and-forget request | no-op |
-| `setWidget` component factory | yes | ignored | no-op |
-| `custom()` / overlays | yes | unsupported, returns `undefined` | returns `undefined` |
-| `pasteToEditor` / `getEditorText` | native paste / current text | paste replaces editor via `setEditorText`; getter returns `""` | no-op / `""` |
-| footer/header/editor replacement/autocomplete/raw input/tools-expanded UI | yes | unsupported/no-op/fallback | no-op/fallback |
-| theme access/mutation | full | current process theme; theme listing/lookup empty and mutation fails | fallback/no-op |
+| API                                                                       |                         TUI |                                                                  RPC |    print/json/no UI |
+| ------------------------------------------------------------------------- | --------------------------: | -------------------------------------------------------------------: | ------------------: |
+| `select/confirm/input/editor`                                             |                         yes |                                        yes via extension UI protocol |      no-op fallback |
+| `notify`, `setStatus`, `setTitle`, `setEditorText`                        |                         yes |                                              fire-and-forget request |               no-op |
+| `setWidget` string array                                                  |                         yes |                                              fire-and-forget request |               no-op |
+| `setWidget` component factory                                             |                         yes |                                                              ignored |               no-op |
+| `custom()` / overlays                                                     |                         yes |                                     unsupported, returns `undefined` | returns `undefined` |
+| `pasteToEditor` / `getEditorText`                                         | native paste / current text |       paste replaces editor via `setEditorText`; getter returns `""` |        no-op / `""` |
+| footer/header/editor replacement/autocomplete/raw input/tools-expanded UI |                         yes |                                           unsupported/no-op/fallback |      no-op/fallback |
+| theme access/mutation                                                     |                        full | current process theme; theme listing/lookup empty and mutation fails |      fallback/no-op |
 
 Use `ctx.hasUI` for dialog-capable flows that can work through RPC. Use `ctx.mode === "tui"` for terminal-only custom components, overlays, editor replacement, autocomplete, raw terminal input, component widgets, editor-state reads/paste semantics, and theme mutation.
 

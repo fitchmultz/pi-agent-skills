@@ -12,11 +12,17 @@ const logPath = process.env.WATCH_PR_SLEEP_LOG;
 performance.now = () => origPerfNow() + offset;
 Date.now = () => origDateNow() + offset;
 
-globalThis.__watchPrVirtualSleep = (ms) => {
-  const delta = Math.max(0, Number(ms) || 0);
+/** @param {number | undefined} ms */
+const virtualSleep = (ms) => {
+  const parsed = Number(ms);
+  const delta = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   offset += delta;
-  if (logPath) appendFileSync(logPath, `${delta}\n`);
+  if (logPath !== undefined && logPath.length > 0) {
+    appendFileSync(logPath, `${delta}\n`);
+  }
 };
+
+Object.defineProperty(globalThis, "__watchPrVirtualSleep", { value: virtualSleep, configurable: true });
 
 registerHooks({
   resolve(specifier, context, next) {

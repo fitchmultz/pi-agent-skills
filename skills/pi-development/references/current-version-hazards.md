@@ -6,10 +6,10 @@ Read this before you copy an affected API. It records which contracts official P
 
 The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKILL.md` frontmatter. These are verified support floors, not the latest hosts tested in CI. The stamped fork must meet the official minimum. A fork-only requirement need not raise that minimum. The repository's tests fail when an official version or a fork commit in the skill differs from the stamp.
 
-| Distribution | Floor | Target |
-| --- | --- | --- |
-| Official Pi (`earendil-works/pi`) | Release [`1.12.0`](https://github.com/earendil-works/pi/tree/v1.12.0) | Match `@earendil-works/pi-coding-agent@latest` on npm to its upstream tag. Use its public SDK (`dist/index.js`), declarations, and schemas. |
-| `fitchmultz/pi` fork | The `metadata.fork-source` commit in [`SKILL.md`](../SKILL.md). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
+| Distribution                      | Floor                                                                                                                       | Target                                                                                                                                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Official Pi (`earendil-works/pi`) | Release [`1.12.0`](https://github.com/earendil-works/pi/tree/v1.12.0)                                                       | Match `@earendil-works/pi-coding-agent@latest` on npm to its upstream tag. Use its public SDK (`dist/index.js`), declarations, and schemas.                                                            |
+| `fitchmultz/pi` fork              | The `metadata.fork-source` commit in [`SKILL.md`](../SKILL.md). Its `FORK.md` names the upstream commit that it has merged. | The latest `main` commit: `gh api repos/fitchmultz/pi/commits/main --jq .sha`. Check it against that revision's `FORK.md`, SDK exports, and bundled CLI. Record the installed fork release separately. |
 
 - The exact SDK version in this repository's `devDependencies` is the local test pin. A runtime floor is a minimum, not a pin. Build and validate against the latest official release, the latest fork `main`, and the latest release of every dependency and companion tool. When a target is newer than its floor, the host wins over this skill: read its docs and the newer releases in `CHANGELOG.md` before copying an API. On the fork, that file mirrors upstream, including `[Unreleased]`. Read fork changes under `## [Unreleased]` in each affected package’s `FORK_CHANGELOG.md`.
 - When the installed host is older than its floor, do not build for it. Have the user update it first: `pi update` on official Pi, `pi update --fork` on the fork, then `pi update --extensions` for this skill.
@@ -19,15 +19,15 @@ The stamp is `metadata.last-verified-pi` and `metadata.fork-source` in the `SKIL
 
 Versions at the last verification. Treat them as floors too, and resolve the current release of each before you use it:
 
-| Component | Version |
-| --- | --- |
-| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable`, `pi-env`, and `chord` | `1.12.0` on npm. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`. |
-| TypeBox bundled with Pi | `dependencies.typebox` in the selected `pi-coding-agent` package pins the exact version. Resolve `typebox` from that package on each host. Use APIs present in both copies for shared code. |
-| Node and npm | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 || ^24.22.3 || >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 || >=26.13.1`; the current Node 24 release is `24.24.0`, and npm is `12.2.3`. Node `24.24.0` bundles npm `11.21.3`. |
-| `@fitchmultz/pi-subagents` | `0.52.188` on npm; `0.52.189` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-tools-codemode.md#optional-subagents-overseer). |
-| `@fitchmultz/pi-change-working-dir` | `0.6.2` on npm; `0.6.3` on the archived Git repository's `main`. Use the standalone package on official Pi. Fitch Pi's CLI supplies the actively maintained built-in extension. |
-| `oxlint`, `tsrs`, `oxfmt` | `1.99.0`, `7.1.0`, `0.84.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates. |
-| TypeScript (`tsc`) | `7.1.2` |
+| Component                                                                                                                                                                           | Version                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-tui`, `pi-telemetry`, `pi-codemode`, `pi-mcp`, `pi-schema`, and the companions `pi-durable`, `pi-env`, and `chord` | `1.12.0` on npm. Read `packages/coding-agent/package.json` on each target rather than inferring parity from a version. Only the fork's coding-agent depends on `@earendil-works/chord` and `@earendil-works/pi-durable`.                                                                                                |
+| TypeBox bundled with Pi                                                                                                                                                             | `dependencies.typebox` in the selected `pi-coding-agent` package pins the exact version. Resolve `typebox` from that package on each host. Use APIs present in both copies for shared code.                                                                                                                             |
+| Node and npm                                                                                                                                                                        | Official Pi declares `engines.node >=22.19.0`; the fork declares `engines.node ^22.23.5 \|\| ^24.22.3 \|\| >=26.13.1` (update Node before `pi update --fork`). Extension work uses Node `^24.22.3 \|\| >=26.13.1`; the current Node 24 release is `24.24.0`, and npm is `12.2.3`. Node `24.24.0` bundles npm `11.21.3`. |
+| `@fitchmultz/pi-subagents`                                                                                                                                                          | `0.52.188` on npm; `0.52.189` on Git `main`; optional checkpoints and grounded chat-model skeptics use shared host APIs, not a fork-only sandbox. See [Optional subagents overseer](runtime-tools-codemode.md#optional-subagents-overseer).                                                                             |
+| `@fitchmultz/pi-change-working-dir`                                                                                                                                                 | `0.6.2` on npm; `0.6.3` on the archived Git repository's `main`. Use the standalone package on official Pi. Fitch Pi's CLI supplies the actively maintained built-in extension.                                                                                                                                         |
+| `oxlint`, `tsrs`, `oxfmt`                                                                                                                                                           | `1.99.0`, `7.1.0`, `0.84.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates.                                                                                                                                                                                           |
+| TypeScript (`tsc`)                                                                                                                                                                  | `7.1.2`                                                                                                                                                                                                                                                                                                                 |
 
 This repository exempts `@earendil-works/*` and `@fitchmultz/*` packages from npm's 2-day release-age policy. The exemption does not extend to their third-party dependencies.
 
@@ -43,22 +43,22 @@ The fork-native session-summary/index and deferred historical-image contracts ex
 
 **Fork capabilities by surface**
 
-| Surface | Fork differences |
-| --- | --- |
-| [Extensions](runtime-extensions.md) | Directory instructions, working directory, package updates |
-| [Tools and codemode](runtime-tools-codemode.md) | JSON reads, exposure, lookups, media |
-| [Events and SDK](runtime-events-sdk.md) | Background work, prompt updates, live steering |
-| [CLI, RPC and Durable](runtime-cli-rpc-durable.md) | Detached jobs, remote sessions, script replay |
-| [Provider setup](provider-core-auth.md) | Credential isolation, model resolution, catalogs |
-| [Media and classifiers](provider-media-classifiers.md) | Decisions, image generation, model selection |
-| [Streaming](provider-fork-streaming.md) | WebSockets, Interactions, persistent reasoning |
-| [Provider adapters](provider-fork-adapters.md) | Request options, retries, catalog changes |
-| [TUI components](tui-components-layout.md) | Rendering primitives, invalidation, disposal |
-| [Transcript](tui-rendering-media.md) | Deferred images, history, selection |
-| [Input](tui-input-mouse.md) | [Slash command dispatch](tui-input-mouse.md#run-a-slash-command), external editor, hints, mouse actions |
-| [Sessions](lifecycle-sessions-replacement.md) | Session index, replacement, shutdown |
-| [Compaction and restart](lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart |
-| [Tool design](tool-design-checklist.md) | Validation errors, file mutation queues |
+| Surface                                                   | Fork differences                                                                                        |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [Extensions](runtime-extensions.md)                       | Directory instructions, working directory, package updates                                              |
+| [Tools and codemode](runtime-tools-codemode.md)           | JSON reads, exposure, lookups, media                                                                    |
+| [Events and SDK](runtime-events-sdk.md)                   | Background work, prompt updates, live steering                                                          |
+| [CLI, RPC and Durable](runtime-cli-rpc-durable.md)        | Detached jobs, remote sessions, script replay                                                           |
+| [Provider setup](provider-core-auth.md)                   | Credential isolation, model resolution, catalogs                                                        |
+| [Media and classifiers](provider-media-classifiers.md)    | Decisions, image generation, model selection                                                            |
+| [Streaming](provider-fork-streaming.md)                   | WebSockets, Interactions, persistent reasoning                                                          |
+| [Provider adapters](provider-fork-adapters.md)            | Request options, retries, catalog changes                                                               |
+| [TUI components](tui-components-layout.md)                | Rendering primitives, invalidation, disposal                                                            |
+| [Transcript](tui-rendering-media.md)                      | Deferred images, history, selection                                                                     |
+| [Input](tui-input-mouse.md)                               | [Slash command dispatch](tui-input-mouse.md#run-a-slash-command), external editor, hints, mouse actions |
+| [Sessions](lifecycle-sessions-replacement.md)             | Session index, replacement, shutdown                                                                    |
+| [Compaction and restart](lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart                                                              |
+| [Tool design](tool-design-checklist.md)                   | Validation errors, file mutation queues                                                                 |
 
 Detect a fork seam structurally at the call site, as `pi-subagents` does:
 
@@ -120,12 +120,12 @@ Rules for an extension that must run on both hosts and can use a [fork-only capa
 
 Both distributions publish configuration schemas under the `pi-coding-agent` package root (repository prefix `packages/coding-agent/`):
 
-| Document | Schema path |
-| --- | --- |
-| Themes | `schemas/theme.schema.json` |
+| Document    | Schema path                       |
+| ----------- | --------------------------------- |
+| Themes      | `schemas/theme.schema.json`       |
 | Keybindings | `schemas/keybindings.schema.json` |
-| Models | `schemas/models.schema.json` |
-| Settings | `schemas/settings.schema.json` |
+| Models      | `schemas/models.schema.json`      |
+| Settings    | `schemas/settings.schema.json`    |
 
 Editor URLs are the schemas' `$id` values, `https://pi.dev/schemas/<name>.schema.json`; theme metadata does not point into `src/modes/interactive/theme/`. Pi does not fetch `$schema` URLs to load configuration. Use the host's shipped schema and native loader for acceptance. Compared with the official release's shipped schemas, the fork adds `compactView`, `toolExposure`, `skillExposure`, `restartWhenStale`, and `lastChangelogForkCommit`<!-- fork-only --> in settings, and `preferLocalLoopback`, `modelOverrides.hidden`, `classifierOverrides`, and `supportsPromptProgress` in models. `lastChangelogForkCommit` is Pi's own record of the fork changelog it showed, not extension-owned state.
 

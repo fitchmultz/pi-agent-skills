@@ -5,6 +5,7 @@ A high-quality remote automation workflow is not only about quoting and file saf
 ## Default posture
 
 Use the most restrictive practical SSH posture by default:
+
 - rely on existing SSH config when available
 - prefer key-based auth
 - preserve host key checking
@@ -30,6 +31,7 @@ If a host requires `ProxyJump`, `IdentityFile`, or keepalive tuning, prefer enco
 ### 3) Stop on first-contact trust prompts
 
 If SSH reaches a host for the first time and presents a host key prompt, stop and surface:
+
 - the hostname/IP
 - the key fingerprint or exact prompt
 - that trust confirmation is required
@@ -59,6 +61,7 @@ REMOTE
 ## Escalation guidance
 
 If the user asks to weaken trust checks:
+
 1. acknowledge the risk
 2. do it only for that task or command
 3. avoid normalizing the weaker policy in the skill docs or defaults

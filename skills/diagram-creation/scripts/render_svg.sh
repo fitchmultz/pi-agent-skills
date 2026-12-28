@@ -169,15 +169,51 @@ review_reserved=0
 keep_review=0
 tmp_dir=""
 publish_tmp=""
+active_child_pid=""
+cleanup_done=0
+
+reap_child() {
+  if [[ -n "$active_child_pid" ]]; then
+    kill "$active_child_pid" 2>/dev/null || true
+    wait "$active_child_pid" 2>/dev/null || true
+    active_child_pid=""
+  fi
+}
+
+run_owned() {
+  local status=0
+  "$@" &
+  active_child_pid=$!
+  wait "$active_child_pid" || status=$?
+  active_child_pid=""
+  return "$status"
+}
 
 cleanup() {
+  local exit_status=$?
+  if ((cleanup_done == 1)); then
+    return "$exit_status"
+  fi
+  cleanup_done=1
+  reap_child
   [[ -z "$tmp_dir" ]] || rm -r "$tmp_dir" 2>/dev/null || true
   [[ -z "$publish_tmp" ]] || rm -f "$publish_tmp" 2>/dev/null || true
   if ((review_reserved == 1 && keep_review == 0)); then
     [[ -z "$review_dir" ]] || rm -r "$review_dir" 2>/dev/null || true
   fi
+  return "$exit_status"
 }
+
+on_signal() {
+  local code=$1
+  trap - EXIT
+  cleanup || true
+  exit "$code"
+}
+
 trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 if ((review_images == 1)); then
   if [[ -z "$review_dir" ]]; then
@@ -197,16 +233,17 @@ fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/diagram-svg-render.XXXXXX") \
   || fail "cannot reserve a render directory"
-rsvg-convert --zoom "$zoom" "$input" -o "$tmp_dir/render.png"
-png_verification=$(node "$png_verifier" "$tmp_dir/render.png") \
+run_owned rsvg-convert --zoom "$zoom" "$input" -o "$tmp_dir/render.png"
+run_owned node "$png_verifier" "$tmp_dir/render.png" >"$tmp_dir/png-verify.out" \
   || fail "rendered PNG failed full decode verification"
+png_verification=$(cat "$tmp_dir/png-verify.out")
 read -r png_width png_height _ <<<"$png_verification"
 
 crop_count=0
 if ((review_images == 1)); then
   review_stage="$tmp_dir/review"
   mkdir "$review_stage"
-  rsvg-convert --width "$preview_width" "$input" -o "$review_stage/preview-${preview_width}.png"
+  run_owned rsvg-convert --width "$preview_width" "$input" -o "$review_stage/preview-${preview_width}.png"
 
   axis_positions() {
     local length=$1
@@ -243,12 +280,12 @@ if ((review_images == 1)); then
       crop_count=$((crop_count + 1))
       printf -v crop_name 'crop-r%02d-c%02d-x%s-y%s-%sx%s.png' \
         "$row" "$column" "$x" "$y" "$crop_width" "$crop_height"
-      rsvg-convert --zoom "$zoom" --left="-$x" --top="-$y" \
+      run_owned rsvg-convert --zoom "$zoom" --left="-$x" --top="-$y" \
         --page-width "$crop_width" --page-height "$crop_height" \
         "$input" -o "$review_stage/$crop_name"
     done
   done
-  node "$png_verifier" "$review_stage"/*.png >/dev/null \
+  run_owned node "$png_verifier" "$review_stage"/*.png >/dev/null \
     || fail "one or more review images failed full decode verification"
 fi
 
@@ -263,7 +300,7 @@ fi
 if [[ -L "$output" ]] || [[ -e "$output" && ! -f "$output" ]]; then
   fail "output target changed during rendering and is no longer a regular file or absent: $output"
 fi
-node "$file_ops" rename "$publish_tmp" "$output"
+run_owned node "$file_ops" rename "$publish_tmp" "$output"
 publish_tmp=""
 keep_review=$review_images
 

@@ -14,42 +14,58 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { embedFonts, findChrome } from "../skills/diagram-creation/scripts/render_html.mjs";
+import { embedFonts, findChrome } from "../skills/diagram-creation/scripts/html_setup.mjs";
 
 const skill = path.resolve(import.meta.dirname, "../skills/diagram-creation");
 const renderer = path.join(skill, "scripts/render_html.mjs");
 const verifier = path.join(skill, "scripts/verify_png.mjs");
 const starter = path.join(skill, "assets/html-starter.html");
 const chrome = findChrome();
-if (process.env.CI) assert.ok(chrome, "CI requires Chrome or Chromium. Set DIAGRAM_CHROME to its executable.");
-const live = { skip: chrome ? false : "No Chromium browser installed" };
+if (process.env.CI !== undefined && process.env.CI.length > 0) {
+  assert.ok(
+    chrome !== undefined && chrome.length > 0,
+    "CI requires Chrome or Chromium. Set DIAGRAM_CHROME to its executable.",
+  );
+}
+const live = { skip: chrome !== undefined && chrome.length > 0 ? false : "No Chromium browser installed" };
 
+/** @param {import("node:test").TestContext} t */
 function workspace(t) {
   const dir = mkdtempSync(path.join(tmpdir(), "diagram-html-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
+/** @param {string[]} args */
 function run(...args) {
   return spawnSync(process.execPath, [renderer, ...args], { encoding: "utf8" });
 }
 
+/** @param {string[]} args */
 function render(...args) {
   const result = run(...args);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   return result;
 }
 
+/**
+ * @param {string[]} files
+ * @returns {string[]}
+ */
 function verify(...files) {
   const result = spawnSync(process.execPath, [verifier, ...files], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout
     .trim()
     .split(/\r?\n/)
-    .map((line) => line.split("\t")[0]);
+    .map((line) => {
+      const dimensions = line.split("\t").at(0);
+      assert.ok(dimensions !== undefined);
+      return dimensions;
+    });
 }
 
-test("HTML renderer documents the CLI and rejects invalid arguments before launching", (t) => {
+await test("HTML renderer documents the CLI and rejects invalid arguments before launching", (t) => {
   const output = path.join(workspace(t), "output.png");
   const { stdout } = render("--help");
   assert.equal(render("-h").stdout, stdout);
@@ -66,21 +82,23 @@ test("HTML renderer documents the CLI and rejects invalid arguments before launc
     assert.ok(stdout.includes(`--${key}`), key);
   }
   assert.match(run().stderr, /Usage:/);
-  for (const args of [
+  /** @type {readonly (readonly [string, ...string[]])[]} */
+  const invalidArgLists = [
     ["--scale", "0"],
     ["--scale", "4.1"],
     ["--scale", "NaN"],
     ["--preview-width", "3.5"],
     ["--timeout", "0"],
     ["--unknown"],
-  ]) {
+  ];
+  for (const args of invalidArgLists) {
     const result = run(...args, starter, output);
     assert.notEqual(result.status, 0);
     assert.ok(result.stderr.includes(args[0]), result.stderr);
   }
 });
 
-test("verify_png can be imported from node --input-type=module -", () => {
+await test("verify_png can be imported from node --input-type=module -", () => {
   const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
     input: `import { verifyPng } from ${JSON.stringify(pathToFileURL(verifier).href)}; console.log(typeof verifyPng);\n`,
     encoding: "utf8",
@@ -89,14 +107,14 @@ test("verify_png can be imported from node --input-type=module -", () => {
   assert.equal(result.stdout.trim(), "function");
 });
 
-test("an explicit missing browser gives browserless fallback guidance", (t) => {
+await test("an explicit missing browser gives browserless fallback guidance", (t) => {
   const dir = workspace(t);
   const result = run("--chrome", path.join(dir, "missing"), starter, path.join(dir, "out.png"));
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /DIAGRAM_CHROME.*render_svg\.sh/);
 });
 
-test("embedding the eight bundled fonts makes a standalone, idempotent HTML source", (t) => {
+await test("embedding the eight bundled fonts makes a standalone, idempotent HTML source", (t) => {
   const input = path.join(workspace(t), "copy.html");
   copyFileSync(starter, input);
   embedFonts(input);
@@ -115,45 +133,55 @@ test("embedding the eight bundled fonts makes a standalone, idempotent HTML sour
   assert.ok(readFileSync(input, "utf8") === html);
 });
 
-test("HTML starter renders reproducibly with native crops, refreshes stale crops and embeds offline", live, (t) => {
-  const dir = workspace(t);
-  const output = path.join(dir, "flow.png");
-  const review = path.join(dir, "flow-review");
-  render("--preview-width", "937", starter, output);
-  const images = readdirSync(review).sort();
-  assert.deepEqual(images, ["crop-r01-c01-x0-y0-1900x880.png", "crop-r01-c02-x500-y0-1900x880.png", "preview.png"]);
-  const sizes = verify(output, ...images.map((name) => path.join(review, name)));
-  assert.deepEqual(sizes.slice(0, 3), ["2400 880", "1900 880", "1900 880"]);
-  assert.match(sizes[3], /^937 /);
-  const reference = readFileSync(output);
+await test(
+  "HTML starter renders reproducibly with native crops, refreshes stale crops and embeds offline",
+  live,
+  (t) => {
+    const dir = workspace(t);
+    const output = path.join(dir, "flow.png");
+    const review = path.join(dir, "flow-review");
+    render("--preview-width", "937", starter, output);
+    const images = readdirSync(review).sort();
+    assert.deepEqual(images, ["crop-r01-c01-x0-y0-1900x880.png", "crop-r01-c02-x500-y0-1900x880.png", "preview.png"]);
+    const sizes = verify(output, ...images.map((name) => path.join(review, name)));
+    assert.deepEqual(sizes.slice(0, 3), ["2400 880", "1900 880", "1900 880"]);
+    const previewSize = sizes.at(3);
+    assert.ok(previewSize !== undefined);
+    assert.match(previewSize, /^937 /);
+    const reference = readFileSync(output);
 
-  writeFileSync(path.join(review, "notes.txt"), "Keep me");
-  const detail = path.join(review, "crop-detail.png");
-  copyFileSync(path.join(review, images[0]), detail);
-  const original = readFileSync(detail);
-  render("--scale", "1", starter, output);
-  assert.deepEqual(readdirSync(review).sort(), [
-    "crop-detail.png",
-    "crop-r01-c01-x0-y0-1200x440.png",
-    "notes.txt",
-    "preview.png",
-  ]);
-  assert.equal(readFileSync(path.join(review, "notes.txt"), "utf8"), "Keep me");
-  assert.ok(original.equals(readFileSync(detail)));
-  assert.match(verify(path.join(review, "preview.png"))[0], /^980 /);
+    writeFileSync(path.join(review, "notes.txt"), "Keep me");
+    const detail = path.join(review, "crop-detail.png");
+    const firstImage = images.at(0);
+    assert.ok(firstImage !== undefined);
+    copyFileSync(path.join(review, firstImage), detail);
+    const original = readFileSync(detail);
+    render("--scale", "1", starter, output);
+    assert.deepEqual(readdirSync(review).sort(), [
+      "crop-detail.png",
+      "crop-r01-c01-x0-y0-1200x440.png",
+      "notes.txt",
+      "preview.png",
+    ]);
+    assert.equal(readFileSync(path.join(review, "notes.txt"), "utf8"), "Keep me");
+    assert.ok(original.equals(readFileSync(detail)));
+    const updatedPreviewSize = verify(path.join(review, "preview.png")).at(0);
+    assert.ok(updatedPreviewSize !== undefined);
+    assert.match(updatedPreviewSize, /^980 /);
 
-  const copy = path.join(dir, "standalone.html");
-  const clean = path.join(dir, "clean.png");
-  copyFileSync(starter, copy);
-  for (let i = 0; i < 2; i++) {
-    render("--embed-fonts", "--no-review-images", copy, clean);
-    assert.deepEqual(verify(clean), ["2400 880"]);
-    assert.ok(reference.equals(readFileSync(clean)), "Same-host PNG changed on rerender");
-    assert.equal(existsSync(path.join(dir, "clean-review")), false);
-  }
-});
+    const copy = path.join(dir, "standalone.html");
+    const clean = path.join(dir, "clean.png");
+    copyFileSync(starter, copy);
+    for (let i = 0; i < 2; i++) {
+      render("--embed-fonts", "--no-review-images", copy, clean);
+      assert.deepEqual(verify(clean), ["2400 880"]);
+      assert.ok(reference.equals(readFileSync(clean)), "Same-host PNG changed on rerender");
+      assert.equal(existsSync(path.join(dir, "clean-review")), false);
+    }
+  },
+);
 
-test("review publication never follows a directory symlink or replaces a good PNG on failure", live, (t) => {
+await test("review publication never follows a directory symlink or replaces a good PNG on failure", live, (t) => {
   const dir = workspace(t);
   const output = path.join(dir, "linked.png");
   writeFileSync(output, "previous export");
@@ -165,7 +193,7 @@ test("review publication never follows a directory symlink or replaces a good PN
   assert.equal(existsSync(path.join(dir, "preview.png")), false);
 });
 
-test("HTML geometry checks wait for the diagram and distinguish overflow from overlaps", live, (t) => {
+await test("HTML geometry checks wait for the diagram and distinguish overflow from overlaps", live, (t) => {
   const dir = workspace(t);
   const input = path.join(dir, "flow.html");
   const output = path.join(dir, "flow.png");
@@ -196,7 +224,7 @@ test("HTML geometry checks wait for the diagram and distinguish overflow from ov
   assert.match(overlap.stderr, /#one overlaps "Send job"/);
 });
 
-test("a node clipping its own content fails even when it fits inside the canvas", live, (t) => {
+await test("a node clipping its own content fails even when it fits inside the canvas", live, (t) => {
   const dir = workspace(t);
   const input = path.join(dir, "clipped.html");
   const output = path.join(dir, "clipped.png");
@@ -217,7 +245,7 @@ test("a node clipping its own content fails even when it fits inside the canvas"
   assert.deepEqual(verify(output), ["400 180"]);
 });
 
-test("single-crop HTML review reuses the rendered PNG bytes without another capture", live, (t) => {
+await test("single-crop HTML review reuses the rendered PNG bytes without another capture", live, (t) => {
   const dir = workspace(t);
   const input = path.join(dir, "small.html");
   const output = path.join(dir, "small.png");
@@ -237,11 +265,12 @@ test("single-crop HTML review reuses the rendered PNG bytes without another capt
   ]);
 });
 
-test("page exceptions, console errors, broken fonts and network resources fail before export", live, (t) => {
+await test("page exceptions, console errors, broken fonts and network resources fail before export", live, (t) => {
   const dir = workspace(t);
   const input = path.join(dir, "bad.html");
   const output = path.join(dir, "bad.png");
-  for (const [markup, expected] of [
+  /** @type {readonly (readonly [string, RegExp])[]} */
+  const failureCases = [
     ["<script>window.__DIAGRAM_READY = false; throw Error('broken wire')</script>", /broken wire/],
     ["<script>console.error('missing port')</script>", /missing port/],
     [
@@ -249,7 +278,8 @@ test("page exceptions, console errors, broken fonts and network resources fail b
       /Font failed to load|Failed to decode|OTS parsing error/,
     ],
     ['<img src="https://example.invalid/unavailable.png">', /Blocked external|ERR_BLOCKED_BY_CLIENT/],
-  ]) {
+  ];
+  for (const [markup, expected] of failureCases) {
     writeFileSync(input, `<!doctype html><main class="canvas">Diagram${markup}</main>`);
     const result = run(input, output);
     assert.notEqual(result.status, 0);

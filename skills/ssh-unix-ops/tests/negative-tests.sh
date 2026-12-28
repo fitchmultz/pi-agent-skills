@@ -39,7 +39,47 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HELPER="$SCRIPT_DIR/scripts/ssh-unix-ops.py"
 LOCAL_TMP_DIR="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
 TMPDIR_LOCAL="$(mktemp -d "${LOCAL_TMP_DIR%/}/ssh-unix-ops-negative.XXXXXX")"
-trap 'rm -rf -- "$TMPDIR_LOCAL"' EXIT
+active_child_pid=""
+cleanup_done=0
+
+reap_child() {
+  if [[ -n "$active_child_pid" ]]; then
+    kill "$active_child_pid" 2>/dev/null || true
+    wait "$active_child_pid" 2>/dev/null || true
+    active_child_pid=""
+  fi
+}
+
+cleanup() {
+  local exit_status=$?
+  if ((cleanup_done == 1)); then
+    return "$exit_status"
+  fi
+  cleanup_done=1
+  reap_child
+  rm -rf -- "$TMPDIR_LOCAL"
+  return "$exit_status"
+}
+
+on_signal() {
+  local code=$1
+  trap - EXIT
+  cleanup || true
+  exit "$code"
+}
+
+run_owned() {
+  local status=0
+  "$@" &
+  active_child_pid=$!
+  wait "$active_child_pid" || status=$?
+  active_child_pid=""
+  return "$status"
+}
+
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 REGULAR="$TMPDIR_LOCAL/data.bin"
 SYMLINK="$TMPDIR_LOCAL/data.link"
@@ -50,27 +90,27 @@ echo 'payload' > "$REGULAR"
 ln -s "$REGULAR" "$SYMLINK"
 
 set +e
-python3 "$HELPER" write --host "$HOST" --path /tmp/should-not-matter --mode nope >/dev/null 2>"$ERR_OUT"
+run_owned python3 "$HELPER" write --host "$HOST" --path /tmp/should-not-matter --mode nope >/dev/null 2>"$ERR_OUT"
 STATUS=$?
 set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq "invalid file mode" "$ERR_OUT"
 
 set +e
-python3 "$HELPER" sha256 --remote-path /tmp/example >/dev/null 2>"$ERR_OUT"
+run_owned python3 "$HELPER" sha256 --remote-path /tmp/example >/dev/null 2>"$ERR_OUT"
 STATUS=$?
 set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq -- '--host is required when using --remote-path' "$ERR_OUT"
 
 set +e
-python3 "$HELPER" sha256 --local-path "$SYMLINK" >/dev/null 2>"$ERR_OUT"
+run_owned python3 "$HELPER" sha256 --local-path "$SYMLINK" >/dev/null 2>"$ERR_OUT"
 STATUS=$?
 set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq 'refusing to hash local symlink path' "$ERR_OUT"
 
-python3 "$HELPER" sha256 --local-path "$SYMLINK" --follow-symlinks --json > "$JSON_OUT"
+run_owned python3 "$HELPER" sha256 --local-path "$SYMLINK" --follow-symlinks --json > "$JSON_OUT"
 python3 - <<'PY' "$JSON_OUT"
 import json, sys
 payload = json.load(open(sys.argv[1]))
@@ -80,13 +120,13 @@ assert len(payload["sha256"]) == 64
 PY
 
 set +e
-python3 "$HELPER" diff --host "$HOST" --remote-path /tmp/example >/dev/null 2>"$ERR_OUT"
+run_owned python3 "$HELPER" diff --host "$HOST" --remote-path /tmp/example >/dev/null 2>"$ERR_OUT"
 STATUS=$?
 set -e
 [[ "$STATUS" -eq 2 ]]
 grep -Fq 'choose exactly one of --local-path, --stdin' "$ERR_OUT"
 
-python3 "$HELPER" doctor --host "$HOST" --json > "$JSON_OUT"
+run_owned python3 "$HELPER" doctor --host "$HOST" --json > "$JSON_OUT"
 python3 - <<'PY' "$JSON_OUT"
 import json, sys
 payload = json.load(open(sys.argv[1]))

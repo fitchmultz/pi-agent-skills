@@ -97,9 +97,9 @@ Sources: `packages/ai/src/api/google-interactions.ts`, `packages/ai/src/api/goog
 
 The fork supplies two `openai-completions` chat routes with text and image input. Select the exact provider and model ID:
 
-| Provider | Model ID | Model `baseUrl` |
-| --- | --- | --- |
-| `cloudflare-workers-ai` | `@cf/deepseek-ai/deepseek-v4.1-flash-1214` | `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1` |
+| Provider                | Model ID                                              | Model `baseUrl`                                                                               |
+| ----------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `cloudflare-workers-ai` | `@cf/deepseek-ai/deepseek-v4.1-flash-1214`            | `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1`                 |
 | `cloudflare-ai-gateway` | `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214` | `https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat` |
 
 Both use `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`; the gateway also needs `CLOUDFLARE_GATEWAY_ID`. Use `off`, `low`, `high`, or `max`. The fork normalizes matching catalog entries, including remote overlays, to send `reasoning_effort` (`"none"` for off) and replay assistant `reasoning_content`. Do not use DeepSeek's `thinking` toggle here.

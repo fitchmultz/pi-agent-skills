@@ -10,6 +10,27 @@ import { PassThrough } from "node:stream";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { format, promisify } from "node:util";
 
+/**
+ * @typedef {{ code?: number, stdout?: string, stderr?: string }} MockCliResult
+ * @typedef {{
+ *   accept: (command: string, args: readonly string[], options: Record<string, unknown> | undefined) => boolean,
+ *   invoke: (
+ *     command: string,
+ *     args: readonly string[],
+ *     options: Record<string, unknown> | undefined,
+ *     stdinText: string | undefined,
+ *   ) => Promise<MockCliResult> | MockCliResult,
+ * }} MockCliHandler
+ * @typedef {{
+ *   fastClock: boolean,
+ *   offsetMs: number,
+ *   sleeps: number[],
+ *   cliHandler: MockCliHandler | null,
+ *   stdout: string,
+ *   stderr: string,
+ * }} HarnessStore
+ */
+
 const realExecFileAsync = promisify(realChildProcess.execFile);
 const origPerfNow = performance.now.bind(performance);
 const origDateNow = Date.now.bind(Date);
@@ -18,34 +39,71 @@ const origStderrWrite = process.stderr.write.bind(process.stderr);
 const origConsoleLog = console.log.bind(console);
 const origConsoleError = console.error.bind(console);
 
+/** @type {AsyncLocalStorage<HarnessStore>} */
 const harnessStorage = new AsyncLocalStorage();
 
 performance.now = () => origPerfNow() + (harnessStorage.getStore()?.offsetMs ?? 0);
 Date.now = () => origDateNow() + (harnessStorage.getStore()?.offsetMs ?? 0);
 
-process.stdout.write = (chunk, encoding, callback) => {
+/**
+ * @param {string | Uint8Array} chunk
+ * @param {BufferEncoding | ((err?: Error | null) => void) | undefined} encoding
+ * @param {((err?: Error | null) => void) | undefined} callback
+ * @param {"stdout" | "stderr"} stream
+ * @param {typeof origStdoutWrite} original
+ * @returns {boolean}
+ */
+function interceptedWrite(chunk, encoding, callback, stream, original) {
   const store = harnessStorage.getStore();
   if (store && typeof chunk === "string") {
-    store.stdout += chunk;
-    if (typeof encoding === "function") encoding();
-    else if (typeof callback === "function") callback();
+    store[stream] += chunk;
+    if (typeof encoding === "function") {
+      encoding();
+    } else if (typeof callback === "function") {
+      callback();
+    }
     return true;
   }
-  return origStdoutWrite(chunk, encoding, callback);
-};
-
-process.stderr.write = (chunk, encoding, callback) => {
-  const store = harnessStorage.getStore();
-  if (store && typeof chunk === "string") {
-    store.stderr += chunk;
-    if (typeof encoding === "function") encoding();
-    else if (typeof callback === "function") callback();
-    return true;
+  if (typeof encoding === "function") {
+    return original(chunk, encoding);
   }
-  return origStderrWrite(chunk, encoding, callback);
-};
+  return original(chunk, encoding, callback);
+}
 
-console.log = (...parts) => {
+/**
+ * @param {"stdout" | "stderr"} stream
+ * @param {typeof origStdoutWrite} original
+ * @returns {typeof process.stdout.write}
+ */
+function makeWriteHook(stream, original) {
+  /**
+   * @overload
+   * @param {string | Uint8Array} buffer
+   * @param {((err?: Error | null) => void)} [cb]
+   * @returns {boolean}
+   */
+  /**
+   * @overload
+   * @param {string | Uint8Array} str
+   * @param {BufferEncoding} [encoding]
+   * @param {((err?: Error | null) => void)} [cb]
+   * @returns {boolean}
+   */
+  /**
+   * @param {string | Uint8Array} chunk
+   * @param {BufferEncoding | ((err?: Error | null) => void)} [encoding]
+   * @param {(err?: Error | null) => void} [callback]
+   * @returns {boolean}
+   */
+  return function write(chunk, encoding, callback) {
+    return interceptedWrite(chunk, encoding, callback, stream, original);
+  };
+}
+
+process.stdout.write = makeWriteHook("stdout", origStdoutWrite);
+process.stderr.write = makeWriteHook("stderr", origStderrWrite);
+
+console.log = (/** @type {unknown[]} */ ...parts) => {
   const store = harnessStorage.getStore();
   if (store) {
     store.stdout += `${format(...parts)}\n`;
@@ -54,7 +112,7 @@ console.log = (...parts) => {
   origConsoleLog(...parts);
 };
 
-console.error = (...parts) => {
+console.error = (/** @type {unknown[]} */ ...parts) => {
   const store = harnessStorage.getStore();
   if (store) {
     store.stderr += `${format(...parts)}\n`;
@@ -63,76 +121,129 @@ console.error = (...parts) => {
   origConsoleError(...parts);
 };
 
+/**
+ * @template [T=void]
+ * @param {number | undefined} ms
+ * @param {T} [value]
+ * @returns {Promise<T | undefined>}
+ */
 async function hookedSetTimeout(ms, value) {
   const store = harnessStorage.getStore();
   if (!store || !store.fastClock) {
     return realDelay(ms, value);
   }
-  const delta = Math.max(0, Number(ms) || 0);
+  const parsed = Number(ms);
+  const delta = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   store.offsetMs += delta;
   store.sleeps.push(delta);
   return value;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {string} command
+ * @param {readonly string[]} [args]
+ * @param {Record<string, unknown>} [options]
+ */
 function hookedSpawn(command, args = [], options = {}) {
   const handler = harnessStorage.getStore()?.cliHandler;
   if (!handler || !handler.accept(command, args, options)) {
     return realChildProcess.spawn(command, args, options);
   }
 
-  const child = new EventEmitter();
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-  const pipeStdin = Array.isArray(options?.stdio) ? options.stdio[0] === "pipe" : options?.stdio === "pipe";
-  child.stdin = pipeStdin ? new PassThrough() : null;
-  child.kill = () => true;
+  const stdoutStream = new PassThrough();
+  const stderrStream = new PassThrough();
+  const pipeStdin = Array.isArray(options.stdio) ? options.stdio[0] === "pipe" : options.stdio === "pipe";
+  const stdinStream = pipeStdin ? new PassThrough() : null;
+  const child = Object.assign(new EventEmitter(), {
+    stdout: stdoutStream,
+    stderr: stderrStream,
+    stdin: stdinStream,
+    kill: () => true,
+  });
 
   let settled = false;
-  if (options?.signal) {
+  const signal = options.signal instanceof AbortSignal ? options.signal : undefined;
+  if (signal) {
     const onAbort = () => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       const err = new Error("The operation was aborted");
       err.name = "AbortError";
       child.emit("error", err);
     };
-    if (options.signal.aborted) {
+    if (signal.aborted) {
       queueMicrotask(onAbort);
       return child;
     }
-    options.signal.addEventListener("abort", onAbort, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
   }
 
-  (async () => {
+  const runChild = async () => {
+    /** @type {string | undefined} */
     let stdinText;
-    if (child.stdin) {
+    if (stdinStream) {
+      /** @type {Buffer[]} */
       const chunks = [];
-      for await (const chunk of child.stdin) {
-        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      for await (const chunk of stdinStream) {
+        if (typeof chunk === "string") {
+          chunks.push(Buffer.from(chunk));
+        } else if (chunk instanceof Uint8Array) {
+          chunks.push(Buffer.from(chunk));
+        }
       }
       stdinText = Buffer.concat(chunks).toString("utf8");
     }
-    if (settled) return;
     const { code = 0, stdout = "", stderr = "" } = await handler.invoke(command, args, options, stdinText);
-    if (settled) return;
+    if (settled) {
+      return;
+    }
     settled = true;
-    if (stdout) child.stdout.write(stdout);
-    child.stdout.end();
-    if (stderr) child.stderr.write(stderr);
-    child.stderr.end();
-    setImmediate(() => child.emit("close", code));
-  })().catch((error) => {
-    if (settled) return;
+    if (stdout.length > 0) {
+      stdoutStream.write(stdout);
+    }
+    stdoutStream.end();
+    if (stderr.length > 0) {
+      stderrStream.write(stderr);
+    }
+    stderrStream.end();
+    setImmediate(() => {
+      child.emit("close", code);
+    });
+  };
+  runChild().catch((/** @type {unknown} */ error) => {
+    if (settled) {
+      return;
+    }
     settled = true;
-    setImmediate(() => child.emit("error", error));
+    setImmediate(() => {
+      child.emit("error", error);
+    });
   });
 
   return child;
 }
 
+/**
+ * @param {string} command
+ * @param {readonly string[] | ((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [args]
+ * @param {import("node:child_process").ExecFileOptions | ((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [options]
+ * @param {((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)} [callback]
+ */
 function hookedExecFile(command, args, options, callback) {
+  /** @type {readonly string[]} */
   let normalizedArgs = Array.isArray(args) ? args : [];
-  let normalizedOptions = options;
+  /** @type {import("node:child_process").ExecFileOptions | undefined} */
+  let normalizedOptions = isRecord(options) ? options : undefined;
   let cb = callback;
   if (typeof args === "function") {
     cb = args;
@@ -143,41 +254,69 @@ function hookedExecFile(command, args, options, callback) {
     normalizedOptions = {};
   }
   const handler = harnessStorage.getStore()?.cliHandler;
-  if (!handler || !handler.accept(command, normalizedArgs, normalizedOptions)) {
-    return realChildProcess.execFile(command, normalizedArgs, normalizedOptions, cb);
+  /** @type {Record<string, unknown>} */
+  const handlerOptions = { ...normalizedOptions };
+  if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
+    if (cb !== undefined) {
+      return realChildProcess.execFile(command, normalizedArgs, normalizedOptions ?? {}, cb);
+    }
+    return normalizedOptions !== undefined
+      ? realChildProcess.execFile(command, normalizedArgs, normalizedOptions, undefined)
+      : realChildProcess.execFile(command, normalizedArgs);
   }
-  Promise.resolve()
-    .then(() => handler.invoke(command, normalizedArgs, normalizedOptions, undefined))
-    .then(({ code = 0, stdout = "", stderr = "" }) => {
-      if (code !== 0) {
-        const err = Object.assign(new Error(`Command failed: ${command} ${normalizedArgs.join(" ")}\n${stderr}`), {
-          code,
-          stdout,
-          stderr,
-          killed: false,
-          signal: null,
-        });
-        cb?.(err, stdout, stderr);
-      } else {
-        cb?.(null, stdout, stderr);
-      }
-    })
-    .catch((err) => cb?.(err, "", ""));
+  /** @param {unknown} err */
+  const handleError = (err) => {
+    cb?.(err instanceof Error ? err : new Error(String(err)), "", "");
+  };
+  const runExecFile = async () => {
+    const {
+      code = 0,
+      stdout = "",
+      stderr = "",
+    } = await handler.invoke(command, normalizedArgs, handlerOptions, undefined);
+    if (code !== 0) {
+      const err = Object.assign(new Error(`Command failed: ${command} ${normalizedArgs.join(" ")}\n${stderr}`), {
+        code,
+        stdout,
+        stderr,
+        killed: false,
+        signal: null,
+      });
+      cb?.(err, stdout, stderr);
+    } else {
+      cb?.(null, stdout, stderr);
+    }
+  };
+  runExecFile().catch(handleError);
   return new EventEmitter();
 }
 
-hookedExecFile[promisify.custom] = async (command, args = [], options = {}) => {
+/**
+ * @param {string} command
+ * @param {readonly string[] | import("node:child_process").ExecFileOptions} [args]
+ * @param {import("node:child_process").ExecFileOptions} [options]
+ */
+async function hookedExecFileAsync(command, args = [], options = {}) {
+  /** @type {readonly string[]} */
   const normalizedArgs = Array.isArray(args) ? args : [];
-  const normalizedOptions = Array.isArray(args) ? options : (args ?? {});
+  /** @type {import("node:child_process").ExecFileOptions} */
+  let normalizedOptions = {};
+  if (Array.isArray(args)) {
+    normalizedOptions = options;
+  } else if (isRecord(args)) {
+    normalizedOptions = args;
+  }
   const handler = harnessStorage.getStore()?.cliHandler;
-  if (!handler || !handler.accept(command, normalizedArgs, normalizedOptions)) {
+  /** @type {Record<string, unknown>} */
+  const handlerOptions = { ...normalizedOptions };
+  if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
     return realExecFileAsync(command, normalizedArgs, normalizedOptions);
   }
   const {
     code = 0,
     stdout = "",
     stderr = "",
-  } = await handler.invoke(command, normalizedArgs, normalizedOptions, undefined);
+  } = await handler.invoke(command, normalizedArgs, handlerOptions, undefined);
   if (code !== 0) {
     throw Object.assign(new Error(`Command failed: ${command} ${normalizedArgs.join(" ")}\n${stderr}`), {
       code,
@@ -188,9 +327,11 @@ hookedExecFile[promisify.custom] = async (command, args = [], options = {}) => {
     });
   }
   return { stdout, stderr };
-};
+}
 
-globalThis.__watchPrHarness = {
+Object.defineProperty(hookedExecFile, promisify.custom, { value: hookedExecFileAsync });
+
+const harnessApi = {
   setTimeout: hookedSetTimeout,
   spawn: hookedSpawn,
   execFile: hookedExecFile,
@@ -201,11 +342,15 @@ globalThis.__watchPrHarness = {
   fork: realChildProcess.fork,
 };
 
+Object.defineProperty(globalThis, "__watchPrHarness", { value: harnessApi, configurable: true });
+
 const selfUrl = import.meta.url;
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL === selfUrl) return next(specifier, context);
+    if (context.parentURL === selfUrl) {
+      return next(specifier, context);
+    }
     if (specifier === "node:timers/promises") {
       return {
         url: "data:text/javascript,export const setTimeout = (...a) => globalThis.__watchPrHarness.setTimeout(...a);",
@@ -232,8 +377,13 @@ export { realDelay };
 /**
  * Runs an async watcher entrypoint in-process while capturing stdout/stderr,
  * virtual sleeps, and mock CLI invocations via AsyncLocalStorage.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @param {{ fastClock?: boolean, cliHandler?: MockCliHandler | null }} [options]
+ * @returns {Promise<{ code: T, stdout: string, stderr: string, sleeps: number[] }>}
  */
 export async function runWithHarness(fn, { fastClock = true, cliHandler = null } = {}) {
+  /** @type {HarnessStore} */
   const store = {
     fastClock,
     offsetMs: 0,

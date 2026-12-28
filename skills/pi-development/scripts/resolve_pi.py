@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Resolve the package root behind the active pi command, and compare that host with the skill's stamp."""
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, NoReturn, Optional, Tuple
+from typing import Any, NoReturn
 
 PACKAGE_NAME = "@earendil-works/pi-coding-agent"
 PACKAGE_RELATIVE = Path("@earendil-works") / "pi-coding-agent"
@@ -23,7 +27,7 @@ def fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
-def command_path(value: Optional[str]) -> Path:
+def command_path(value: str | None) -> Path:
     if value:
         expanded = Path(value).expanduser()
         resolved = shutil.which(value) if len(expanded.parts) == 1 else str(expanded)
@@ -37,7 +41,7 @@ def command_path(value: Optional[str]) -> Path:
     return path
 
 
-def unwrap_shim(path: Path) -> Tuple[Path, str]:
+def unwrap_shim(path: Path) -> tuple[Path, str]:
     text = path.as_posix()
     if "/mise/shims/" in text:
         manager = "mise"
@@ -66,7 +70,7 @@ def unwrap_shim(path: Path) -> Tuple[Path, str]:
     return Path(target).expanduser().absolute(), manager
 
 
-def package_at(path: Path) -> Optional[Dict[str, Any]]:
+def package_at(path: Path) -> dict[str, Any] | None:
     manifest = path / "package.json"
     if not manifest.is_file() or not (path / "docs" / "extensions.md").is_file():
         return None
@@ -84,7 +88,7 @@ def package_at(path: Path) -> Optional[Dict[str, Any]]:
     )
 
 
-def find_package(executable: Path) -> Tuple[Path, Dict[str, Any], str]:
+def find_package(executable: Path) -> tuple[Path, dict[str, Any], str]:
     real = executable.resolve(strict=True)
     for candidate in real.parents:
         package = package_at(candidate)
@@ -94,7 +98,10 @@ def find_package(executable: Path) -> Tuple[Path, Dict[str, Any], str]:
     launcher_dir = executable.parent
     layouts = (
         ("npm-launcher-node_modules", launcher_dir / "node_modules" / PACKAGE_RELATIVE),
-        ("npm-prefix-lib", launcher_dir.parent / "lib" / "node_modules" / PACKAGE_RELATIVE),
+        (
+            "npm-prefix-lib",
+            launcher_dir.parent / "lib" / "node_modules" / PACKAGE_RELATIVE,
+        ),
     )
     for resolution, candidate in layouts:
         package = package_at(candidate)
@@ -104,37 +111,49 @@ def find_package(executable: Path) -> Tuple[Path, Dict[str, Any], str]:
     fail(f"cannot find {PACKAGE_NAME} for launcher {executable}")
 
 
-def read_stamp() -> Tuple[str, str]:
+def read_stamp() -> tuple[str, str]:
     """The official release and the fork commit that the skill was last checked against."""
     try:
         frontmatter = SKILL_FILE.read_text(encoding="utf-8").split("\n---\n", 1)[0]
     except OSError as error:
         fail(f"cannot read the skill stamp: {error}")
-    values = []
-    for key, shape in (("last-verified-pi", r"\d+\.\d+\.\d+"), ("fork-source", r"[0-9a-f]{40}")):
+    values: list[str] = []
+    for key, shape in (
+        ("last-verified-pi", r"\d+\.\d+\.\d+"),
+        ("fork-source", r"[0-9a-f]{40}"),
+    ):
         match = re.search(rf'^  {key}: "({shape})"$', frontmatter, re.MULTILINE)
         if not match:
             fail(f'{SKILL_FILE} has no `  {key}: "<value>"` line in its frontmatter')
-        values.append(match.group(1))
+        group = match.group(1)
+        if not isinstance(group, str):
+            fail(f"{SKILL_FILE} has a non-string {key} value in its frontmatter")
+        values.append(group)
     return values[0], values[1]
 
 
-def fork_release_commit(root: Path) -> Optional[str]:
+def fork_release_commit(root: Path) -> str | None:
     """The commit in the receipt that the fork installer writes beside a release's node_modules."""
     try:
-        receipt = json.loads((root.parent.parent.parent / "fork-release.json").read_text(encoding="utf-8"))
+        receipt = json.loads(
+            (root.parent.parent.parent / "fork-release.json").read_text(
+                encoding="utf-8"
+            )
+        )
     except (OSError, json.JSONDecodeError):
         return None
     commit = receipt.get("commit") if isinstance(receipt, dict) else None
     return commit if isinstance(commit, str) else None
 
 
-def release_number(version: str) -> Optional[Tuple[int, ...]]:
+def release_number(version: str) -> tuple[int, ...] | None:
     match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> Dict[str, Any]:
+def compare_with_stamp(
+    root: Path, version: str, fork_commit: str | None
+) -> dict[str, Any]:
     """The stamp beside the installed host, and what to read or do when they differ."""
     stamp_version, stamp_commit = read_stamp()
     changelog = root / "CHANGELOG.md"
@@ -149,7 +168,9 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
     elif fork_commit:
         match = fork_commit == stamp_commit
         fork_changelog = root / "FORK_CHANGELOG.md"
-        sections = f"the [Unreleased] section and the newer version sections of {changelog}"
+        sections = (
+            f"the [Unreleased] section and the newer version sections of {changelog}"
+        )
         if not match and fork_changelog.is_file():
             sections = f"the [Unreleased] section of {fork_changelog}"
             if version != stamp_version and changelog.is_file():
@@ -169,7 +190,9 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
             "so no fork commit was compared."
             if match
             else f"The installed version {version} differs from the stamp {stamp_version}. "
-            + host_wins.format(sections=f"the version sections that are newer than {stamp_version} of {changelog}")
+            + host_wins.format(
+                sections=f"the version sections that are newer than {stamp_version} of {changelog}"
+            )
         )
     return {
         "forkCommit": fork_commit,
@@ -183,8 +206,12 @@ def compare_with_stamp(root: Path, version: str, fork_commit: Optional[str]) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pi", help="pi command or executable path (default: active PATH entry)")
-    parser.add_argument("--json", action="store_true", help="print resolution details as JSON")
+    parser.add_argument(
+        "--pi", help="pi command or executable path (default: active PATH entry)"
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="print resolution details as JSON"
+    )
     args = parser.parse_args()
 
     invoked = None
@@ -194,7 +221,9 @@ def main() -> None:
             candidate = Path(override).expanduser().resolve()
             package = package_at(candidate)
             if not package:
-                fail(f"PI_PACKAGE_DIR does not contain a verified {PACKAGE_NAME}: {candidate}")
+                fail(
+                    f"PI_PACKAGE_DIR does not contain a verified {PACKAGE_NAME}: {candidate}"
+                )
             root, package, package_resolution = candidate, package, "PI_PACKAGE_DIR"
             real = None
             launcher_resolution = "skipped-PI_PACKAGE_DIR"
@@ -216,7 +245,9 @@ def main() -> None:
                     "packageRoot": str(root),
                     "packageVersion": package.get("version"),
                     "launcherResolution": launcher_resolution,
-                    **compare_with_stamp(root, package["version"], fork_release_commit(root)),
+                    **compare_with_stamp(
+                        root, package["version"], fork_release_commit(root)
+                    ),
                 },
                 indent=2,
                 sort_keys=True,

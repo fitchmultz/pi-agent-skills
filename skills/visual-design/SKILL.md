@@ -78,12 +78,12 @@ Fix structural, legibility, and runtime issues before visual micro-tweaks, then 
 
 Read a reference only when the task reaches its scope:
 
-| Reference | Read when |
-| --- | --- |
-| [references/art-direction-and-systems.md](references/art-direction-and-systems.md) | Choosing a color system (light/dark/adaptive), typographic pairing, layout rhythm, app/page/document ergonomics, or designing a favicon. |
-| [references/interactive-explanations.md](references/interactive-explanations.md) | Designing state-reactive heroes, simulators, countable unit plots, timeline races, narrative-tooltip charts, what-if calculators, scrollytelling stages, or evidence drawers. |
-| [references/delivery-and-packaging.md](references/delivery-and-packaging.md) | Shipping standalone HTML, strict-CSP hosted pages (SRI hashes, inline assets), multi-file web apps, font loading, favicon sets, or print-ready documents. |
-| [references/browser-qa-checklist.md](references/browser-qa-checklist.md) | Running headless browser capture, runtime/CSP/favicon/font assertions, reduced-motion checks, and visual screenshot inspection. |
+| Reference                                                                          | Read when                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [references/art-direction-and-systems.md](references/art-direction-and-systems.md) | Choosing a color system (light/dark/adaptive), typographic pairing, layout rhythm, app/page/document ergonomics, or designing a favicon.                                      |
+| [references/interactive-explanations.md](references/interactive-explanations.md)   | Designing state-reactive heroes, simulators, countable unit plots, timeline races, narrative-tooltip charts, what-if calculators, scrollytelling stages, or evidence drawers. |
+| [references/delivery-and-packaging.md](references/delivery-and-packaging.md)       | Shipping standalone HTML, strict-CSP hosted pages (SRI hashes, inline assets), multi-file web apps, font loading, favicon sets, or print-ready documents.                     |
+| [references/browser-qa-checklist.md](references/browser-qa-checklist.md)           | Running headless browser capture, runtime/CSP/favicon/font assertions, reduced-motion checks, and visual screenshot inspection.                                               |
 
 ## Delivery
 

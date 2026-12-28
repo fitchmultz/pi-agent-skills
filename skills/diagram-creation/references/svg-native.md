@@ -72,12 +72,12 @@ Drawing connectors before nodes lets cards cover harmless endpoint overlap and k
 
 Keep meaningful text at least 14–16px at **destination width**, including edge conditions and state labels. Multiply the desired pixel size by `viewBox width / display width` and round up. For a 1600-unit viewBox shown at 980px, 14 source units yield only 8.6px. Start at 23–27 units instead:
 
-| Role | Typical source size | Notes |
-|---|---:|---|
-| Main title | 56 to 68 | Strong weight, slightly tight tracking |
-| Primary subject | 38 to 46 | Use once or sparingly |
-| Card title | 30 to 34 | Clear hierarchy over body copy |
-| Body, phase, status or edge label | 23 to 27 | Use mono for short IDs and values |
+| Role                              | Typical source size | Notes                                  |
+| --------------------------------- | ------------------: | -------------------------------------- |
+| Main title                        |            56 to 68 | Strong weight, slightly tight tracking |
+| Primary subject                   |            38 to 46 | Use once or sparingly                  |
+| Card title                        |            30 to 34 | Clear hierarchy over body copy         |
+| Body, phase, status or edge label |            23 to 27 | Use mono for short IDs and values      |
 
 Inspect the exact-width preview. Increase type or reflow when material text becomes small, even if the native image looks crisp.
 
@@ -95,16 +95,16 @@ Inspect the exact-width preview. Increase type or reflow when material text beco
 
 Budget attention: 85% quiet ground and neutral surfaces, 10% supporting structure, 5% electric emphasis on the focal mechanism. Choose only the semantic accents you need from this dark foundation:
 
-| Role | Example |
-|---|---:|
-| Canvas | `#060A12` to `#0B1120` |
-| Surface | `#0E1525` to `#172238` |
-| Primary blue | `#60A5FA` |
-| Cyan/data | `#22D3EE` |
-| Violet/runtime | `#A78BFA` or `#C084FC` |
-| Amber/attention | `#F59E0B` |
-| Primary text | `#F8FAFC` |
-| Secondary text | `#91A0B8` |
+| Role            |                Example |
+| --------------- | ---------------------: |
+| Canvas          | `#060A12` to `#0B1120` |
+| Surface         | `#0E1525` to `#172238` |
+| Primary blue    |              `#60A5FA` |
+| Cyan/data       |              `#22D3EE` |
+| Violet/runtime  | `#A78BFA` or `#C084FC` |
+| Amber/attention |              `#F59E0B` |
+| Primary text    |              `#F8FAFC` |
+| Secondary text  |              `#91A0B8` |
 
 For light editorial work, use an off-white canvas, white cards, cool gray text, one strong blue or violet, and soft low-opacity color fields.
 
@@ -171,5 +171,3 @@ Run `scripts/render_svg.sh`, then actually open the complete PNG, every native c
 6. **Restraint pass:** Remove any effect, border, label, chip, or icon that does not improve hierarchy, meaning, or recognition.
 
 The renderer's full-decode check catches corrupt or truncated PNGs, but only visual inspection catches a perfectly valid image with invisible connectors, poor hierarchy, or accidental collisions.
-
-

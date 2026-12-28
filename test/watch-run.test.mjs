@@ -25,7 +25,153 @@ const CONFIG = {
   workos: { gh: "gh-work" },
 };
 
+/**
+ * @typedef {{
+ *   id: number,
+ *   run_id: number,
+ *   name: string,
+ *   status: string,
+ *   conclusion: string | null,
+ *   html_url: string,
+ * }} FakeJob
+ * @typedef {{
+ *   id: number,
+ *   name: string,
+ *   path: string,
+ *   status: string,
+ *   conclusion: string | null,
+ *   head_sha: string,
+ *   html_url: string,
+ *   repo?: string | undefined,
+ * }} FakeRun
+ * @typedef {{
+ *   endpoint?: string | undefined,
+ *   stderr?: string | undefined,
+ *   body?: unknown,
+ *   status?: number | undefined,
+ *   headers?: Record<string, string> | undefined,
+ *   exitCode?: number | undefined,
+ * }} FakeFailure
+ * @typedef {{ total_count: number, jobs: FakeJob[] }} FakeJobPage
+ * @typedef {{
+ *   run?: FakeRun | undefined,
+ *   jobs?: FakeJob[] | undefined,
+ *   jobPages?: FakeJobPage[] | undefined,
+ *   diagnostics?: Record<string, unknown> | undefined,
+ *   fail?: FakeFailure | undefined,
+ *   holder?: FakeRun | undefined,
+ * }} FakePoll
+ * @typedef {{
+ *   program: string,
+ *   argv: string[],
+ *   at: number,
+ *   env: { hasGhToken: boolean, hasGithubToken: boolean },
+ * }} RecordedCall
+ * @typedef {{
+ *   args?: string[] | undefined,
+ *   config?: Record<string, unknown> | string | null | undefined,
+ *   env?: NodeJS.ProcessEnv | undefined,
+ *   fail?: FakeFailure | undefined,
+ *   cwd?: string | undefined,
+ *   fastClock?: boolean | undefined,
+ *   subprocess?: boolean | undefined,
+ * }} WatchRunOptions
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * @param {string} line
+ * @returns {RecordedCall}
+ */
+function parseRecordedCall(line) {
+  /** @type {unknown} */
+  const parsed = JSON.parse(line);
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.program !== "string" ||
+    !Array.isArray(parsed.argv) ||
+    typeof parsed.at !== "number" ||
+    !isRecord(parsed.env) ||
+    typeof parsed.env.hasGhToken !== "boolean" ||
+    typeof parsed.env.hasGithubToken !== "boolean"
+  ) {
+    assert.fail(`unexpected recorded call entry: ${line}`);
+  }
+  /** @type {string[]} */
+  const argv = [];
+  for (const arg of parsed.argv) {
+    if (typeof arg !== "string") {
+      assert.fail(`expected string argv entry in ${line}`);
+    }
+    argv.push(arg);
+  }
+  return {
+    program: parsed.program,
+    argv,
+    at: parsed.at,
+    env: {
+      hasGhToken: parsed.env.hasGhToken,
+      hasGithubToken: parsed.env.hasGithubToken,
+    },
+  };
+}
+
+/**
+ * @param {readonly string[]} lines
+ * @returns {string}
+ */
+function firstLine(lines) {
+  const line = lines[0];
+  if (line === undefined) {
+    assert.fail("expected at least one verdict line");
+  }
+  return line;
+}
+
+/**
+ * @param {readonly FakeJob[]} jobs
+ * @param {number} index
+ * @returns {FakeJob}
+ */
+function jobAt(jobs, index) {
+  const job = jobs[index];
+  if (job === undefined) {
+    assert.fail(`expected job at index ${index}`);
+  }
+  return job;
+}
+
+/**
+ * @param {readonly RecordedCall[]} calls
+ * @returns {RecordedCall[]}
+ */
+function runEndpointCalls(calls) {
+  return calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1] ?? ""));
+}
+
+/**
+ * @param {string} stdout
+ * @returns {string[]}
+ */
+function splitLines(stdout) {
+  return stdout.length > 0 ? stdout.trimEnd().split("\n") : [];
+}
+
 let nextJobId = 1000;
+/**
+ * @param {string} name
+ * @param {string} status
+ * @param {string | null} [conclusion]
+ * @param {string} [repo]
+ * @returns {FakeJob}
+ */
 function makeJob(name, status, conclusion = null, repo = "workos/tars") {
   const id = nextJobId++;
   return {
@@ -38,6 +184,10 @@ function makeJob(name, status, conclusion = null, repo = "workos/tars") {
   };
 }
 
+/**
+ * @param {Partial<FakeRun>} [overrides]
+ * @returns {FakeRun}
+ */
 function makeRun(overrides = {}) {
   const repo = overrides.repo ?? "workos/tars";
   const id = overrides.id ?? Number(RUN_ID);
@@ -53,6 +203,77 @@ function makeRun(overrides = {}) {
   };
 }
 
+/**
+ * @param {readonly string[]} argv
+ * @param {unknown} value
+ * @param {number} [status]
+ * @param {Record<string, string>} [headers]
+ * @returns {string}
+ */
+function formatPageOutput(argv, value, status = 200, headers = {}) {
+  let out = "";
+  if (argv.includes("--include")) {
+    out += `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}\n`;
+    for (const [name, headerValue] of Object.entries(headers)) {
+      out += `${name}: ${headerValue}\r\n`;
+    }
+    out += "\r\n";
+  }
+  if (value !== undefined) {
+    out += `${JSON.stringify(value)}\n`;
+  }
+  return out;
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @param {FakeFailure} failure
+ * @returns {{ code: number, stdout: string, stderr: string }}
+ */
+function formatFailureResult(argv, { stderr = "gh: HTTP error", body, status, headers, exitCode = 1 }) {
+  const stdout =
+    status !== undefined || body !== undefined ? formatPageOutput(argv, body, status ?? 500, headers ?? {}) : "";
+  return { code: exitCode, stdout, stderr: `${stderr}\n` };
+}
+
+/**
+ * @param {readonly string[]} argv
+ * @param {FakePoll} state
+ * @param {string} path
+ * @param {string} endpoint
+ * @param {boolean} isRun
+ * @param {boolean} isJobs
+ * @returns {{ code: number, stdout: string, stderr: string }}
+ */
+function resolvePollResponse(argv, state, path, endpoint, isRun, isJobs) {
+  if (
+    state.fail !== undefined &&
+    (state.fail.endpoint === undefined || state.fail.endpoint.length === 0 || path.includes(state.fail.endpoint))
+  ) {
+    return formatFailureResult(argv, state.fail);
+  }
+  if (isRun) {
+    return { code: 0, stdout: formatPageOutput(argv, state.run), stderr: "" };
+  }
+  if (isJobs) {
+    const jobs = state.jobs ?? [];
+    const pages = state.jobPages ?? [{ total_count: jobs.length, jobs }];
+    return {
+      code: 0,
+      stdout: pages.map((page) => formatPageOutput(argv, page)).join(""),
+      stderr: "",
+    };
+  }
+  if (state.diagnostics !== undefined && endpoint in state.diagnostics) {
+    return { code: 0, stdout: formatPageOutput(argv, state.diagnostics[endpoint]), stderr: "" };
+  }
+  throw new Error(`Unexpected REST path: ${path}`);
+}
+
+/**
+ * @param {readonly FakePoll[]} polls
+ * @param {WatchRunOptions} [options]
+ */
 async function watchRun(
   polls,
   {
@@ -87,7 +308,7 @@ async function watchRun(
         cwd,
         encoding: "utf8",
         env: {
-          PATH: `${temp}:${process.env.PATH}`,
+          PATH: `${temp}:${process.env.PATH ?? ""}`,
           WATCH_PR_CONFIG: configFile,
           WATCH_RUN_ID: RUN_ID,
           WATCH_RUN_SCENARIO: scenario,
@@ -96,9 +317,9 @@ async function watchRun(
           ...env,
         },
       });
-      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(parseRecordedCall);
       const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
-      const lines = result.stdout ? result.stdout.trimEnd().split("\n") : [];
+      const lines = splitLines(result.stdout);
       return {
         code: result.status,
         out: result.stdout,
@@ -111,9 +332,11 @@ async function watchRun(
       };
     }
 
+    /** @type {RecordedCall[]} */
     const calls = [];
     const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-custom"]);
     let poll = -1;
+    /** @type {import("../test-support/watch-pr-harness.mjs").MockCliHandler} */
     const cliHandler = {
       accept(command) {
         return allowedClis.has(basename(command));
@@ -123,10 +346,10 @@ async function watchRun(
         if (argv[0] === "auth" && argv[1] === "token") {
           return { code: 1, stdout: "", stderr: "" };
         }
-        const childEnv = options?.env ?? {};
+        const childEnv = isRecord(options?.env) ? options.env : {};
         calls.push({
           program,
-          argv,
+          argv: [...argv],
           at: Date.now(),
           env: {
             hasGhToken: "GH_TOKEN" in childEnv,
@@ -136,47 +359,22 @@ async function watchRun(
         if (!argv.some((arg, index) => arg === "--jq" && argv[index + 1] === ".") || argv[0] !== "api") {
           throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
         }
-        let stdout = "";
-        const printPage = (value, status = 200, headers = {}) => {
-          if (argv.includes("--include")) {
-            stdout += `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}\n`;
-            for (const [name, headerValue] of Object.entries(headers)) {
-              stdout += `${name}: ${headerValue}\r\n`;
-            }
-            stdout += "\r\n";
-          }
-          if (value !== undefined) stdout += `${JSON.stringify(value)}\n`;
-        };
-        const failWith = ({ stderr = "gh: HTTP error", body, status, headers, exitCode = 1 }) => {
-          if (status || body) printPage(body, status ?? 500, headers ?? {});
-          return { code: exitCode, stdout, stderr: `${stderr}\n` };
-        };
-        if (fail) return failWith(fail);
-
-        const path = argv[1];
-        const endpoint = path.split("/actions/")[1];
+        if (fail !== undefined) {
+          return formatFailureResult(argv, fail);
+        }
+        const path = argv[1] ?? "";
+        const endpoint = path.split("/actions/")[1] ?? "";
         const runPath = `runs/${RUN_ID}`;
         const isJobs = endpoint === `${runPath}/jobs?per_page=100`;
         const isRun = endpoint === runPath;
         if (argv.includes("--paginate") !== (isJobs || endpoint === `${runPath}/concurrency_groups?per_page=100`)) {
           throw new Error(`Unexpected pagination for ${path}`);
         }
-        if (isRun) poll += 1;
-        const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
-        if (state.fail && (!state.fail.endpoint || path.includes(state.fail.endpoint))) {
-          return failWith(state.fail);
-        }
         if (isRun) {
-          printPage(state.run);
-        } else if (isJobs) {
-          const pages = state.jobPages ?? [{ total_count: (state.jobs ?? []).length, jobs: state.jobs ?? [] }];
-          for (const page of pages) printPage(page);
-        } else if (endpoint in (state.diagnostics ?? {})) {
-          printPage(state.diagnostics[endpoint]);
-        } else {
-          throw new Error(`Unexpected REST path: ${path}`);
+          poll += 1;
         }
-        return { code: 0, stdout, stderr: "" };
+        const state = polls.length > 0 ? (polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {}) : {};
+        return resolvePollResponse(argv, state, path, endpoint, isRun, isJobs);
       },
     };
 
@@ -189,7 +387,7 @@ async function watchRun(
       fastClock: useFastClock,
       cliHandler,
     });
-    const lines = stdout ? stdout.trimEnd().split("\n") : [];
+    const lines = splitLines(stdout);
     return {
       code,
       out: stdout,
@@ -205,7 +403,7 @@ async function watchRun(
   }
 }
 
-test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens", async () => {
+await test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens", async () => {
   const okPoll = {
     run: makeRun(),
     jobs: [makeJob("Build", "completed", "success")],
@@ -219,8 +417,8 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   assert.equal(viaUrl.code, 0, viaUrl.err + viaUrl.out);
   assert.deepEqual(viaUrl.gh, ["gh-work"]);
   assert.ok(viaUrl.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
-  assert.equal(viaUrl.calls[0].argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
-  assert.equal(viaUrl.calls[1].argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
+  assert.equal(viaUrl.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
+  assert.equal(viaUrl.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
 
   // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
   const viaRepo = await watchRun(
@@ -236,7 +434,7 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   );
   assert.equal(viaRepo.code, 0, viaRepo.err + viaRepo.out);
   assert.deepEqual(viaRepo.gh, ["gh-personal"]);
-  assert.equal(viaRepo.calls[0].argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
+  assert.equal(viaRepo.calls[0]?.argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
 
   // WATCH_PR_GH overrides watch-pr.json.
   const viaEnv = await watchRun([okPoll], {
@@ -276,21 +474,27 @@ test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-pe
   assert.match(badConfig.err, /unknown key "unknownKey"/);
 });
 
-test("watch-run fetches run metadata and jobs concurrently", async (t) => {
+await test("watch-run fetches run metadata and jobs concurrently", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-parallel-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const configFile = join(temp, "watch-pr.json");
   writeFileSync(configFile, JSON.stringify(CONFIG));
   let active = 0;
   let peak = 0;
+  /** @param {unknown} value */
   const page = (value) => `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(value)}\n`;
+  /** @type {import("../test-support/watch-pr-harness.mjs").MockCliHandler} */
   const cliHandler = {
     accept(command) {
       return basename(command) === "gh-work";
     },
     async invoke(_command, argv) {
-      if (argv[0] === "auth") return { code: 1, stdout: "", stderr: "" };
-      if (argv[0] !== "api") throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+      if (argv[0] === "auth") {
+        return { code: 1, stdout: "", stderr: "" };
+      }
+      if (argv[0] !== "api") {
+        throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+      }
       active++;
       peak = Math.max(peak, active);
       await realDelay(40);
@@ -305,7 +509,7 @@ test("watch-run fetches run metadata and jobs concurrently", async (t) => {
           stderr: "",
         };
       }
-      throw new Error(`Unexpected REST path: ${argv[1]}`);
+      throw new Error(`Unexpected REST path: ${argv[1] ?? ""}`);
     },
   };
   const { code, stdout, stderr } = await runWithHarness(
@@ -316,7 +520,7 @@ test("watch-run fetches run metadata and jobs concurrently", async (t) => {
   assert.equal(peak, 2);
 });
 
-test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
+await test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
   // Multi-poll run transitioning queued -> in_progress -> completed/success with paginated jobs.
   const watched = await watchRun(
     [
@@ -392,7 +596,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
   );
   assert.equal(failFast.code, 4, failFast.out);
   assert.equal(failFast.verdict[0], "FAILED: 1 job failed");
-  assert.equal(failFast.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
+  assert.equal(runEndpointCalls(failFast.calls).length, 1);
 
   // Completed skipped run fails closed with UNKNOWN (exit 7).
   const skippedRun = await watchRun([
@@ -405,7 +609,7 @@ test("handles normal run completion, paginated jobs, failure, cancellation, fail
   assert.equal(skippedRun.verdict[0], "UNKNOWN: workflow run completed as skipped");
 });
 
-test("--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing", async () => {
+await test("--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing", async () => {
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Settles cleanly once both repeatable target jobs (bare name + "Workflow / Job") succeed.
@@ -432,7 +636,7 @@ test("--until-job settles when target jobs succeed while downstream deploy waits
   assert.equal(settled.verdict[0], "SETTLED: 2 target jobs passed (Build, Build & Deploy / Deploy Staging)");
   assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
   assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
-  assert.ok(!settled.calls.some(({ argv }) => argv[1].includes("pending_deployments")));
+  assert.ok(!settled.calls.some(({ argv }) => (argv[1] ?? "").includes("pending_deployments")));
 
   // Target job failure exits 4 immediately even while other jobs are still running.
   const failedStaging = makeJob("Deploy Staging", "completed", "timed_out");
@@ -501,6 +705,10 @@ const PRODUCTION_GATE = {
   current_user_can_approve: false,
 };
 
+/**
+ * @param {Record<string, unknown>} [deployment]
+ * @returns {{ run: FakeRun, jobs: FakeJob[], diagnostics: Record<string, unknown>, fail?: FakeFailure | undefined }}
+ */
 function waitingPoll(deployment = PRODUCTION_GATE) {
   return {
     run: makeRun({ status: "waiting", conclusion: null }),
@@ -509,6 +717,9 @@ function waitingPoll(deployment = PRODUCTION_GATE) {
   };
 }
 
+/**
+ * @returns {{ run: FakeRun, jobs: FakeJob[] }}
+ */
 function finishedPoll() {
   return {
     run: makeRun(),
@@ -516,39 +727,43 @@ function finishedPoll() {
   };
 }
 
-test("reports the run's manual deployment approval before sleeping, including for a waiting target", async () => {
+await test("reports the run's manual deployment approval before sleeping, including for a waiting target", async () => {
   const alongsideActive = waitingPoll();
   alongsideActive.run.status = "in_progress";
   alongsideActive.jobs.push(makeJob("Other Job", "in_progress"));
-  for (const [waiting, flags] of [
+  /** @type {Array<[ReturnType<typeof waitingPoll>, string[]]>} */
+  const cases = [
     [waitingPoll({ ...PRODUCTION_GATE, reviewers: [] }), []],
     [
       waitingPoll({ ...PRODUCTION_GATE, wait_timer: 30, wait_timer_started_at: new Date().toISOString() }),
       ["--until-job", "Deploy to Production"],
     ],
     [alongsideActive, ["--until-job", "Deploy to Production", "--stop-at-waiting"]],
-  ]) {
+  ];
+  for (const [waiting, flags] of cases) {
     const blocked = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(blocked.code, 6, blocked.out + blocked.err);
     assert.deepEqual(blocked.sleeps, []);
     assert.equal(blocked.verdict[0], "BLOCKED: deployment approval required");
     assert.ok(blocked.verdict.includes("  environment: production (current_user_can_approve: false)"));
-    assert.ok(blocked.verdict.includes(`  waiting: Deploy to Production ${waiting.jobs[1].html_url}`));
+    assert.ok(blocked.verdict.includes(`  waiting: Deploy to Production ${jobAt(waiting.jobs, 1).html_url}`));
   }
 });
 
-test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
+await test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
   const timer = waitingPoll({
     ...PRODUCTION_GATE,
     reviewers: [],
     wait_timer: 30,
     wait_timer_started_at: new Date().toISOString(),
   });
-  for (const [waiting, flags] of [
+  /** @type {Array<[ReturnType<typeof waitingPoll>, string[]]>} */
+  const cases = [
     [timer, []],
     [timer, ["--stop-at-waiting"]],
     [waitingPoll(), ["--wait-for-approval"]],
-  ]) {
+  ];
+  for (const [waiting, flags] of cases) {
     const result = await watchRun([waiting, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
@@ -556,6 +771,11 @@ test("keeps polling across a timer-only gate or an explicitly opted-in manual ga
   }
 });
 
+/**
+ * @param {string} holderJobStatus
+ * @param {{ workflowLevel?: boolean | undefined }} [options]
+ * @returns {{ run: FakeRun, jobs: FakeJob[], diagnostics: Record<string, unknown>, holder: FakeRun, fail?: FakeFailure | undefined }}
+ */
 function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
   const holder = makeRun({
     id: Number(RUN_ID) - 1,
@@ -590,13 +810,15 @@ function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
   };
 }
 
-test("reports the exact concurrency holder awaiting approval in default, settle, and target modes", async () => {
-  for (const [pending, flags] of [
+await test("reports the exact concurrency holder awaiting approval in default, settle, and target modes", async () => {
+  /** @type {Array<[ReturnType<typeof concurrencyPoll>, string[]]>} */
+  const cases = [
     [concurrencyPoll("waiting"), []],
     [concurrencyPoll("waiting"), ["--stop-at-waiting"]],
     [concurrencyPoll("waiting"), ["--until-job", "Deploy to Production"]],
     [concurrencyPoll("waiting", { workflowLevel: true }), ["--until-job", "Deploy to Production"]],
-  ]) {
+  ];
+  for (const [pending, flags] of cases) {
     const blocked = await watchRun([pending, finishedPoll()], { args: [RUN_URL, ...flags] });
     assert.equal(blocked.code, 6, blocked.out + blocked.err);
     assert.deepEqual(blocked.sleeps, []);
@@ -611,7 +833,7 @@ test("reports the exact concurrency holder awaiting approval in default, settle,
   }
 });
 
-test("keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval", async () => {
+await test("keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval", async () => {
   const pending = concurrencyPoll("in_progress");
   const active = {
     run: makeRun({ status: "in_progress", conclusion: null }),
@@ -621,10 +843,10 @@ test("keeps polling while the exact concurrency holder's job runs, even if its r
   assert.equal(result.code, 0, result.out + result.err);
   assert.equal(result.verdict[0], "PASSED");
   assert.equal(result.sleeps.length, 2);
-  assert.equal(result.calls.filter(({ argv }) => argv[1].endsWith(DEPLOYMENTS)).length, 1);
+  assert.equal(result.calls.filter(({ argv }) => (argv[1] ?? "").endsWith(DEPLOYMENTS)).length, 1);
 });
 
-test("keeps polling when concurrency groups or holder job details cannot be read", async () => {
+await test("keeps polling when concurrency groups or holder job details cannot be read", async () => {
   for (const endpoint of [`runs/${RUN_ID}/concurrency_groups`, "/actions/jobs/"]) {
     for (const status of [403, 404]) {
       const pending = concurrencyPoll("waiting");
@@ -633,12 +855,12 @@ test("keeps polling when concurrency groups or holder job details cannot be read
       assert.equal(result.code, 0, result.out + result.err);
       assert.equal(result.verdict[0], "PASSED");
       assert.equal(result.sleeps.length, 1);
-      assert.ok(result.calls.some(({ argv }) => argv[1].includes(endpoint)));
+      assert.ok(result.calls.some(({ argv }) => (argv[1] ?? "").includes(endpoint)));
     }
   }
 });
 
-test("uses waiting job status when the pending deployments endpoint denies access", async () => {
+await test("uses waiting job status when the pending deployments endpoint denies access", async () => {
   const waiting = waitingPoll();
   waiting.run.status = "in_progress";
   waiting.fail = {
@@ -651,10 +873,10 @@ test("uses waiting job status when the pending deployments endpoint denies acces
   assert.equal(result.code, 6, result.out + result.err);
   assert.deepEqual(result.sleeps, []);
   assert.equal(result.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
-  assert.ok(result.verdict.includes(`  waiting: Deploy to Production ${waiting.jobs[1].html_url}`));
+  assert.ok(result.verdict.includes(`  waiting: Deploy to Production ${jobAt(waiting.jobs, 1).html_url}`));
 });
 
-test("keeps polling when waiting status lags after GitHub clears the pending deployment", async () => {
+await test("keeps polling when waiting status lags after GitHub clears the pending deployment", async () => {
   const waiting = waitingPoll();
   waiting.diagnostics[DEPLOYMENTS] = [];
   for (const flags of [[], ["--stop-at-waiting"]]) {
@@ -665,7 +887,7 @@ test("keeps polling when waiting status lags after GitHub clears the pending dep
   }
 });
 
-test("checks the pending target's concurrency queue and ignores unrelated queues", async () => {
+await test("checks the pending target's concurrency queue and ignores unrelated queues", async () => {
   const pending = concurrencyPoll("waiting");
   pending.run.status = "in_progress";
   pending.jobs.push(makeJob("Other Job", "in_progress"));
@@ -678,17 +900,17 @@ test("checks the pending target's concurrency queue and ignores unrelated queues
   for (const otherJobStatus of ["in_progress", "pending"]) {
     const unrelated = concurrencyPoll("waiting");
     unrelated.run.status = "in_progress";
-    unrelated.jobs[1].name = "Unrelated Deploy";
+    jobAt(unrelated.jobs, 1).name = "Unrelated Deploy";
     unrelated.jobs.push(makeJob("Deploy to Production", "pending"), makeJob("Other Job", otherJobStatus));
     const result = await watchRun([unrelated, finishedPoll()], { args: [RUN_URL, ...target] });
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(result.verdict[0], "PASSED");
     assert.equal(result.sleeps.length, 1);
-    assert.ok(!result.calls.some(({ argv }) => argv[1].includes("ahead_of_job=")));
+    assert.ok(!result.calls.some(({ argv }) => (argv[1] ?? "").includes("ahead_of_job=")));
   }
 });
 
-test("--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure", async () => {
+await test("--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure", async () => {
   const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
   // Does not settle while another non-waiting job is still pending; settles once only waiting remains.
@@ -697,6 +919,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
       {
         run: makeRun({ status: "in_progress", conclusion: null }),
         jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null), prodWaiting],
+        diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
       },
       {
         run: makeRun({ status: "waiting", conclusion: null }),
@@ -705,8 +928,9 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
           makeJob("Deploy Staging", "completed", "success"),
           prodWaiting,
         ],
+        diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
       },
-    ].map((poll) => ({ ...poll, diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] } })),
+    ],
     {
       args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"],
     },
@@ -716,7 +940,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
   assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
   assert.ok(settled.verdict.includes("  environment: production (current_user_can_approve: false)"));
-  assert.equal(settled.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
+  assert.equal(settled.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1] ?? "")).length, 2);
 
   // Fails closed immediately if any job failed before/alongside the waiting gate.
   const brokenSmoke = makeJob("Smoke Test", "completed", "failure");
@@ -769,7 +993,7 @@ test("--stop-at-waiting settles only when all non-waiting jobs passed and fails 
   assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
 });
 
-test("reuses GitHub rate-limit backoff for primary and secondary limits", async () => {
+await test("reuses GitHub rate-limit backoff for primary and secondary limits", async () => {
   const futureReset = Math.floor(Date.now() / 1000) + 90;
   const primaryLimited = {
     fail: {
@@ -785,14 +1009,14 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", async 
     args: [RUN_URL, "--timeout", "0.3", "--interval", "0.02"],
   });
   assert.equal(timedOut.code, 8, timedOut.out + timedOut.err);
-  assert.match(timedOut.verdict[0], /^TIMEOUT: timed out after 0.3 s; GitHub primary rate limit/);
+  assert.match(firstLine(timedOut.verdict), /^TIMEOUT: timed out after 0.3 s; GitHub primary rate limit/);
   assert.ok(timedOut.out.includes(new Date(futureReset * 1000).toISOString()));
-  assert.equal(timedOut.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
+  assert.equal(runEndpointCalls(timedOut.calls).length, 1);
 
   // With --once, a rate limit aborts immediately with exit 7.
   const onceLimited = await watchRun([primaryLimited], { args: [RUN_URL, "--once"] });
   assert.equal(onceLimited.code, 7, onceLimited.out);
-  assert.match(onceLimited.verdict[0], /^UNKNOWN: GitHub query failed: GitHub primary rate limit/);
+  assert.match(firstLine(onceLimited.verdict), /^UNKNOWN: GitHub query failed: GitHub primary rate limit/);
 
   // Secondary rate limit with Retry-After waits >= 1s and recovers cleanly on next poll.
   const secondaryLimited = {
@@ -809,27 +1033,31 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", async 
   );
   assert.equal(recovered.code, 0, recovered.out + recovered.err);
   assert.equal(recovered.verdict[0], "PASSED");
-  const runCalls = recovered.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1]));
+  const runCalls = runEndpointCalls(recovered.calls);
   assert.equal(runCalls.length, 2);
+  const [firstRunCall, secondRunCall] = runCalls;
+  if (firstRunCall === undefined || secondRunCall === undefined) {
+    assert.fail("expected two run endpoint calls");
+  }
   assert.ok(
-    runCalls[1].at - runCalls[0].at >= 950,
-    `expected Retry-After wait, got ${runCalls[1].at - runCalls[0].at}ms`,
+    secondRunCall.at - firstRunCall.at >= 950,
+    `expected Retry-After wait, got ${secondRunCall.at - firstRunCall.at}ms`,
   );
 });
 
-test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
+await test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
   const active = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("build", "in_progress")] };
   const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
   const timer = await watchRun([active], { config, args: [RUN_URL] });
   assert.equal(timer.code, 8, timer.out);
-  assert.match(timer.verdict[0], /^TIMEOUT: timed out after 370 s/);
+  assert.match(firstLine(timer.verdict), /^TIMEOUT: timed out after 370 s/);
   const progress = timer.lines.filter((line) => line.includes("waiting on"));
   assert.equal(progress.length, 2, timer.out);
-  assert.match(progress[0], /1 job active \(build\)$/);
-  const seconds = Number(/1 job active \(build\) \((\d+) s elapsed\)$/.exec(progress[1])?.[1]);
+  assert.match(firstLine(progress), /1 job active \(build\)$/);
+  const seconds = Number(/1 job active \(build\) \((\d+) s elapsed\)$/.exec(progress[1] ?? "")?.[1]);
   assert.ok(seconds >= 300 && seconds < 360, progress[1]);
   const complete = { run: makeRun(), jobs: [makeJob("build", "completed", "success")] };
-  const unlimited = await watchRun([...Array(7).fill(active), complete], {
+  const unlimited = await watchRun([...Array.from({ length: 7 }, () => active), complete], {
     config,
     args: [RUN_URL, "--timeout", "0"],
   });
@@ -837,7 +1065,7 @@ test("watch-run uses the repository timeout and repeats an unchanged wait after 
   assert.equal(unlimited.sleeps.length, 7);
 });
 
-test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", async () => {
+await test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", async () => {
   // 5 consecutive HTTP 502 responses exhaust retries and exit 7.
   const fail502 = {
     fail: {
@@ -848,10 +1076,10 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   };
   const queryFailed = await watchRun([fail502], { args: [RUN_URL, "--interval", "0.02"] });
   assert.equal(queryFailed.code, 7, queryFailed.out);
-  assert.match(queryFailed.verdict[0], /^UNKNOWN: GitHub query failed 5 times in a row:/);
+  assert.match(firstLine(queryFailed.verdict), /^UNKNOWN: GitHub query failed 5 times in a row:/);
   assert.ok(queryFailed.verdict.includes(`run: ${RUN_URL}`));
   assert.ok(queryFailed.verdict.some((line) => line.startsWith("github cli: gh-work (")));
-  assert.equal(queryFailed.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 5);
+  assert.equal(runEndpointCalls(queryFailed.calls).length, 5);
 
   // PPS-207: first HTTP 401 (or CLI exit 4) recovers on the next poll; persistent 401 aborts
   // after a single bounded retry in polling mode (2 attempts) and immediately under --once (1 attempt).
@@ -868,17 +1096,17 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   );
   assert.equal(recoveredAuth.code, 0, recoveredAuth.out);
   assert.equal(recoveredAuth.verdict[0], "PASSED");
-  assert.equal(recoveredAuth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
+  assert.equal(runEndpointCalls(recoveredAuth.calls).length, 2);
 
   const unauth = await watchRun([fail401], { args: [RUN_URL, "--interval", "0.02"] });
   assert.equal(unauth.code, 7, unauth.out);
-  assert.match(unauth.verdict[0], /^UNKNOWN: GitHub query failed:/);
-  assert.equal(unauth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
+  assert.match(firstLine(unauth.verdict), /^UNKNOWN: GitHub query failed:/);
+  assert.equal(runEndpointCalls(unauth.calls).length, 2);
 
   const unauthOnce = await watchRun([fail401], { args: [RUN_URL, "--once"] });
   assert.equal(unauthOnce.code, 7, unauthOnce.out);
-  assert.match(unauthOnce.verdict[0], /^UNKNOWN: GitHub query failed:/);
-  assert.equal(unauthOnce.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
+  assert.match(firstLine(unauthOnce.verdict), /^UNKNOWN: GitHub query failed:/);
+  assert.equal(runEndpointCalls(unauthOnce.calls).length, 1);
 
   // Transient error followed by success recovers cleanly.
   const transient = await watchRun([fail502, { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] }], {
@@ -898,7 +1126,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
     { args: [RUN_URL, "--timeout", "0.15", "--interval", "0.03"] },
   );
   assert.equal(timed.code, 8, timed.out);
-  assert.match(timed.verdict[0], /^TIMEOUT: timed out after 0\.15 s; waiting for: 1 job active \(Long Job\)/);
+  assert.match(firstLine(timed.verdict), /^TIMEOUT: timed out after 0\.15 s; waiting for: 1 job active \(Long Job\)/);
   assert.ok(timed.verdict.includes("  active: Long Job"));
 
   // --once while run is in progress exits 8 without polling again.
@@ -912,7 +1140,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
     { args: [RUN_URL, "--once"] },
   );
   assert.equal(glance.code, 8, glance.out);
-  assert.match(glance.verdict[0], /^PENDING: not finished; waiting for: 1 job active \(Long Job\)/);
+  assert.match(firstLine(glance.verdict), /^PENDING: not finished; waiting for: 1 job active \(Long Job\)/);
 
   // Large failure + waiting set still fits <= 20 lines and <= 2048 bytes.
   const manyFailed = Array.from({ length: 30 }, (_, i) =>
@@ -938,7 +1166,7 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   );
 });
 
-test("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
+await test("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
   const inProgress = {
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("Build", "in_progress", null)],
@@ -953,7 +1181,11 @@ test("watch-run adapts ordinary polls and respects explicit intervals down to 10
   assert.equal(fixed.code, 0, fixed.out + fixed.err);
   assert.deepEqual(fixed.sleeps, [60_000]);
 
-  const defaultWait = await watchRun([...Array(27).fill(inProgress), finished], { args: [RUN_URL] });
+  const defaultWait = await watchRun([...Array.from({ length: 27 }, () => inProgress), finished], { args: [RUN_URL] });
   assert.equal(defaultWait.code, 0, defaultWait.out + defaultWait.err);
-  assert.deepEqual(defaultWait.sleeps, [...Array(12).fill(15_000), ...Array(14).fill(30_000), 60_000]);
+  assert.deepEqual(defaultWait.sleeps, [
+    ...Array.from({ length: 12 }, () => 15_000),
+    ...Array.from({ length: 14 }, () => 30_000),
+    60_000,
+  ]);
 });

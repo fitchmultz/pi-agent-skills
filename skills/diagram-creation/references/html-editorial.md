@@ -7,7 +7,7 @@ Use the DOM for typography and layout, inline SVG for precise routes, and headle
 Work in a new HTML file or copy `../assets/html-starter.html` and replace its composition. Keep CSS, script and glyphs inline. Include this hook in the head:
 
 ```html
-<link rel="stylesheet" href="./fonts/fonts.css" data-diagram-fonts>
+<link rel="stylesheet" href="./fonts/fonts.css" data-diagram-fonts />
 ```
 
 The link is relative to the starter. On a standalone copy, run `render_html.mjs --embed-fonts` before judging text fit: it replaces the hook in place with bundled font data. Keep the resulting style block. Reopen the HTML away from the skill directory to verify it stands alone.
@@ -24,11 +24,27 @@ Adapt one system to the subject. These are surface and type choices, not page te
 ### Stripe crisp light | architecture and durable handoffs
 
 ```css
-.canvas { --paper:#FCFDFE; --ink:#14213D; --accent:#2563EB; --route:#635BFF;
-  background:radial-gradient(#DDE4EF .8px, transparent 1px) 0 0/16px 16px var(--paper); }
-.band { background:#F6F8FB; border:1px solid #E5EAF2; border-radius:20px; }
-.node { background:white; border:1px solid #DFE6F0; border-radius:14px;
-  box-shadow:0 2px 3px #14213D08, 0 8px 18px -6px #14213D1F, inset 0 1px 0 #FFF; }
+.canvas {
+  --paper: #fcfdfe;
+  --ink: #14213d;
+  --accent: #2563eb;
+  --route: #635bff;
+  background: radial-gradient(#dde4ef 0.8px, transparent 1px) 0 0/16px 16px var(--paper);
+}
+.band {
+  background: #f6f8fb;
+  border: 1px solid #e5eaf2;
+  border-radius: 20px;
+}
+.node {
+  background: white;
+  border: 1px solid #dfe6f0;
+  border-radius: 14px;
+  box-shadow:
+    0 2px 3px #14213d08,
+    0 8px 18px -6px #14213d1f,
+    inset 0 1px 0 #fff;
+}
 ```
 
 Set Inter 700 display at 38px/1.1 with `-.035em` tracking. Pair 600 node names with mono 500 entries. Keep ordinary nodes flat inside zones; lift the transaction ledger and use blue for the committed value or violet for the publication route. Do not outline every service in accent ink.
@@ -36,12 +52,32 @@ Set Inter 700 display at 38px/1.1 with `-.035em` tracking. Pair 600 node names w
 ### Tailscale warm archival editorial | staged rollouts and state
 
 ```css
-.canvas { --paper:#F9F7F5; --ink:#322D29; --go:#247253; --stop:#B75032;
-  --hold:#98661B; background:var(--paper); }
-.band { background:#F2EFEB; border-top:1px solid #DED7D0; }
-.hero { background:#FFFEFC; border:1px solid #DED7D0; border-radius:12px;
-  box-shadow:0 3px 0 #E6DFD7, 0 9px 16px -10px #49352340; }
-h1 { font:400 50px/1.02 "Instrument Serif", serif; letter-spacing:-.02em; }
+.canvas {
+  --paper: #f9f7f5;
+  --ink: #322d29;
+  --go: #247253;
+  --stop: #b75032;
+  --hold: #98661b;
+  background: var(--paper);
+}
+.band {
+  background: #f2efeb;
+  border-top: 1px solid #ded7d0;
+}
+.hero {
+  background: #fffefc;
+  border: 1px solid #ded7d0;
+  border-radius: 12px;
+  box-shadow:
+    0 3px 0 #e6dfd7,
+    0 9px 16px -10px #49352340;
+}
+h1 {
+  font:
+    400 50px/1.02 "Instrument Serif",
+    serif;
+  letter-spacing: -0.02em;
+}
 ```
 
 Italicize one consequential word in the headline. Number the bands in mono, label policy in Inter 500 and set the actual predicate next to its branch. Use green for advance, ochre for hold and clay for rollback. Give the traffic meter a recessed track and a thin top highlight on the filled segments.
@@ -49,12 +85,30 @@ Italicize one consequential word in the headline. Number the bands in mono, labe
 ### Vercel high-contrast precision | concurrency and scheduling
 
 ```css
-.canvas { --paper:#FFF; --ink:#14171F; --accent:#2563EB; background:var(--paper); }
-.track { background:#F6F7F9; border-block:1px solid #E4E7EC; }
-.scheduler { color:white; background:#14171F; border:1px solid #070A10;
-  box-shadow:inset 0 1px #FFFFFF21, 0 6px 12px -7px #14171F66; }
-.cpu { background:var(--accent); }
-.io { background:repeating-linear-gradient(135deg, #2563EB20 0 4px, #2563EB80 4px 6px); }
+.canvas {
+  --paper: #fff;
+  --ink: #14171f;
+  --accent: #2563eb;
+  background: var(--paper);
+}
+.track {
+  background: #f6f7f9;
+  border-block: 1px solid #e4e7ec;
+}
+.scheduler {
+  color: white;
+  background: #14171f;
+  border: 1px solid #070a10;
+  box-shadow:
+    inset 0 1px #ffffff21,
+    0 6px 12px -7px #14171f66;
+}
+.cpu {
+  background: var(--accent);
+}
+.io {
+  background: repeating-linear-gradient(135deg, #2563eb20 0 4px, #2563eb80 4px 6px);
+}
 ```
 
 Set a shared mono time ruler above the tracks. Assign each task a color and keep that identity across solid CPU and hatched I/O marks. Put the actual scheduler strip or summary in the obsidian bar. Use Inter 700 at 32px for the result, smaller mono for the unit and interval. Avoid a second dark banner competing with it.
@@ -62,12 +116,27 @@ Set a shared mono time ruler above the tracks. Assign each task a color and keep
 ### Linear / Cloudflare precision dark | routing and failover
 
 ```css
-.canvas { --paper:#0D1017; --ink:#EDF2FA; --primary:#36D399;
-  --alternate:#6495FF; --failure:#F5B454;
-  background:radial-gradient(#222939 .75px, transparent 1px) 0 0/18px 18px var(--paper); }
-.band { background:#141923; border:1px solid #262F40; border-radius:16px; }
-.hero { background:#1A2130; border:1px solid #39465D; border-radius:12px;
-  box-shadow:inset 0 1px #FFFFFF0D, 0 10px 24px -10px #0009; }
+.canvas {
+  --paper: #0d1017;
+  --ink: #edf2fa;
+  --primary: #36d399;
+  --alternate: #6495ff;
+  --failure: #f5b454;
+  background: radial-gradient(#222939 0.75px, transparent 1px) 0 0/18px 18px var(--paper);
+}
+.band {
+  background: #141923;
+  border: 1px solid #262f40;
+  border-radius: 16px;
+}
+.hero {
+  background: #1a2130;
+  border: 1px solid #39465d;
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px #ffffff0d,
+    0 10px 24px -10px #0009;
+}
 ```
 
 Pair Inter 600 titles with mono 500 region codes. Use emerald for the chosen route, cobalt for alternatives and amber for exceptional paths. Support color with a verb or dash pattern. Get separation from the 1px rim and changes in surface value, never neon blur.
@@ -89,40 +158,53 @@ Reorder nodes and ports before adding bends. Reserve a corridor for each trunk, 
 Use a positioned, untransformed `.canvas` with no border. Give its direct child `svg.connectors` absolute `inset:0; width:100%; height:100%; pointer-events:none`. Layer bands below wires and `.node` content above. Reuse the starter's SVG marker `id="arrow"` with its reference point at the tip. Add `<span class="edge">publishes</span>` directly inside the canvas and center it on a clear segment:
 
 ```css
-.edge { position:absolute; z-index:3; transform:translate(-50%,-50%);
-  background:var(--paper); color:var(--ink); padding:3px 8px;
-  border-radius:999px; white-space:nowrap; }
+.edge {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  background: var(--paper);
+  color: var(--ink);
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 ```
 
 Put the script after the markup. This example connects two horizontally separated nodes with an open vertical gutter. Use the SVG's own rectangle as the origin so page margins and scrolling cancel out.
 
 ```js
 window.__DIAGRAM_READY = false;
-window.addEventListener('load', async () => {
+window.addEventListener("load", async () => {
   await document.fonts.ready;
-  const svg = document.querySelector('svg.connectors');
+  const svg = document.querySelector("svg.connectors");
   const box = svg.getBoundingClientRect();
-  svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+  svg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
   function port(id, u, v) {
     const b = document.getElementById(id).getBoundingClientRect();
-    return [b.left - box.left + u*b.width, b.top - box.top + v*b.height];
+    return [b.left - box.left + u * b.width, b.top - box.top + v * b.height];
   }
-  function wire([x1,y1], [x2,y2], label, ink, ground) {
-    const mx = (x1+x2)/2, sx = Math.sign(x2-x1) || 1, sy = Math.sign(y2-y1);
-    const r = Math.min(12, Math.abs(x2-x1)/2, Math.abs(y2-y1)/2);
-    const d = sy ? `M${x1},${y1} H${mx-sx*r} Q${mx},${y1} ${mx},${y1+sy*r}
-      V${y2-sy*r} Q${mx},${y2} ${mx+sx*r},${y2} H${x2}` : `M${x1},${y1} H${x2}`;
-    for (const [stroke, width] of [[ground, 7], [ink, 2]]) {
-      const p = document.createElementNS(svg.namespaceURI, 'path');
-      for (const [key, value] of Object.entries({d, fill:'none', stroke, 'stroke-width':width}))
+  function wire([x1, y1], [x2, y2], label, ink, ground) {
+    const mx = (x1 + x2) / 2,
+      sx = Math.sign(x2 - x1) || 1,
+      sy = Math.sign(y2 - y1);
+    const r = Math.min(12, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2);
+    const d = sy
+      ? `M${x1},${y1} H${mx - sx * r} Q${mx},${y1} ${mx},${y1 + sy * r}
+      V${y2 - sy * r} Q${mx},${y2} ${mx + sx * r},${y2} H${x2}`
+      : `M${x1},${y1} H${x2}`;
+    for (const [stroke, width] of [
+      [ground, 7],
+      [ink, 2],
+    ]) {
+      const p = document.createElementNS(svg.namespaceURI, "path");
+      for (const [key, value] of Object.entries({ d, fill: "none", stroke, "stroke-width": width }))
         p.setAttribute(key, value);
-      if (width === 2) p.setAttribute('marker-end', 'url(#arrow)');
+      if (width === 2) p.setAttribute("marker-end", "url(#arrow)");
       svg.append(p);
     }
-    Object.assign(label.style, {left:`${mx}px`, top:`${(y1+y2)/2}px`});
+    Object.assign(label.style, { left: `${mx}px`, top: `${(y1 + y2) / 2}px` });
   }
-  wire(port('relay',1,.5), port('queue',0,.5),
-       document.querySelector('.edge'), '#2563EB', 'var(--paper)');
+  wire(port("relay", 1, 0.5), port("queue", 0, 0.5), document.querySelector(".edge"), "#2563EB", "var(--paper)");
   window.__DIAGRAM_READY = true;
 });
 ```
@@ -133,11 +215,11 @@ Clamp corner radii to the available runs (normally 10–12px). For a smooth fan-
 
 The renderer checks `.node` and `.edge` bounds, node overlaps and label-to-node collisions. Inspect label pairs and trace every route yourself on the PNG. Check `<stem>-review/preview.png` and the native crops before removing the review directory.
 
-| Symptom | Repair |
-| --- | --- |
-| Wall of identical boxes | Expand the decision or data transformation; compress the rest into rows. |
-| Rainbow pastels | Return groups to neutral; give each remaining color one meaning. |
-| Blurred async boundary | Separate acceptance from delivery and label the handoff. |
-| Serpentine right-to-left second row | Restart at the left with numbered phases or switch to a vertical spine. |
-| Cramped labels | Widen the lane, move detail into the owning node or stack phases. |
-| Floating badges | Attach status to its subject or anchor the condition to its branch. |
+| Symptom                             | Repair                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------ |
+| Wall of identical boxes             | Expand the decision or data transformation; compress the rest into rows. |
+| Rainbow pastels                     | Return groups to neutral; give each remaining color one meaning.         |
+| Blurred async boundary              | Separate acceptance from delivery and label the handoff.                 |
+| Serpentine right-to-left second row | Restart at the left with numbered phases or switch to a vertical spine.  |
+| Cramped labels                      | Widen the lane, move detail into the owning node or stack phases.        |
+| Floating badges                     | Attach status to its subject or anchor the condition to its branch.      |

@@ -129,12 +129,52 @@ review_ancestor_aliases_final() {
   done
 }
 
+active_child_pid=""
+cleanup_done=0
+traps_installed=0
+
+reap_child() {
+  if [[ -n "$active_child_pid" ]]; then
+    kill "$active_child_pid" 2>/dev/null || true
+    wait "$active_child_pid" 2>/dev/null || true
+    active_child_pid=""
+  fi
+}
+
+run_owned() {
+  local status=0
+  "$@" &
+  active_child_pid=$!
+  wait "$active_child_pid" || status=$?
+  active_child_pid=""
+  return "$status"
+}
+
+on_signal() {
+  local code=$1
+  trap - EXIT
+  cleanup || true
+  exit "$code"
+}
+
+install_signal_traps() {
+  trap cleanup EXIT
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
+  traps_installed=1
+}
+
 mask_allocation_signals() {
   trap '' HUP INT TERM
 }
 
 restore_allocation_signals() {
-  trap - HUP INT TERM
+  trap - HUP
+  if ((traps_installed == 1)); then
+    install_signal_traps
+  else
+    trap - INT TERM
+  fi
 }
 
 reserve_temp_directory() {
@@ -290,11 +330,11 @@ path_exists() {
 }
 
 atomic_rename() {
-  node "$file_ops" rename "$1" "$2"
+  run_owned node "$file_ops" rename "$1" "$2"
 }
 
 atomic_link() {
-  node "$file_ops" link "$1" "$2"
+  run_owned node "$file_ops" link "$1" "$2"
 }
 
 restore_output() {
@@ -332,6 +372,12 @@ publication_failed() {
 }
 
 cleanup() {
+  local exit_status=$?
+  if ((cleanup_done == 1)); then
+    return "$exit_status"
+  fi
+  cleanup_done=1
+  reap_child
   if ((transaction_active == 1)); then
     recover_outputs
   fi
@@ -344,8 +390,9 @@ cleanup() {
     review_cleanup_target=${review_cleanup_root:-$review_dir}
     [[ -z "$review_cleanup_target" ]] || rm -r "$review_cleanup_target" 2>/dev/null || true
   fi
+  return "$exit_status"
 }
-trap cleanup EXIT
+install_signal_traps
 
 if ((review_images == 1)); then
   if [[ -z "$review_dir" ]]; then
@@ -386,7 +433,7 @@ fi
 
 reserve_temp_directory tmp_dir "${TMPDIR:-/tmp}/diagram-render.XXXXXX" || fail "cannot reserve a render directory"
 
-d2 --bundle=false --layout="$layout" --theme="$theme" --pad="$pad" "$input" "$tmp_dir/render.svg"
+run_owned d2 --bundle=false --layout="$layout" --theme="$theme" --pad="$pad" "$input" "$tmp_dir/render.svg"
 external_refs=$(grep -Eo '(xlink:href|href)="[^"]+"' "$tmp_dir/render.svg" | grep -Ev '="(#|data:)' || true)
 if [[ -n "$external_refs" ]]; then
   fail "rendered SVG contains an external resource or link; use D2 shapes or embedded data URIs"
@@ -394,16 +441,17 @@ fi
 if grep -q '<foreignObject' "$tmp_dir/render.svg"; then
   fail "markdown labels (|md ... |) render as foreignObject and are dropped from the PNG; use plain text labels"
 fi
-rsvg-convert --zoom "$zoom" "$tmp_dir/render.svg" -o "$tmp_dir/render.png"
+run_owned rsvg-convert --zoom "$zoom" "$tmp_dir/render.svg" -o "$tmp_dir/render.png"
 
-png_verification=$(node "$png_verifier" "$tmp_dir/render.png") || fail "rendered PNG failed full decode verification"
+run_owned node "$png_verifier" "$tmp_dir/render.png" >"$tmp_dir/png-verify.out" || fail "rendered PNG failed full decode verification"
+png_verification=$(cat "$tmp_dir/png-verify.out")
 read -r png_width png_height _ <<<"$png_verification"
 
 crop_count=0
 if ((review_images == 1)); then
   review_stage="$tmp_dir/review"
   mkdir "$review_stage"
-  rsvg-convert --width "$preview_width" "$tmp_dir/render.svg" -o "$review_stage/preview-${preview_width}.png"
+  run_owned rsvg-convert --width "$preview_width" "$tmp_dir/render.svg" -o "$review_stage/preview-${preview_width}.png"
 
   axis_positions() {
     local length=$1
@@ -441,13 +489,13 @@ if ((review_images == 1)); then
       ((x + crop_width <= png_width)) || crop_width=$((png_width - x))
       crop_count=$((crop_count + 1))
       printf -v crop_name 'crop-r%02d-c%02d-x%s-y%s-%sx%s.png' "$row" "$column" "$x" "$y" "$crop_width" "$crop_height"
-      rsvg-convert --zoom "$zoom" --left="-$x" --top="-$y" \
+      run_owned rsvg-convert --zoom "$zoom" --left="-$x" --top="-$y" \
         --page-width "$crop_width" --page-height "$crop_height" \
         "$tmp_dir/render.svg" -o "$review_stage/$crop_name"
     done
   done
 
-  node "$png_verifier" "$review_stage"/*.png >/dev/null \
+  run_owned node "$png_verifier" "$review_stage"/*.png >/dev/null \
     || fail "one or more review images failed full decode verification"
 fi
 
@@ -464,7 +512,7 @@ fi
 # Keep the sidecar inode: unlinking it would let a contender lock a different file.
 # Inherited fd 9 holds the lock until the last publication process exits.
 exec 9>>"$output_dir_abs/.$(basename "$output_base").diagram.lock"
-python3 -c 'import fcntl, sys
+run_owned python3 -c 'import fcntl, sys
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:

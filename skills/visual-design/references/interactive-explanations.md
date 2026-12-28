@@ -22,7 +22,7 @@ Instead of static wallpaper or unrelated floating blobs, tie the hero visual dir
 
 ## 2. Playable system simulators ("feel the mechanism")
 
-When explaining *why* a system broke, slowed down, or scaled cleanly, build a compact playable sandbox right inside the page:
+When explaining _why_ a system broke, slowed down, or scaled cleanly, build a compact playable sandbox right inside the page:
 
 - **Essential anatomy:**
   1. **Mode toggle** (`Before · Shared Bottleneck` ↔ `After · Isolated Lanes`).

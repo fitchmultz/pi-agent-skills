@@ -11,12 +11,17 @@ export const RUNTIME_TESTS = ["discovery.test.mjs", "evaluation-runtime.test.mjs
 
 const runtimeSet = new Set(RUNTIME_TESTS);
 
+/** @returns {string[]} */
 export function allTestFiles() {
   return readdirSync(testDir)
     .filter((name) => name.endsWith(".test.mjs"))
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 }
 
+/**
+ * @param {string | undefined} lane
+ * @returns {string[]}
+ */
 export function laneFiles(lane) {
   const all = allTestFiles();
   if (lane === "runtime") {
@@ -25,7 +30,7 @@ export function laneFiles(lane) {
   if (lane === "static") {
     return all.filter((name) => !runtimeSet.has(name)).map((name) => path.join("test", name));
   }
-  throw new Error(`Unknown test lane "${lane}"; expected "static" or "runtime"`);
+  throw new Error(`Unknown test lane "${String(lane)}"; expected "static" or "runtime"`);
 }
 
 if (import.meta.main) {
@@ -35,6 +40,8 @@ if (import.meta.main) {
     cwd: root,
     stdio: "inherit",
   });
-  if (result.error) throw result.error;
+  if (result.error) {
+    throw result.error;
+  }
   process.exit(result.status ?? 1);
 }
