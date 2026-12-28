@@ -90,7 +90,7 @@ function readManifest(file) {
  * @param {string} dest
  * @param {ManagedEntry | undefined} recorded
  * @param {boolean} hasManifest
- * @returns {Mode | "foreign" | "absent"}
+ * @returns {Mode | "foreign" | "conflicting-copy" | "absent"}
  */
 function existingEntry(dest, recorded, hasManifest) {
   const stat = lstatSync(dest, { throwIfNoEntry: false });
@@ -108,7 +108,7 @@ function existingEntry(dest, recorded, hasManifest) {
   if (meta?.skill !== basename(dest)) {
     return "foreign";
   }
-  return !hasManifest || recorded?.mode === "copy" ? "copy" : "foreign";
+  return !hasManifest || recorded?.mode === "copy" ? "copy" : "conflicting-copy";
 }
 
 /**
@@ -255,12 +255,19 @@ function backupPath(dest) {
 }
 
 /**
- * @param {string} dest
+ * @param {ReturnType<typeof existingEntry>} entry
  * @returns {boolean}
  */
-function hasMatchingCopyMarker(dest) {
-  const stat = lstatSync(dest, { throwIfNoEntry: false });
-  return stat !== undefined && stat.isDirectory() && ownedMetadata(join(dest, marker))?.skill === basename(dest);
+function isManagedEntry(entry) {
+  return entry === "copy" || entry === "symlink";
+}
+
+/**
+ * @param {ReturnType<typeof existingEntry>} entry
+ * @returns {boolean}
+ */
+function isConflictEntry(entry) {
+  return entry === "foreign" || entry === "conflicting-copy";
 }
 
 /**
@@ -298,10 +305,10 @@ function uninstallEntries(result, dryRun, manifestState) {
     }
     const dest = join(result.target, name);
     const entry = existingEntry(dest, manifestState?.entries.get(name), hasManifest);
-    if (entry !== "symlink" && entry !== "copy") {
-      if (hasManifest && hasMatchingCopyMarker(dest)) {
-        retainManifest = true;
-      }
+    if (entry === "conflicting-copy") {
+      retainManifest = true;
+    }
+    if (!isManagedEntry(entry)) {
       result.skipped.push(dest);
       continue;
     }
@@ -335,7 +342,8 @@ function installEntries(result, dryRun, replace, manifestState) {
     const dest = join(target, name);
     const recorded = manifest.get(name);
     const entry = existingEntry(dest, recorded, hasManifest);
-    if (entry === "foreign" && !replace.has(name)) {
+    const conflict = isConflictEntry(entry);
+    if (conflict && !replace.has(name)) {
       result.conflicts.push(dest);
       continue;
     }
@@ -343,13 +351,13 @@ function installEntries(result, dryRun, replace, manifestState) {
       result.skipped.push(dest);
       continue;
     }
-    const backup = entry === "foreign" ? backupPath(dest) : undefined;
+    const backup = conflict ? backupPath(dest) : undefined;
     if (backup !== undefined) {
       result.backups.push(backup);
     }
     if (!dryRun) {
       manifest.set(name, mode === "symlink" ? { mode, target: baseDir } : { mode });
-      installEntry(baseDir, sourceRoot, dest, mode, backup, entry === "copy" || entry === "symlink", manifest);
+      installEntry(baseDir, sourceRoot, dest, mode, backup, isManagedEntry(entry), manifest);
     }
     (entry === "absent" ? result.installed : result.updated).push(dest);
   }
