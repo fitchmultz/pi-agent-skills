@@ -10,6 +10,8 @@ import { findPackageJSON } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+import { markdownLines, markdownStructure } from "../evals/cases.mjs";
 import { companionDir, identifyHost, packageDir as installedPackageDir } from "../test-support/verify-6cell-matrix.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -42,7 +44,7 @@ const notHostNames = new Map(
   [
     {
       why: "tools that separate extensions register (pi-change-working-dir, pi-ask-question, @fitchmultz/pi-subagents)",
-      names: ["change_dir", "ask_question", "agent_runs", "load_subagent"],
+      names: ["change_dir", "ask_question", "agent_runs"],
     },
     {
       scope: "coding",
@@ -89,6 +91,7 @@ const notHostNames = new Map(
         "SELF_HOSTED_RUNNERS",
       ],
     },
+    { why: "GitHub Actions event names, not Pi package APIs", names: ["workflow_run"] },
     {
       why: "shell variables that the skill's own recipes define",
       names: [
@@ -190,9 +193,8 @@ function isRecord(value) {
  * @returns {string}
  */
 function expectString(value, label) {
-  assert.equal(typeof value, "string", `${label} must be a string`);
   if (typeof value !== "string") {
-    assert.fail(`${label} must be a string`);
+    throw new TypeError(`${label} must be a string`);
   }
   return value;
 }
@@ -267,16 +269,7 @@ function selectHost() {
   };
 }
 
-/**
- * @param {string} heading
- * @returns {string}
- */
-const slug = (heading) =>
-  heading
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N} _-]/gu, "")
-    .replaceAll(" ", "-");
+const commentFreePrinter = ts.createPrinter({ removeComments: true });
 
 /**
  * @param {Scope} scope
@@ -333,8 +326,12 @@ function readHost(scope, packageDir) {
         // Code holds what declarations do not: tool names and wire values as whole quoted strings,
         // and environment variables and constants as upper-case identifiers.
         codeFiles += 1;
-        for (const [, , string, constant] of readFileSync(path.join(source, file), "utf8").matchAll(
-          /(["'])([A-Za-z_]\w*)\1|\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g,
+        const filePath = path.join(source, file);
+        const text = commentFreePrinter.printFile(
+          ts.createSourceFile(filePath, readFileSync(filePath, "utf8"), ts.ScriptTarget.Latest, false),
+        );
+        for (const [, , string, constant] of text.matchAll(
+          /(?:\\?)(["'])([A-Za-z_]\w*)(?:\\?)\1|\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g,
         )) {
           if (string !== undefined && string !== "") {
             quoted.add(string);
@@ -344,6 +341,10 @@ function readHost(scope, packageDir) {
         }
       }
     }
+  }
+  if (packages.has(sdk)) {
+    // config.js constructs `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR` from the package's piConfig.name.
+    constants.add("PI_CODING_AGENT_DIR");
   }
 
   const schemaDir = path.join(packageDir, "schemas");
@@ -384,14 +385,7 @@ function readHost(scope, packageDir) {
   const docs = new Map(
     (existsSync(docsDir) ? readdirSync(docsDir) : [])
       .filter((file) => file.endsWith(".md"))
-      .map((file) => [
-        `docs/${file}`,
-        new Set(
-          [...readFileSync(path.join(docsDir, file), "utf8").matchAll(/^#{1,6} +(.+)$/gm)].flatMap(([, heading]) =>
-            heading === undefined ? [] : [slug(heading)],
-          ),
-        ),
-      ]),
+      .map((file) => [`docs/${file}`, markdownStructure(readFileSync(path.join(docsDir, file), "utf8")).headings]),
   );
 
   const searched = {
@@ -522,7 +516,7 @@ const distinctive = (name) => /[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name)
  * @returns {{ facts: RawFact[], markable?: RawFact | undefined }}
  */
 function citedFacts(span) {
-  const entry = /^(@earendil-works\/(?:pi-(?:coding-agent|tui|durable|roam)|chord))(\/[\w./-]+)$/.exec(span);
+  const entry = /^(@earendil-works\/[a-z0-9][a-z0-9-]*)(\/[\w./-]+)$/.exec(span);
   if (entry !== null && entry[1] !== undefined && entry[2] !== undefined) {
     /** @type {SubpathFact} */
     const fact = {
@@ -587,51 +581,44 @@ function readSkill() {
     .map((file) => `${skillDir}/${file.split(path.sep).join("/")}`)
     .sort(compareStrings);
   for (const file of files) {
-    let fenced = false;
     /** @type {Scope} */
     let scope = file.endsWith("/runtime-roam-plugins.md") ? "roam" : "coding";
-    readFileSync(path.join(root, file), "utf8")
-      .split("\n")
-      .forEach((line, index) => {
-        const at = `${file}:${index + 1}`;
-        if (/^\s*(```|~~~)/.test(line)) {
-          fenced = !fenced;
-          return;
+    for (const { line, index, fenced } of markdownLines(readFileSync(path.join(root, file), "utf8"))) {
+      const at = `${file}:${index + 1}`;
+      if (fenced) {
+        continue;
+      }
+      if (file.endsWith("/runtime-cli-rpc-durable.md") && line.startsWith("## ")) {
+        scope = line === "## Optional Durable integration" ? "durable" : "coding";
+      }
+      let attached = 0;
+      for (const [, span, mark] of line.matchAll(/`([^`]+)`(<!-- fork-only -->)?/g)) {
+        if (span === undefined) {
+          continue;
         }
-        if (fenced) {
-          return;
+        const cited = citedFacts(span);
+        const mention = `${at}: \`${span}\``;
+        const hasMark = mark !== undefined && mark !== "";
+        if (hasMark) {
+          attached += 1;
         }
-        if (file.endsWith("/runtime-cli-rpc-durable.md") && line.startsWith("## ")) {
-          scope = line === "## Optional Durable integration" ? "durable" : "coding";
+        if (hasMark && cited.markable === undefined) {
+          misplacedMarks.push(`${mention}: the mark covers no fact that this check reads`);
         }
-        let attached = 0;
-        for (const [, span, mark] of line.matchAll(/`([^`]+)`(<!-- fork-only -->)?/g)) {
-          if (span === undefined) {
-            continue;
-          }
-          const cited = citedFacts(span);
-          const mention = `${at}: \`${span}\``;
-          const hasMark = mark !== undefined && mark !== "";
-          if (hasMark) {
-            attached += 1;
-          }
-          if (hasMark && cited.markable === undefined) {
-            misplacedMarks.push(`${mention}: the mark covers no fact that this check reads`);
-          }
-          for (const fact of cited.facts) {
-            const key = `${scope}:${fact.key}`;
-            const entry = facts.get(key) ?? { ...fact, scope, mentions: [], marked: [] };
-            facts.set(key, entry);
-            entry.mentions.push(mention);
-            if (hasMark && fact === cited.markable) {
-              entry.marked.push(mention);
-            }
+        for (const fact of cited.facts) {
+          const key = `${scope}:${fact.key}`;
+          const entry = facts.get(key) ?? { ...fact, scope, mentions: [], marked: [] };
+          facts.set(key, entry);
+          entry.mentions.push(mention);
+          if (hasMark && fact === cited.markable) {
+            entry.marked.push(mention);
           }
         }
-        if (line.split(forkOnlyMark).length - 1 !== attached) {
-          misplacedMarks.push(`${at}: a mark does not directly follow a code span`);
-        }
-      });
+      }
+      if (line.split(forkOnlyMark).length - 1 !== attached) {
+        misplacedMarks.push(`${at}: a mark does not directly follow a code span`);
+      }
+    }
   }
   return { files, facts: [...facts.values()], misplacedMarks };
 }

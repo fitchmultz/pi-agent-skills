@@ -70,17 +70,36 @@ function readSkill(filePath) {
   const text = readFileSync(filePath, "utf8")
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n");
-  const header = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
+  const header = /^---[ \t]*\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/.exec(text);
+  if (header === null) {
+    throw new Error(
+      /^---[ \t]*(?:\n|$)/.test(text)
+        ? `Unterminated frontmatter in ${filePath}`
+        : `Missing frontmatter in ${filePath}`,
+    );
+  }
   /** @type {Map<string, string>} */
   const fields = new Map();
-  const yaml = header?.[1] ?? "";
+  const yaml = header[1] ?? "";
   const field = /^(name|description|disable-model-invocation):([^\n]*)((?:\n(?:[ \t][^\n]*)?)*)/gm;
   for (const [, key, first, rest] of yaml.matchAll(field)) {
     if (key !== undefined) {
       fields.set(key, scalar((first ?? "").trim(), (rest ?? "").split("\n").slice(1)));
     }
   }
-  return { fields, body: text.slice(header?.[0].length ?? 0).trim() };
+  return { fields, body: text.slice(header[0].length).trim() };
+}
+
+/**
+ * @param {string} baseDir
+ * @returns {boolean}
+ */
+function hasSkillFile(baseDir) {
+  return (
+    statSync(baseDir, { throwIfNoEntry: false })?.isDirectory() === true &&
+    readdirSync(baseDir).includes("SKILL.md") &&
+    statSync(join(baseDir, "SKILL.md"), { throwIfNoEntry: false })?.isFile() === true
+  );
 }
 
 /**
@@ -95,10 +114,10 @@ export function discoverBundledSkills({ skillsDir = BUNDLED_SKILLS_DIR } = {}) {
       continue;
     }
     const baseDir = resolve(skillsDir, entry.name);
-    const filePath = join(baseDir, "SKILL.md");
-    if (statSync(filePath, { throwIfNoEntry: false })?.isFile() !== true) {
+    if (!hasSkillFile(baseDir)) {
       continue;
     }
+    const filePath = join(baseDir, "SKILL.md");
     const { fields } = readSkill(filePath);
     const description = (fields.get("description") ?? "").trim();
     if (description === "") {

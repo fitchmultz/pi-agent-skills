@@ -37,7 +37,11 @@ Do not hand-build ttyd commands unless debugging the helper. Do not expose ttyd 
 { "sessionMode": "fresh", "args": ["screenshot", "<absolute-run>/frames/render-check.png"] }
 ```
 
-Open `render-check.png` with `read` or the host's image-capable equivalent immediately. Close the run-owned browser and stop ttyd if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen, an empty terminal after unexpected command exit, or unreadable layout:
+Open `render-check.png` with `read` or the host's image-capable equivalent immediately. Close the run-owned browser and then stop ttyd if it shows duplicated panes, crushed spacing, missing colors, a reconnect screen (`Press ⏎ to Reconnect`), an empty terminal after unexpected command exit, or unreadable layout:
+
+```json
+{ "sessionMode": "fresh", "args": ["close"] }
+```
 
 ```bash
 python3 <dogfood-skill-dir>/scripts/vfr.py terminal-stop <absolute-run>
@@ -84,6 +88,8 @@ Pass that output through `agent_browser`'s `eval --stdin` or its host equivalent
 }
 ```
 
+The capture returns `cursor.y` viewport-relative (`absoluteY - viewportStart`) with a `visible` flag alongside `absoluteY`. If ttyd shows `Press ⏎ to Reconnect`, the overlay is detected and the capture returns `ok: false, stale: true` instead of returning a stale buffer.
+
 ## 5. Stop, analyze, and inspect
 
 Capture the final state while still visible, then stop recording before stopping ttyd:
@@ -122,5 +128,6 @@ Check cursor stability, duplicate/redrawn regions, intermediate readability, wra
 - If the command exits before the final screenshot, ttyd may show a blank page. Review the video sheets before calling that a product defect.
 - Cursor blink, intentional spinners, and full-screen redraws can look anomalous in frame diffs.
 - Browser viewport and font size determine terminal dimensions; retain both in run metadata.
+- A fresh browser session can idle-timeout after about 5 minutes and disconnect from ttyd, showing `Press ⏎ to Reconnect`. Treat that overlay as stale capture: reconnect or reopen in a fresh run-owned browser and restart capture. `vfr.py validate` rejects `ok: false` terminal-state snapshots.
 - Always run `terminal-stop`, including browser or recording failure paths.
 - Redact screenshots, video frames, terminal-state JSON, and logs before sharing outside the local repo.

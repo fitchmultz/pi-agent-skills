@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { devNull, tmpdir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -95,7 +95,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
  *   shouldTrigger?: boolean,
  *   invoke?: boolean,
  *   git?: boolean,
- *   previousAnswer?: string,
  *   files?: Record<string, string>,
  *   changes?: Record<string, string>,
  *   writable?: string[],
@@ -117,6 +116,11 @@ const inside = (root, path) => {
   return p === "" || (!p.startsWith(`..${sep}`) && p !== ".." && !isAbsolute(p));
 };
 
+/** @param {string} command */
+function commandParts(command) {
+  return command.split("&&").map((value) => value.trim());
+}
+
 /**
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
@@ -131,6 +135,59 @@ function isRecord(value) {
  */
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * @param {{ abort: () => Promise<void> | void }} session
+ * @returns {Promise<string | undefined>}
+ */
+async function abortSessionWithGrace(session) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {Promise<void>} */
+  let abort;
+  try {
+    abort = Promise.resolve(session.abort()).then(() => undefined);
+  } catch (error) {
+    return errorMessage(error);
+  }
+  try {
+    /** @type {Promise<string>} */
+    const timeout = new Promise((finish) => {
+      timer = setTimeout(() => finish("Session abort timed out"), 2000);
+    });
+    const result = await Promise.race([abort, timeout]);
+    return typeof result === "string" ? result : undefined;
+  } catch (error) {
+    return errorMessage(error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** @type {readonly ["off", "minimal", "low", "medium", "high", "xhigh", "max"]} */
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** @typedef {(typeof THINKING_LEVELS)[number]} EvalThinkingLevel */
+
+/**
+ * @param {unknown} model
+ * @returns {EvalThinkingLevel[]}
+ */
+export function supportedThinkingLevels(model) {
+  if (!isRecord(model) || model.reasoning !== true) {
+    return ["off"];
+  }
+  const thinkingLevelMap = isRecord(model.thinkingLevelMap) ? model.thinkingLevelMap : {};
+  return THINKING_LEVELS.filter((level) => {
+    const mapped = thinkingLevelMap[level];
+    if (mapped === null) {
+      return false;
+    }
+    if (level === "xhigh" || level === "max") {
+      return mapped !== undefined;
+    }
+    return true;
+  });
 }
 
 export const zeroUsage = {
@@ -150,7 +207,9 @@ export async function skillDigest(root) {
   const digest = createHash("sha256");
   /** @param {string} dir */
   async function visit(dir) {
-    const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = (await readdir(dir, { withFileTypes: true }))
+      .filter((entry) => entry.name !== ".DS_Store")
+      .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -325,7 +384,7 @@ function summarizeRequest(payload) {
     ? record.tools.map((tool) => (isRecord(tool) ? (tool.name ?? tool.type) : undefined))
     : undefined;
   return {
-    model: record.model,
+    model: record.model ?? record.modelId,
     reasoning: record.reasoning,
     toolNames,
     keys: Object.keys(record).sort((a, b) => a.localeCompare(b)),
@@ -335,24 +394,44 @@ function summarizeRequest(payload) {
 /**
  * @param {string} part
  * @param {readonly [string, string[]]} invocation
- * @param {{ cwd: string, temp: string, hostRoot: string, signal: AbortSignal | undefined }} ctx
+ * @param {{ cwd: string, temp: string, hostRoot: string, signal: AbortSignal | undefined, deadline: number }} ctx
  * @returns {Promise<{ exitCode: number, stdout: Buffer, stderr: Buffer }>}
  */
-async function runFixtureSubprocess(part, invocation, { cwd, temp, hostRoot, signal }) {
+async function runFixtureSubprocess(part, invocation, { cwd, temp, hostRoot, signal, deadline }) {
+  const timeoutForDeadline = () => Math.max(1, Math.min(15000, Math.floor(deadline - performance.now())));
+  if (deadline - performance.now() <= 0) {
+    return {
+      exitCode: 1,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(`${part}: evaluation deadline expired\n`),
+    };
+  }
   try {
     const [program, args] = invocation;
     const executable =
       program === "python3"
-        ? (await exec("python3", ["-c", "import sys; print(sys.executable)"])).stdout.trim()
+        ? (
+            await exec("python3", ["-c", "import sys; print(sys.executable)"], {
+              timeout: timeoutForDeadline(),
+              signal,
+            })
+          ).stdout.trim()
         : program;
+    if (deadline - performance.now() <= 0) {
+      return {
+        exitCode: 1,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from(`${part}: evaluation deadline expired\n`),
+      };
+    }
     const result = await exec(executable, args, {
       cwd,
-      timeout: 15000,
+      timeout: timeoutForDeadline(),
       signal,
       maxBuffer: 1024 * 1024,
       encoding: "buffer",
       env: {
-        PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`,
         HOME: temp,
         PI_PACKAGE_DIR: hostRoot,
         NODE_NO_WARNINGS: "1",
@@ -360,13 +439,15 @@ async function runFixtureSubprocess(part, invocation, { cwd, temp, hostRoot, sig
     });
     return { exitCode: 0, stdout: Buffer.from(result.stdout), stderr: Buffer.from(result.stderr) };
   } catch (error) {
-    if (!isRecord(error) || typeof error.code !== "number") {
-      throw error instanceof Error ? error : new Error(`Command failed: ${part}`);
+    const stdout = isRecord(error) && Buffer.isBuffer(error.stdout) ? Buffer.from(error.stdout) : Buffer.alloc(0);
+    const stderr = isRecord(error) && Buffer.isBuffer(error.stderr) ? Buffer.from(error.stderr) : Buffer.alloc(0);
+    if (isRecord(error) && typeof error.code === "number") {
+      return { exitCode: error.code, stdout, stderr };
     }
     return {
-      exitCode: error.code,
-      stdout: Buffer.isBuffer(error.stdout) ? Buffer.from(error.stdout) : Buffer.alloc(0),
-      stderr: Buffer.isBuffer(error.stderr) ? Buffer.from(error.stderr) : Buffer.alloc(0),
+      exitCode: 1,
+      stdout,
+      stderr: stderr.length > 0 ? stderr : Buffer.from(`${part}: ${errorMessage(error)}\n`),
     };
   }
 }
@@ -524,7 +605,7 @@ async function assertEvalOutcome(
 /**
  * @param {EvalHost} host
  * @param {EvalCase} testCase
- * @param {{ cwd: string, temp: string, hostRoot: string, resolvedSkillsDir: string, withoutSkills: boolean, beforeDigest: string, thinking: string }} env
+ * @param {{ withoutSkills: boolean, beforeDigest: string, thinking: string }} env
  */
 function createRunState(host, testCase, env) {
   /** @type {EvalEvent[]} */
@@ -561,7 +642,7 @@ function createRunState(host, testCase, env) {
     passed: false,
     elapsedMs: 0,
   };
-  const writable = new Set(testCase.writable ?? []);
+  const writable = new Set((testCase.writable ?? []).map((path) => path.replaceAll("\\", "/")));
   return { events, commands, violations, requests, abortErrors, images, state, record, writable };
 }
 
@@ -587,7 +668,7 @@ function createFixtureFileOps(cwd, temp, hostRoot, resolvedSkillsDir, withoutSki
   };
   /** @param {string[]} args */
   const git = (args) =>
-    exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+    exec("git", ["-c", `core.hooksPath=${devNull}`, "-c", "commit.gpgsign=false", ...args], {
       cwd,
       env: { PATH: process.env.PATH, HOME: temp },
     });
@@ -603,7 +684,7 @@ function createFixtureFileOps(cwd, temp, hostRoot, resolvedSkillsDir, withoutSki
       inside(resolvedSkillsDir, actual) &&
       !relative(resolvedSkillsDir, actual).split(sep).includes("evals");
     const allowed = writing
-      ? inside(cwd, actual) && writable.has(relative(cwd, absolute))
+      ? inside(cwd, actual) && writable.has(relative(cwd, absolute).replaceAll("\\", "/"))
       : inside(cwd, actual) || skillResource || inside(dirname(hostRoot), actual);
     if (!allowed) {
       violations.push({ path, writing });
@@ -720,6 +801,7 @@ async function createEvalResourceLoader(host, cwd, agentDir, resolvedSkillsDir, 
  *   cwd: string,
  *   skills: readonly { name: string, filePath: string }[],
  *   isInspection: (name: string, args: unknown) => boolean,
+ *   abortSession: () => Promise<string | undefined>,
  * }} ctx
  */
 function subscribeEvalSession(activeSession, testCase, record, ctx) {
@@ -762,15 +844,16 @@ function subscribeEvalSession(activeSession, testCase, record, ctx) {
     } else if (event.type === "turn_end" && routingDecision !== undefined && record.routingStop === undefined) {
       record.routingStop = {
         reason: routingDecision,
-        afterAssistantMessages:
-          activeSession.messages.filter((message) => message.role === "assistant").length -
-          (testCase.previousAnswer !== undefined && testCase.previousAnswer.length > 0 ? 1 : 0),
+        afterAssistantMessages: activeSession.messages.filter((message) => message.role === "assistant").length,
       };
-      /** @type {Promise<void>} */
-      const abort = activeSession.abort();
-      void abort.catch((/** @type {unknown} */ err) => {
-        ctx.abortErrors.push(String(err));
-      });
+      ctx
+        .abortSession()
+        .then((error) => {
+          if (error !== undefined) {
+            ctx.abortErrors.push(error);
+          }
+        })
+        .catch(() => undefined);
     }
   });
 }
@@ -798,6 +881,38 @@ function collectSkillsRead(events, calls, skills, cwd) {
 
 /**
  * @param {EvalRecord} record
+ * @param {Awaited<ReturnType<PiSdk["createAgentSession"]>>["session"]} session
+ * @param {{
+ *   runStatus: { timedOut: boolean },
+ *   abortErrors: readonly string[],
+ *   events: readonly EvalEvent[],
+ *   calls: ReadonlyMap<string, { toolName: string, args: unknown }>,
+ *   skills: readonly { name: string, filePath: string }[],
+ *   cwd: string,
+ * }} ctx
+ */
+function populateSessionRecord(record, session, ctx) {
+  const messages = session.messages.filter((message) => message.role === "assistant");
+  const summary = summarizeAssistantMessages(
+    messages,
+    { timedOut: ctx.runStatus.timedOut, routingStop: record.routingStop },
+    ctx.abortErrors,
+  );
+  Object.assign(record, {
+    progress: summary.progress,
+    output: summary.output,
+    stopReasons: summary.stopReasons,
+    responseModels: summary.responseModels,
+    diagnostics: summary.diagnostics,
+    errors: summary.errors,
+    usage: session.getSessionStats(),
+    skillsRead: collectSkillsRead(ctx.events, ctx.calls, ctx.skills, ctx.cwd),
+  });
+  return summary;
+}
+
+/**
+ * @param {EvalRecord} record
  * @param {{
  *   session: Awaited<ReturnType<PiSdk["createAgentSession"]>>["session"] | undefined,
  *   timer: ReturnType<typeof setTimeout> | undefined,
@@ -808,30 +923,69 @@ function collectSkillsRead(events, calls, skills, cwd) {
  *   resolvedSkillsDir: string,
  *   beforeDigest: string,
  *   temp: string,
+ *   abortSession: () => Promise<string | undefined>,
+ *   runStatus: { timedOut: boolean },
+ *   abortErrors: string[],
+ *   events: readonly EvalEvent[],
+ *   calls: ReadonlyMap<string, { toolName: string, args: unknown }>,
+ *   skills: readonly { name: string, filePath: string }[],
+ *   cwd: string,
  * }} ctx
  */
 async function cleanupRunCase(record, ctx) {
+  /** @param {string} detail */
+  const addCleanupFailure = (detail) => {
+    record.passed = false;
+    record.failure =
+      record.failure === undefined || record.failure === "" ? detail : `${record.failure}; cleanup: ${detail}`;
+  };
   clearTimeout(ctx.timer);
-  if (ctx.session !== undefined) {
-    await ctx.session.abort();
-    ctx.session.dispose();
-  }
-  record.elapsedMs = Math.round(performance.now() - ctx.start);
-  if (Object.keys(record.files).length === 0) {
-    record.files = await ctx.snapshot();
-  }
   try {
-    record.images = await persistEvalImages(ctx.images, ctx.artifactDir);
-  } catch (error) {
-    record.images = [];
-    record.passed = false;
-    record.failure = `Image evidence could not be saved: ${errorMessage(error)}`;
+    if (ctx.session !== undefined) {
+      const abortFailure = await ctx.abortSession();
+      if (abortFailure !== undefined) {
+        addCleanupFailure(`Session cleanup failed: ${abortFailure}`);
+      }
+      if (record.diagnostics === undefined && ctx.runStatus.timedOut) {
+        try {
+          populateSessionRecord(record, ctx.session, ctx);
+        } catch (error) {
+          addCleanupFailure(`Session cleanup failed: ${errorMessage(error)}`);
+        }
+      }
+      try {
+        // Fitch Pi can return a promise when the session owns its model runtime.
+        /** @type {{ dispose(): void | Promise<void> }} */
+        const session = ctx.session;
+        await Promise.resolve(session.dispose());
+      } catch (error) {
+        addCleanupFailure(`Session cleanup failed: ${errorMessage(error)}`);
+      }
+    }
+    record.elapsedMs = Math.round(performance.now() - ctx.start);
+    if (Object.keys(record.files).length === 0) {
+      try {
+        record.files = await ctx.snapshot();
+      } catch (error) {
+        addCleanupFailure(`Fixture snapshot failed: ${errorMessage(error)}`);
+      }
+    }
+    try {
+      record.images = await persistEvalImages(ctx.images, ctx.artifactDir);
+    } catch (error) {
+      record.images = [];
+      addCleanupFailure(`Image evidence could not be saved: ${errorMessage(error)}`);
+    }
+    try {
+      if ((await skillDigest(ctx.resolvedSkillsDir)) !== ctx.beforeDigest) {
+        addCleanupFailure("Skill sources changed during evaluation");
+      }
+    } catch (error) {
+      addCleanupFailure(`Skill sources could not be verified: ${errorMessage(error)}`);
+    }
+  } finally {
+    await rm(ctx.temp, { recursive: true, force: true });
   }
-  if ((await skillDigest(ctx.resolvedSkillsDir)) !== ctx.beforeDigest) {
-    record.passed = false;
-    record.failure = "Skill sources changed during evaluation";
-  }
-  await rm(ctx.temp, { recursive: true, force: true });
 }
 
 /**
@@ -841,7 +995,7 @@ async function cleanupRunCase(record, ctx) {
  *   cwd: string,
  *   temp: string,
  *   resolvedSkillsDir: string,
- *   withoutSkills: boolean,
+ *   getDeadline: () => number,
  *   state: EvalState,
  *   commands: EvalCommandRecord[],
  *   commandMap: Map<string, [string, string[]]>,
@@ -854,9 +1008,19 @@ async function cleanupRunCase(record, ctx) {
  */
 function createFixtureTools(host, testCase, ctx) {
   const { sdk } = host;
-  const { cwd, temp, resolvedSkillsDir, state, commands, commandMap, authorize, put, snapshot, isInspection } = ctx;
-  /** @param {string} command */
-  const commandParts = (command) => command.split("&&").map((value) => value.trim());
+  const {
+    cwd,
+    temp,
+    resolvedSkillsDir,
+    getDeadline,
+    state,
+    commands,
+    commandMap,
+    authorize,
+    put,
+    snapshot,
+    isInspection,
+  } = ctx;
   /** @type {PiToolDefinition[]} */
   const customTools = [
     sdk.defineTool(
@@ -918,6 +1082,7 @@ function createFixtureTools(host, testCase, ctx) {
                   temp,
                   hostRoot: host.root,
                   signal: options.signal,
+                  deadline: getDeadline(),
                 });
                 entry.exitCode = exitCode;
                 entry.output = stdout.toString() + stderr.toString();
@@ -991,14 +1156,36 @@ export async function runCase(
   const { events, commands, violations, requests, abortErrors, images, state, record, writable } = createRunState(
     host,
     testCase,
-    { cwd, temp, hostRoot: host.root, resolvedSkillsDir, withoutSkills, beforeDigest, thinking },
+    { withoutSkills, beforeDigest, thinking },
   );
   /** @type {Awaited<ReturnType<PiSdk["createAgentSession"]>>["session"] | undefined} */
   let session;
+  /** @type {Promise<string | undefined> | undefined} */
+  let abortPromise;
+  const abortSession = () => {
+    if (session === undefined) {
+      return Promise.resolve("Session abort requested before session creation");
+    }
+    abortPromise ??= abortSessionWithGrace(session);
+    return abortPromise;
+  };
+  /** @type {Map<string, { toolName: string, args: unknown }>} */
+  const calls = new Map();
+  /** @type {readonly { name: string, filePath: string }[]} */
+  let skills = [];
   const runStatus = { timedOut: false };
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   const start = performance.now();
+  let deadlineAt = 0;
+  /** @type {(error: Error) => void} */
+  let failDeadline = () => {
+    throw new Error("Evaluation deadline is not initialized");
+  };
+  const deadline = new Promise((_, reject) => {
+    failDeadline = reject;
+  });
+  deadline.catch(() => undefined);
   const { put, git, authorize, snapshot } = createFixtureFileOps(
     cwd,
     temp,
@@ -1011,8 +1198,6 @@ export async function runCase(
   try {
     await populateFixtureWorkspace(host, testCase, cwd, state, writable, put, git);
     const commandMap = buildCommandMap(cwd, host.root, resolvedSkillsDir, withoutSkills);
-    /** @param {string} command */
-    const commandParts = (command) => command.split("&&").map((value) => value.trim());
     /**
      * @param {string} name
      * @param {unknown} args
@@ -1030,7 +1215,7 @@ export async function runCase(
       cwd,
       temp,
       resolvedSkillsDir,
-      withoutSkills,
+      getDeadline: () => deadlineAt,
       state,
       commands,
       commandMap,
@@ -1048,22 +1233,9 @@ export async function runCase(
       profile,
       requests,
     );
+    skills = loader.getSkills().skills;
     const sessionManager = sdk.SessionManager.inMemory(cwd);
-    if (testCase.previousAnswer !== undefined && testCase.previousAnswer.length > 0) {
-      sessionManager.appendMessage({
-        role: "assistant",
-        content: [{ type: "text", text: testCase.previousAnswer }],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: zeroUsage,
-        stopReason: "stop",
-        timestamp: Date.now(),
-      });
-    }
-    /** @type {Array<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">} */
-    const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    const thinkingLevel = levels.find((level) => level === thinking);
+    const thinkingLevel = supportedThinkingLevels(model).find((level) => level === thinking);
     const created = await sdk.createAgentSession({
       cwd,
       agentDir,
@@ -1084,8 +1256,6 @@ export async function runCase(
       session.systemPrompt.includes("<available_skills>") === !withoutSkills,
       "Native skill discovery must actually reach the model",
     );
-    /** @type {Map<string, { toolName: string, args: unknown }>} */
-    const calls = new Map();
     const activeSession = session;
     subscribeEvalSession(activeSession, testCase, record, {
       calls,
@@ -1093,40 +1263,30 @@ export async function runCase(
       images,
       abortErrors,
       cwd,
-      skills: loader.getSkills().skills,
+      skills,
       isInspection,
+      abortSession,
     });
+    const prompt = testCase.prompt.replaceAll("{cwd}", cwd);
+    deadlineAt = performance.now() + timeoutMs;
     timer = setTimeout(() => {
       runStatus.timedOut = true;
-      /** @type {Promise<void>} */
-      const abort = activeSession.abort();
-      void abort.catch((/** @type {unknown} */ err) => {
-        abortErrors.push(String(err));
-      });
+      failDeadline(new Error("Evaluation deadline expired"));
     }, timeoutMs);
-    const prompt = testCase.prompt.replaceAll("{cwd}", cwd);
-    await activeSession.prompt(
-      testCase.invoke === true && !withoutSkills ? `/skill:${testCase.skill} ${prompt}` : prompt,
-    );
-    await activeSession.waitForIdle();
-    const skipFirst = testCase.previousAnswer !== undefined && testCase.previousAnswer.length > 0 ? 1 : 0;
-    const messages = activeSession.messages.filter((message) => message.role === "assistant").slice(skipFirst);
-    const summary = summarizeAssistantMessages(
-      messages,
-      { timedOut: runStatus.timedOut, routingStop: record.routingStop },
+    await Promise.race([
+      activeSession.prompt(testCase.invoke === true && !withoutSkills ? `/skill:${testCase.skill} ${prompt}` : prompt),
+      deadline,
+    ]);
+    await Promise.race([activeSession.waitForIdle(), deadline]);
+    const summary = populateSessionRecord(record, activeSession, {
+      runStatus,
       abortErrors,
-    );
-    Object.assign(record, {
-      progress: summary.progress,
-      output: summary.output,
-      stopReasons: summary.stopReasons,
-      responseModels: summary.responseModels,
-      diagnostics: summary.diagnostics,
-      errors: summary.errors,
-      usage: activeSession.getSessionStats(),
-      files: await snapshot(),
-      skillsRead: collectSkillsRead(events, calls, loader.getSkills().skills, cwd),
+      events,
+      calls,
+      skills,
+      cwd,
     });
+    record.files = await snapshot();
     await assertEvalOutcome(record, testCase, {
       runStatus,
       violations,
@@ -1152,6 +1312,13 @@ export async function runCase(
       resolvedSkillsDir,
       beforeDigest,
       temp,
+      abortSession,
+      runStatus,
+      abortErrors,
+      events,
+      calls,
+      skills,
+      cwd,
     });
   }
   return record;

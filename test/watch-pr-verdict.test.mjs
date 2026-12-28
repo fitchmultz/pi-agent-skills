@@ -42,9 +42,11 @@ const BASE = "000000000000000000000000000000000000base";
  *   pullRequest?: PullRequest, fail?: Failure, defaultHead?: string, missingHeadRef?: boolean,
  *   issueComments?: unknown[], allIssueComments?: unknown[], issueCommentsHasPreviousPage?: boolean,
  *   comments?: IssueComment[], threads?: unknown[], dispositions?: Record<string, unknown[]>,
+ *   dispositionErrors?: Record<string, JsonObject>,
  *   workflowHistory?: Record<string, unknown[]>, workflowTrees?: Record<string, string | null>,
  *   workflows?: Workflows, workflowsByRevision?: Record<string, Workflows>, commitObjects?: JsonObject,
  *   mergeRef?: unknown, confirmMergeState?: string, confirmMerge?: unknown, confirmHead?: string,
+ *   confirmState?: string, confirmIsDraft?: boolean, confirmReviewDecision?: string | null,
  *   confirmBaseRef?: string, confirmBaseHead?: string, confirmDefaultHead?: string,
  *   replyComment?: unknown, resolveConfirmed?: boolean, comparison?: unknown,
  *   runs?: (JsonObject & {id: number})[], runDetails?: Record<number, unknown>, workflowPages?: unknown[][],
@@ -344,9 +346,11 @@ function confirmedPullRequest(state) {
   return pullRequestResponse(
     state,
     {
-      state: pr.state,
+      state: state.confirmState ?? pr.state,
+      isDraft: state.confirmIsDraft ?? pr.isDraft,
       mergeable: pr.mergeable,
       mergeStateStatus: state.confirmMergeState ?? pr.mergeStateStatus,
+      reviewDecision: state.confirmReviewDecision !== undefined ? state.confirmReviewDecision : pr.reviewDecision,
       potentialMergeCommit: state.confirmMerge ?? pr.potentialMergeCommit,
       headRefOid: state.confirmHead ?? pr.headRefOid,
       baseRefName: state.confirmBaseRef ?? pr.baseRefName,
@@ -421,6 +425,9 @@ function graphqlResponse(state, query, field, calls, input) {
 function threadResponse(state, query, field, calls, input) {
   if (query.includes("node(id:$id)")) {
     const id = field("id");
+    if (state.dispositionErrors?.[id] !== undefined) {
+      return { data: { node: null }, errors: [state.dispositionErrors[id]] };
+    }
     const priorLookups = calls.filter(
       (call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")),
     ).length;
@@ -430,7 +437,7 @@ function threadResponse(state, query, field, calls, input) {
       throw new Error("Expected the PR ID and updated body on stdin");
     }
     return { data: { updatePullRequest: { pullRequest: input.variables } } };
-  } else if (query.includes("{id body}")) {
+  } else if (query.includes("{id body url}")) {
     return pullRequestResponse(state, state.pullRequest);
   } else if (query.includes("addPullRequestReviewThreadReply")) {
     const threadId = field("threadId");
@@ -766,9 +773,13 @@ async function runThreads(
       const log = join(temp, "calls.ndjson");
       writeFileSync(scenario, JSON.stringify({ polls, fail }));
       writeFileSync(log, "");
+      let stdin;
+      if (input !== undefined) {
+        stdin = typeof input === "string" ? input : JSON.stringify(input);
+      }
       const result = spawnSync(process.execPath, [threadsScript, ...resolvedArgs], {
         encoding: "utf8",
-        input: input === undefined ? undefined : JSON.stringify(input),
+        input: stdin,
         env: {
           PATH: `${temp}:${process.env.PATH ?? ""}`,
           WATCH_PR_CONFIG: configFile,
@@ -786,16 +797,6 @@ async function runThreads(
         gh: [...new Set(calls.map((call) => basename(call.program)))],
         calls,
       };
-    }
-
-    if (input !== undefined) {
-      const stdinFile = join(temp, "stdin-input.json");
-      writeFileSync(stdinFile, JSON.stringify(input));
-      resolvedArgs = resolvedArgs.map((arg, index) =>
-        arg === "-" && ["--batch", "--patch-body", "--body-file"].includes(resolvedArgs[index - 1] ?? "")
-          ? stdinFile
-          : arg,
-      );
     }
 
     const { calls, handler } = createVerdictCliHandler(polls, fail);
@@ -916,6 +917,7 @@ await test("pr-threads --batch preserves order and refuses a reply that arrived 
       { id: "PRRT_fixed", resolve: true },
       { id: "IC_flag", resolve: true },
     ],
+    subprocess: true,
   });
   assert.equal(uncertain.code, 7);
   assert.deepEqual(
@@ -949,6 +951,7 @@ await test("pr-threads --batch reports a confirmed reply when resolution is unco
         { id: "PRRT_fixed", body: "Fixed in the new commit.", resolve: true },
         { id: "IC_flag", resolve: true },
       ],
+      subprocess: true,
     },
   );
   assert.equal(result.code, 7, result.err);
@@ -966,9 +969,56 @@ await test("pr-threads --batch reports a confirmed reply when resolution is unco
   assert.match(defined(mutations[1]), /resolveReviewThread/);
 });
 
+await test("pr-threads --batch records a GraphQL NOT_FOUND item as blocked and continues later items", async () => {
+  /** @param {string} repo */
+  const target = (repo = "acme/app") => ({
+    pullRequest: { number: 418, repository: { nameWithOwner: repo } },
+    root: { nodes: [{ id: "PRRC_root" }] },
+    latest: { nodes: [{ id: "PRRC_root" }] },
+  });
+  const result = await runThreads(
+    [
+      {
+        pullRequest: open(),
+        dispositionErrors: {
+          PRRT_missing: {
+            type: "NOT_FOUND",
+            message: "Could not resolve to a node with the global id of 'PRRT_missing'",
+          },
+        },
+        dispositions: { PRRT_ok: [target()] },
+      },
+    ],
+    {
+      args: ["--pr", "418", "--repo", "acme/app", "--batch", "$INPUT_FILE"],
+      inputFile: {
+        items: [
+          { id: "PRRT_missing", resolve: true },
+          { id: "PRRT_ok", resolve: true },
+        ],
+      },
+    },
+  );
+  assert.equal(result.code, 7, result.err);
+  const items = objects(parseObject(result.out).items);
+  assert.deepEqual(
+    items.map(({ status }) => status),
+    ["blocked", "ok"],
+  );
+  assert.match(stringValue(defined(items[0]).error), /PRRT_missing.*not found/i);
+  assert.equal(defined(items[1]).resolved, true);
+  const resolves = result.calls.filter(({ argv }) => argv.some((arg) => arg.includes("resolveReviewThread")));
+  assert.equal(resolves.length, 1);
+  assert.ok(defined(resolves[0]).argv.includes("threadId=PRRT_ok"));
+});
+
 await test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", async () => {
   const body = "## Plan\r\n\r\nUse `old`.\r\nKeep keep.\r\nTail 😀\r\n";
-  const pullRequest = open({ id: "PR_example", body });
+  const pullRequest = open({
+    id: "PR_example",
+    body,
+    url: "https://github.example.com/acme/app/pull/418",
+  });
   const args = ["--pr", "418", "--repo", "acme/app", "--patch-body", "-"];
   const result = await runThreads([{ pullRequest }], {
     args,
@@ -977,10 +1027,12 @@ await test("pr-threads --patch-body sends one literal ordered update only after 
       { oldText: "Use ", newText: "Run " },
       { oldText: "keep", newText: "keep $&", all: true },
     ],
+    subprocess: true,
   });
   assert.equal(result.code, 0, result.err);
   assert.deepEqual(result.gh, ["gh-work"]);
   assert.equal(result.calls.length, 2);
+  assert.match(result.out, /^updated: https:\/\/github\.example\.com\/acme\/app\/pull\/418$/m);
   assert.deepEqual(object(defined(result.calls[1]).input).variables, {
     id: pullRequest.id,
     body: "## Plan\r\n\r\nRun `$(whoami)`.\r\nKeep keep $&.\r\nTail 😀\r\n",
@@ -992,6 +1044,7 @@ await test("pr-threads --patch-body sends one literal ordered update only after 
         { oldText: "`old`", newText: "`new`" },
         { oldText, newText: "" },
       ],
+      subprocess: true,
     });
     assert.equal(refused.code, 64);
     assert.match(refused.err, /edit 2: oldText (was not found|matches more than once)/);
@@ -1004,6 +1057,7 @@ await test("pr-threads --patch-body treats null and empty PR descriptions as hav
     const result = await runThreads([{ pullRequest: open({ id: "PR_example", body }) }], {
       args: ["https://github.com/acme/app/pull/418", "--patch-body", "-"],
       input: [{ oldText: "null", newText: "This must not be written." }],
+      subprocess: true,
     });
     assert.equal(result.code, 64, result.err);
     assert.match(result.err, /edit 1: oldText was not found/);
@@ -1104,8 +1158,7 @@ await test("a commit whose CI has not started is never READY", async () => {
   assert.equal(forkDocsOnly.code, 0, forkDocsOnly.out);
   assert.equal(forkDocsOnly.lines[0], "READY");
 
-  // If the fork PR touched a matching path (or changed-file list is unavailable), stay UNKNOWN and name
-  // the missing PR association (plus --required-checks-only when required checks exist).
+  // A matching path requires a workflow run. Without the file list, the missing PR association leaves it UNKNOWN.
   const forkMatchedPath = await watch([
     {
       ...dispatched("success"),
@@ -1115,10 +1168,10 @@ await test("a commit whose CI has not started is never READY", async () => {
       branch: { protection: { enabled: true, required_status_checks: { contexts: ["build-check"] } } },
     },
   ]);
-  assert.equal(forkMatchedPath.code, 9, forkMatchedPath.out);
+  assert.equal(forkMatchedPath.code, 5, forkMatchedPath.out);
   assert.equal(
     forkMatchedPath.lines[0],
-    "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association; pass --required-checks-only to gate on required checks)",
+    "BLOCKED: not ready; waiting for: no run of 1 workflow (nix.yml); 1 required check not reported (build-check)",
   );
 
   const unassociatedNoFiles = await watch([{ ...dispatched("success"), runs: [ciRun("pull_request", "success", [])] }]);
@@ -1128,7 +1181,7 @@ await test("a commit whose CI has not started is never READY", async () => {
     "UNKNOWN: cannot tell whether env.yml, nix.yml were skipped by filters or have not started (workflow run lacks PR association)",
   );
 
-  // A matching extension under `paths` cannot prove the workflow was skipped.
+  // A matching extension under `paths` proves the workflow should have run.
   const forkGlobWorkflow = await watch([
     {
       ...dispatched("success"),
@@ -1141,11 +1194,8 @@ await test("a commit whose CI has not started is never READY", async () => {
       runs: [ciRun("pull_request", "success", [])],
     },
   ]);
-  assert.equal(forkGlobWorkflow.code, 9, forkGlobWorkflow.out);
-  assert.equal(
-    forkGlobWorkflow.lines[0],
-    "UNKNOWN: cannot tell whether js.yml was skipped by filters or has not started (workflow run lacks PR association)",
-  );
+  assert.equal(forkGlobWorkflow.code, 5, forkGlobWorkflow.out);
+  assert.equal(forkGlobWorkflow.lines[0], "BLOCKED: not ready; waiting for: no run of 1 workflow (js.yml)");
 
   // Retargeting a PR without changing head invalidates the cached changed-file list and blocks false READY.
   const multiBranchWorkflows = {
@@ -1179,12 +1229,12 @@ await test("a commit whose CI has not started is never READY", async () => {
         runs: [ciRun("pull_request", "success", [])],
       },
     ],
-    { args: ["--interval", "0.05"] },
+    { args: ["--interval", "0.05", "--timeout", "20"] },
   );
-  assert.equal(forkRetargeted.code, 9, forkRetargeted.out);
+  assert.equal(forkRetargeted.code, 5, forkRetargeted.out);
   assert.equal(
     verdict(forkRetargeted)[0],
-    "UNKNOWN: cannot tell whether nix.yml was skipped by filters or has not started (workflow run lacks PR association)",
+    "BLOCKED: timed out after 20 s; waiting for: no run of 1 workflow (nix.yml)",
   );
 
   // Under --once, a base move during READY confirmation exits 5 immediately instead of re-polling
@@ -2521,7 +2571,7 @@ await test("a stale test merge cannot supply workflows, but identical trees on b
   /** @type {[Poll, RegExp][]} */
   const changes = [
     [{ runs: [] }, /no run of 1 workflow \(ci.yml\)/],
-    [{ prFiles: [{ filename: "docs/change.md" }] }, /workflow run lacks PR association/],
+    [{ prFiles: [{ filename: "docs/change.md" }] }, /no run of 1 workflow \(docs.yml\)/],
     [
       {
         defaultHead: "default",
@@ -2545,6 +2595,9 @@ await test("a stale test merge cannot supply workflows, but identical trees on b
     { confirmMerge: merge("different", OLD) },
     { confirmMerge: merge("current") },
     { confirmMergeState: "UNKNOWN" },
+    { confirmState: "MERGED" },
+    { confirmIsDraft: true },
+    { confirmReviewDecision: "CHANGES_REQUESTED" },
   ]) {
     const moved = await watch([{ ...state, runs: [ciRun("pull_request")], ...change }]);
     assert.equal(moved.code, 5, moved.out);
@@ -2599,10 +2652,15 @@ await test("an advancing base preserves path skips only across an unchanged work
     assert.equal(ready.code, 0, ready.out);
     assert.ok(ready.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
   }
-  for (const filename of ["packages/coding-agent/package.json", "packages/durable/test/env-linux.ts"]) {
+  /** @type {[string, string][]} */
+  const matchingFiles = [
+    ["packages/coding-agent/package.json", "nix.yml"],
+    ["packages/durable/test/env-linux.ts", "env.yml"],
+  ];
+  for (const [filename, workflow] of matchingFiles) {
     const matching = await watch([{ ...state, prFiles: [{ filename }] }]);
-    assert.equal(matching.code, 9, matching.out);
-    assert.match(matching.lines[0], /workflow run lacks PR association/);
+    assert.equal(matching.code, 5, matching.out);
+    assert.match(matching.lines[0], new RegExp(`no run of 1 workflow \\(${workflow}\\)`));
   }
   const next = {
     ...state,
@@ -2864,6 +2922,71 @@ await test("an anchored paths-ignore list proves a skip only when every changed 
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });
 
+await test("a paths-only workflow with no run fetches PR files to prove whether it was skipped", async () => {
+  const state = {
+    pullRequest: open({ changedFiles: 1 }),
+    workflows: { "front.yml": "on:\n  pull_request:\n    paths: ['src/**']\n" },
+    checkRuns: reviewersPassed(),
+    runs: [],
+  };
+  const skipped = await watch([{ ...state, prFiles: [{ filename: "README.md" }] }]);
+  assert.equal(skipped.code, 0, skipped.out);
+  assert.ok(skipped.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
+  const needed = await watch([{ ...state, prFiles: [{ filename: "src/app.ts" }] }]);
+  assert.equal(needed.code, 5, needed.out);
+  assert.match(needed.lines[0], /no run of 1 workflow \(front\.yml\)/);
+});
+
+await test("a green PR run does not prove that a missing paths workflow was skipped", async () => {
+  const state = {
+    pullRequest: open({ changedFiles: 1 }),
+    workflows: {
+      "ci.yml": "on: pull_request\n",
+      "frontend.yml": "on:\n  pull_request:\n    paths: ['src/**']\n",
+    },
+    checkRuns: [...reviewersPassed(), check("build", "success", CI_SUITE)],
+    runs: [ciRun("pull_request")],
+  };
+  const needed = await watch([{ ...state, prFiles: [{ filename: "src/button.tsx" }] }]);
+  assert.equal(needed.code, 5, needed.out);
+  assert.match(needed.lines[0], /no run of 1 workflow \(frontend\.yml\)/);
+  const skipped = await watch([{ ...state, prFiles: [{ filename: "README.md" }] }]);
+  assert.equal(skipped.lines[0], "READY", skipped.out);
+  const unavailable = await watch([
+    { ...state, fail: { endpoint: "/pulls/418/files", status: 404, stderr: "gh: HTTP 404: Not Found" } },
+  ]);
+  assert.ok(unavailable.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
+  assert.equal(unavailable.lines[0], "READY", unavailable.out);
+});
+
+await test("a transient pullRequestFiles failure propagates instead of proving a path skip", async () => {
+  const state = {
+    pullRequest: open({ changedFiles: 1 }),
+    workflows: { "front.yml": "on:\n  pull_request:\n    paths: ['src/**']\n" },
+    checkRuns: reviewersPassed(),
+    runs: [],
+  };
+  for (const status of [401, 502]) {
+    const result = await watch(
+      [
+        {
+          ...state,
+          fail: {
+            endpoint: "/pulls/418/files",
+            status,
+            body: { message: status === 401 ? "Bad credentials" : "Bad Gateway" },
+            stderr: `gh: HTTP ${status}`,
+          },
+        },
+      ],
+      { args: ["--once"] },
+    );
+    assert.equal(result.code, 7, result.out);
+    assert.match(result.lines[0], /^BLOCKED: GitHub query failed/);
+    assert.equal(result.calls.filter(({ argv }) => defined(argv[1]).includes("/pulls/418/files")).length, 1);
+  }
+});
+
 await test("flow collections below on identify pull request events and filters", () => {
   /** @param {string} events */
   const classify = (events) =>
@@ -2887,7 +3010,7 @@ await test("flow collections below trigger keys preserve branch and path filters
    */
   const classify = (base, file) => classifyWorkflow({ event: "pull_request", text }, base, { changedFiles: [file] });
   assert.equal(classify("main", "README.md"), "never");
-  assert.equal(classify("main", "tools/build.js"), "filtered");
+  assert.equal(classify("main", "tools/build.js"), "always");
   assert.equal(classify("release", "src/index.js"), "never");
   const mapping = "on:\n  pull_request:\n    {branches: [main],\n     paths: ['src/**']}\n";
   assert.equal(classifyWorkflow({ event: "pull_request", text: mapping }, "release"), "never");
@@ -2932,6 +3055,14 @@ await test("Actions limits count files, not names; an old rename path alone cann
   assert.equal(await checkFileLimit(300, source, "github.example.com"), 5);
   assert.equal(await checkFileLimit(301, source, "github.example.com"), 9);
   assert.equal(await checkFileLimit(301, docs, "github.example.com"), 0);
+});
+
+await test("a positive path match requires a run only within the Actions file limit", () => {
+  const workflow = { event: "pull_request", text: "on:\n  pull_request:\n    paths: ['src/**']\n" };
+  const changedFiles = [...Array.from({ length: 300 }, (_, i) => `docs/${i}`), "src/app.ts"];
+  assert.equal(classifyWorkflow(workflow, "main", { changedFiles }), "filtered");
+  assert.equal(classifyWorkflow(workflow, "main", { changedFiles, pathLimit: 300 }), "filtered");
+  assert.equal(classifyWorkflow(workflow, "main", { changedFiles, pathLimit: 3000 }), "always");
 });
 
 await test("workflow triggers decide whether a push must start a run", async () => {
@@ -2984,6 +3115,21 @@ await test("workflow triggers decide whether a push must start a run", async () 
   for (const [text, kind] of triggers) {
     assert.equal(classify(text, "main"), kind, text);
   }
+
+  /** @param {string} text @param {string[] | null} changedFiles */
+  const classifyFiles = (text, changedFiles) =>
+    classifyWorkflow({ event: "pull_request", text }, "main", { changedFiles });
+  const pathsOnly = "on:\n  pull_request:\n    paths:\n      - 'src/**'\n";
+  assert.equal(classifyFiles(pathsOnly, ["src/index.ts"]), "always");
+  assert.equal(classifyFiles(pathsOnly, ["README.md"]), "never");
+  assert.equal(
+    classifyFiles("on:\n  pull_request:\n    paths:\n      - 'src/**'\n      - '!src/ignored.ts'\n", [
+      "src/ignored.ts",
+    ]),
+    "filtered",
+  );
+  assert.equal(classify("on:\n  pull_request:\n    branches: [main]\n", "main"), "always");
+  assert.equal(classify("on:\n  pull_request:\n    branches-ignore: [release]\n", "main"), "always");
 
   const unreadable = await watch([
     {
@@ -3063,6 +3209,136 @@ await test("--sha waits for the pushed commit before evaluating anything", async
   ]);
 
   assert.equal((await watch([{ pullRequest: open() }], { args: ["--sha", "zzzzzzz"] })).code, 64);
+});
+
+await test("watch-pr stops at the deadline before another poll and reports GraphQL details on the right host", async () => {
+  const pending = { pullRequest: open(), checkRuns: [...reviewersPassed(), check("CI", null)] };
+  const ready = { pullRequest: open(), checkRuns: [...reviewersPassed(), check("CI", "success")] };
+  const timed = await watch([pending, ready], { args: ["--timeout", "10"] });
+  assert.equal(timed.code, 5, timed.out);
+  assert.equal(verdict(timed)[0], "BLOCKED: timed out after 10 s; waiting for: 1 check pending");
+  assert.equal(timed.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads"))).length, 1);
+
+  const missing = await watch([{ pullRequest: open() }], {
+    args: ["--interval", "0.05"],
+    fail: {
+      stderr: "",
+      status: 200,
+      body: {
+        data: { repository: null },
+        errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node with the global id of 'PRRT_missing'" }],
+      },
+    },
+  });
+  assert.equal(missing.code, 7, missing.out);
+  assert.match(verdict(missing)[0], /Could not resolve to a node with the global id of 'PRRT_missing'/);
+
+  const mixed = await watch([{ pullRequest: open() }], {
+    args: ["--interval", "0.05"],
+    fail: {
+      stderr: "gh: HTTP 200 with GraphQL errors",
+      status: 200,
+      body: {
+        data: { repository: null },
+        errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node with the global id of 'PRRT_mixed'" }],
+      },
+    },
+  });
+  assert.equal(mixed.code, 7, mixed.out);
+  assert.match(
+    verdict(mixed)[0],
+    /gh: HTTP 200 with GraphQL errors \(Could not resolve to a node with the global id of 'PRRT_mixed'\)/,
+  );
+  const overlapping = await watch([{ pullRequest: open() }], {
+    args: ["--interval", "0.05"],
+    fail: {
+      stderr: "gh: Could not resolve to a node with the global id of 'PRRT_same'",
+      status: 200,
+      body: {
+        data: { repository: null },
+        errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node with the global id of 'PRRT_same'" }],
+      },
+    },
+  });
+  assert.equal(overlapping.code, 7, overlapping.out);
+  assert.doesNotMatch(verdict(overlapping)[0], /\(Could not resolve/);
+
+  const hostFailed = await watch([{ pullRequest: open() }], {
+    args: ["--once"],
+    env: { GH_HOST: "github.example.com" },
+    fail: { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } },
+  });
+  assert.equal(hostFailed.code, 7, hostFailed.out);
+  assert.ok(verdict(hostFailed).includes("pr: https://github.example.com/fitchmultz/pi/pull/418"), hostFailed.out);
+
+  const help = await watch([], { args: ["--help"] });
+  assert.equal(help.code, 0, help.err);
+  assert.match(help.out, /-h, --help/);
+});
+
+await test("a transient run-detail failure retries instead of treating the suite as unverified", async () => {
+  const ambiguous = ciRun("pull_request", "success", []);
+  const state = {
+    pullRequest: open({ changedFiles: 1 }),
+    workflows: { "ci.yml": "on:\n  pull_request:\n" },
+    checkRuns: [...reviewersPassed(), check("build", "success", CI_SUITE)],
+    runs: [ambiguous],
+    runDetails: { [ambiguous.id]: { ...ambiguous, pull_requests: [watchedPr] } },
+  };
+  const failed = {
+    ...state,
+    fail: {
+      endpoint: `actions/runs/${ambiguous.id}`,
+      status: 502,
+      stderr: "gh: HTTP 502: Bad Gateway",
+      body: { message: "Bad Gateway" },
+    },
+  };
+  const recovered = await watch([failed, state], { args: ["--interval", "0.05", "--timeout", "120"] });
+  assert.equal(recovered.code, 0, recovered.out);
+  assert.ok(recovered.lines.some((line) => /retry 1\/5: .*HTTP 502: Bad Gateway/.test(line)));
+  assert.equal(
+    recovered.calls.filter(({ argv }) => defined(argv[1]) === `repos/fitchmultz/pi/actions/runs/${ambiguous.id}`)
+      .length,
+    2,
+  );
+});
+
+await test("a newer unverified success cannot displace the PR's passing required check", async () => {
+  const state = sharedCommit("success", "success", []);
+  state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
+  const result = await watch([state]);
+  assert.equal(result.lines[0], "READY", result.out);
+});
+
+await test("a required check from an unverified workflow run does not satisfy the requirement", async () => {
+  const state = {
+    pullRequest: open(),
+    workflows: { "ci.yml": "on:\n  pull_request:\n" },
+    runs: [ciRun("pull_request", "success", [])],
+    checkRuns: [...reviewersPassed(), check("build", "success", CI_SUITE)],
+    rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }],
+  };
+  const result = await watch([state]);
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.lines[0], /1 required check not reported \(build\)/);
+});
+
+await test("an immediate head-move retry after READY confirmation resets the query failure backoff", async () => {
+  const ready = { pullRequest: open(), checkRuns: reviewersPassed() };
+  const moving = { ...ready, confirmHead: OLD };
+  const failed = { fail: { stderr: "gh: HTTP 502: Bad Gateway" } };
+  const result = await watch([failed, moving, failed, ready], {
+    args: ["--interval", "0.05", "--timeout", "120"],
+  });
+  assert.equal(result.code, 0, result.out);
+  assert.deepEqual(
+    result.lines.filter((line) => /retry \d\/5/.test(line)).map((line) => line.replace(/^\S+ /, "")),
+    [
+      "retry 1/5: gh-personal api graphql exited 1: gh: HTTP 502: Bad Gateway",
+      "retry 1/5: gh-personal api graphql exited 1: gh: HTTP 502: Bad Gateway",
+    ],
+  );
 });
 
 await test("GH_TOKEN and GITHUB_TOKEN are stripped before invoking the configured GitHub CLI", async () => {
@@ -3325,7 +3601,7 @@ await test("unresolved review threads show commit SHA (head vs older) and parsed
   );
   assert.ok(
     result.lines.includes(
-      `  app/rate.ts:210 @cursor [${OLD.slice(0, 7)} older, medium]: **Medium: Rate-limit wait floors on interval**`,
+      `  app/rate.ts:210 @cursor [${OLD.slice(0, 7)} older, outdated, medium]: **Medium: Rate-limit wait floors on interval**`,
     ),
     result.out,
   );
@@ -3432,10 +3708,16 @@ await test("pr-threads.mjs lists, replies to, and resolves threads using shared 
 
   // --reply + --resolve works without a PR number, preserves special shell characters in body-file,
   // and routes through gh-work.
+  const pullRequest = { number: 418, repository: { nameWithOwner: "acme/app" } };
+  const inline = { __typename: "PullRequestReviewThread", pullRequest };
+  const legacyThread = "MDIzOlB1bGxSZXF1ZXN0UmV2aWV3VGhyZWFkMQ==";
+  const legacyComment = "MDEyOklzc3VlQ29tbWVudDE=";
   const ownedPollState = {
     ...pollState,
     dispositions: {
-      PRRT_open_1: [{ pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" } } }],
+      PRRT_open_1: [inline],
+      [legacyThread]: [inline],
+      [legacyComment]: [{ __typename: "IssueComment", pullRequest }],
       PRRT_other_pr: [{ pullRequest: { number: 419, repository: { nameWithOwner: "acme/app" } } }],
       PRRT_other_repo: [{ pullRequest: { number: 418, repository: { nameWithOwner: "other/repo" } } }],
     },
@@ -3459,6 +3741,22 @@ await test("pr-threads.mjs lists, replies to, and resolves threads using shared 
     /^replied: PRRT_open_1 -> https:\/\/github\.com\/example\/repo\/pull\/418#discussion_r999001$/m,
   );
   assert.match(replied.out, /^resolved: PRRT_open_1$/m);
+
+  const repliedJson = await runThreads([ownedPollState], {
+    args: ["418", "--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "$BODY_FILE", "--list", "--json"],
+    bodyFileContent: replyText,
+  });
+  assert.equal(repliedJson.code, 0, repliedJson.err);
+  assert.equal(parseObject(repliedJson.out).unresolvedCount, 1);
+  assert.match(repliedJson.err, /^replied: PRRT_open_1 -> /m);
+
+  const stdinReply = await runThreads([ownedPollState], {
+    args: ["--repo", "acme/app", "--reply", "PRRT_open_1", "--body-file", "-"],
+    input: "Reply from stdin\n",
+    subprocess: true,
+  });
+  assert.equal(stdinReply.code, 0, stdinReply.err);
+  assert.ok(defined(stdinReply.calls[1]).argv.includes("body=Reply from stdin\n"));
 
   // Single-action --reply/--resolve refuses a target on a different PR or repository before mutating.
   const wrongPr = await runThreads([ownedPollState], {
@@ -3511,7 +3809,23 @@ await test("pr-threads.mjs lists, replies to, and resolves threads using shared 
   assert.equal(unconfirmed.code, 7);
   assert.match(unconfirmed.err, /did not confirm resolution/);
 
+  const legacy = await runThreads([ownedPollState], {
+    args: ["--repo", "acme/app", "--reply", legacyThread, "--body-file", "$BODY_FILE", "--resolve", legacyComment],
+    bodyFileContent: "Fixed",
+  });
+  assert.equal(legacy.code, 0, legacy.err);
+  assert.ok(defined(legacy.calls[0]).argv.some((arg) => arg.includes("__typename")));
+  assert.ok(defined(legacy.calls[2]).argv.includes(`threadId=${legacyThread}`));
+  assert.ok(defined(legacy.calls[3]).argv.includes(`subjectId=${legacyComment}`));
+  const invalidReply = await runThreads([ownedPollState], {
+    args: ["--repo", "acme/app", "--reply", legacyComment, "--body-file", "$BODY_FILE"],
+    bodyFileContent: "hi",
+  });
+  assert.equal(invalidReply.code, 7, invalidReply.err);
+  assert.equal(invalidReply.calls.length, 1, "must not reply to an issue comment");
+
   // Usage validation exits 64 without calling GitHub.
+  assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--resolve", " "] })).code, 64);
   assert.equal((await runThreads([], { args: ["--repo", "acme/app", "--reply", "PRRT_open_1"] })).code, 64);
   assert.equal(
     (await runThreads([], { args: ["--repo", "acme/app", "--body-file", "$BODY_FILE"], bodyFileContent: "hi" })).code,
@@ -3596,7 +3910,14 @@ await test("unaddressed PR conversation comments (Grok Bot flags and human revie
     [
       {
         ...baseState,
-        dispositions: { IC_grok_1: [{ pullRequest: { number: 418, repository: { nameWithOwner: "fitchmultz/pi" } } }] },
+        dispositions: {
+          IC_grok_1: [
+            {
+              __typename: "IssueComment",
+              pullRequest: { number: 418, repository: { nameWithOwner: "fitchmultz/pi" } },
+            },
+          ],
+        },
       },
     ],
     {

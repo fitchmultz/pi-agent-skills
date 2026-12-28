@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { login } from "./gh-client.mjs";
 import { runMatchesPrEvent } from "./github.mjs";
 import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
-import { GREPTILE_STATUS_MARKER, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
+import { GREPTILE_STATUS_MARKER, clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
 import { classifyWorkflow } from "./triggers.mjs";
 
 /**
@@ -88,7 +88,7 @@ import { classifyWorkflow } from "./triggers.mjs";
  * (pi packages/coding-agent/src/extensions/background-command/index.ts).
  */
 export const BLOCK_LINES = 20;
-export const BLOCK_BYTES = 2048;
+const BLOCK_BYTES = 2048;
 /** Characters of a review thread's first comment shown in the block. */
 const THREAD_EXCERPT = 200;
 
@@ -112,11 +112,6 @@ const short = (sha) => sha.slice(0, 7);
  * @param {string} noun
  */
 export const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-/**
- * @param {string} text
- * @param {number} max
- */
-export const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 /**
  * @param {readonly string[]} names
  * @param {number} [max]
@@ -163,35 +158,70 @@ export function matchesReviewerCheckName(check, ruleCheck, baseRef = null) {
 
 /**
  * @param {CheckItem} check
+ * @param {CheckItem} active
+ * @returns {boolean}
+ */
+function sameReviewerSource(check, active) {
+  return (
+    ((check.workflow === null || check.workflow.length === 0) &&
+      (active.workflow === null || active.workflow.length === 0) &&
+      check.app !== null &&
+      check.app.length > 0 &&
+      active.app === check.app) ||
+    (check.workflow !== null &&
+      check.workflow.length > 0 &&
+      active.workflow === check.workflow &&
+      check.suite !== active.suite)
+  );
+}
+
+/**
+ * @param {CheckItem} check
+ * @returns {boolean}
+ */
+function isSupersedableReviewerCheck(check) {
+  return (check.state === "failed" && check.detail === "cancelled") || check.state === "skipped";
+}
+
+/**
+ * @param {CheckItem} check
  * @param {readonly CheckItem[]} checks
  * @param {readonly string[]} reviewerChecks
  * @param {string | null} baseRef
  * @returns {boolean}
  */
-function isSupersededCancelledReviewerCheck(check, checks, reviewerChecks, baseRef) {
-  const oldBase = /^(.*) \((\S+)\)$/.exec(check.name);
-  if (!oldBase || oldBase[1] === undefined || oldBase[2] === undefined || oldBase[2] === baseRef) {
+function isSupersededReviewerDisposition(check, checks, reviewerChecks, baseRef) {
+  return isSupersedableReviewerCheck(check) && isSupersededReviewerCheck(check, checks, reviewerChecks, baseRef);
+}
+
+/**
+ * @param {CheckItem} check
+ * @param {readonly CheckItem[]} checks
+ * @param {readonly string[]} reviewerChecks
+ * @param {string | null} baseRef
+ * @returns {boolean}
+ */
+function isSupersededReviewerCheck(check, checks, reviewerChecks, baseRef) {
+  const suffixed = /^(.*) \((\S+)\)$/.exec(check.name);
+  const baseName = suffixed?.[1] ?? check.name;
+  const oldBase = suffixed?.[2];
+  if (oldBase === baseRef) {
     return false;
   }
-  const baseName = oldBase[1];
+  if (oldBase === undefined && (baseRef === null || baseRef.length === 0)) {
+    return false;
+  }
   return reviewerChecks.some(
     (ruleCheck) =>
       matchesReviewerCheckName({ ...check, name: baseName }, ruleCheck) &&
       checks.some(
         (active) =>
+          active.unverified !== true &&
           matchesReviewerCheckName(active, ruleCheck, baseRef) &&
           typeof active.id === "number" &&
           typeof check.id === "number" &&
           active.id > check.id &&
-          (((check.workflow === null || check.workflow.length === 0) &&
-            (active.workflow === null || active.workflow.length === 0) &&
-            check.app !== null &&
-            check.app.length > 0 &&
-            active.app === check.app) ||
-            (check.workflow !== null &&
-              check.workflow.length > 0 &&
-              active.workflow === check.workflow &&
-              check.suite !== active.suite)),
+          sameReviewerSource(check, active),
       ),
   );
 }
@@ -243,6 +273,7 @@ export function partitionChecks(
   checks,
   { required = [], reviewerChecks = [], optionalChecks = [], baseRef = null, requiredChecksOnly = false } = {},
 ) {
+  const requiredSet = new Set(required);
   const protectedSet = new Set([...required, ...expandReviewerCheckNames(reviewerChecks, baseRef)]);
   const optionalSet = new Set(optionalChecks);
   const allowAllNonRequired = requiredChecksOnly && required.length > 0;
@@ -253,7 +284,7 @@ export function partitionChecks(
     const isOptional = !isProtected && (allowAllNonRequired || matchesCheckName(check, optionalSet));
     const isCancelled = check.state === "failed" && check.detail === "cancelled";
     const superseded =
-      !isProtected && isCancelled && isSupersededCancelledReviewerCheck(check, checks, reviewerChecks, baseRef);
+      !matchesCheckName(check, requiredSet) && isSupersededReviewerDisposition(check, checks, reviewerChecks, baseRef);
     pushCheckBucket(check, buckets, isOptional, isCancelled, superseded);
   }
   return buckets;
@@ -309,14 +340,15 @@ function classifyExpectedFile(file, expected, runs, prNumber, baseRef, diff) {
     expected.missingWorkflows.push(name);
   } else if (kind === "unreadable") {
     expected.unreadable.push(name);
-  } else if (
-    kind === "undetermined" ||
-    !runs.some((run) => run.event === file.event && runMatchesPrEvent(run, { prNumber, baseRef }))
-  ) {
-    expected.undetermined.push(name);
-    if (kind === "undetermined") {
-      expected.needsPathProof = true;
+  } else {
+    expected.needsPathProof ||= diff === undefined;
+    if (
+      kind === "filtered" &&
+      runs.some((run) => run.event === file.event && runMatchesPrEvent(run, { prNumber, baseRef }))
+    ) {
+      return;
     }
+    expected.undetermined.push(name);
     if (
       runs.some((run) => run.event === file.event && (run.pullRequests === undefined || run.pullRequests.length === 0))
     ) {
@@ -355,7 +387,11 @@ export function expectedChecks({ files, baseRef = "", prNumber = null, runs = []
   for (const file of files) {
     classifyExpectedFile(file, expected, runs, prNumber, baseRef, diff);
   }
-  expected.missingRequired = required.filter((name) => !checks.some((check) => check.name === name));
+  const verifiedChecks = checks.filter((check) => check.unverified !== true);
+  expected.missingRequired = required.filter((name) => {
+    const names = new Set([name]);
+    return !verifiedChecks.some((check) => matchesCheckName(check, names));
+  });
   return expected;
 }
 
@@ -413,10 +449,17 @@ function pendingOrTimedOut(rule, pendingReason, head, elapsedOnHead, isDraft) {
  * @param {string | null} baseRef
  * @param {number} elapsedOnHead
  * @param {boolean} isDraft
+ * @param {readonly string[]} required
  * @returns {ReviewerState}
  */
-function evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft) {
-  const matching = checks.filter((check) => matchesReviewerCheckName(check, rule.check, baseRef));
+function evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft, required) {
+  const requiredSet = new Set(required);
+  const matching = checks.filter(
+    (check) =>
+      check.unverified !== true &&
+      matchesReviewerCheckName(check, rule.check, baseRef) &&
+      !(!matchesCheckName(check, requiredSet) && isSupersededReviewerDisposition(check, checks, [rule.check], baseRef)),
+  );
   const on = `on ${short(head)}`;
   if (matching.length === 0) {
     return pendingOrTimedOut(rule, `not started ${on}`, head, elapsedOnHead, isDraft);
@@ -515,13 +558,17 @@ function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
  *   texts: readonly ReviewText[],
  *   elapsedOnHead?: number | undefined,
  *   isDraft?: boolean | undefined,
+ *   required?: readonly string[] | undefined,
  * }} context
  * @returns {ReviewerState[]}
  */
-export function reviewerStates(rules, { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false }) {
+export function reviewerStates(
+  rules,
+  { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false, required = [] },
+) {
   return rules.map((rule) =>
     rule.check !== undefined
-      ? evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft)
+      ? evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft, required)
       : evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft),
   );
 }
@@ -745,15 +792,6 @@ function settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithou
   return { kind: "ready", exitCode: EXIT.ready };
 }
 
-/**
- * @param {PrFacts} facts
- * @param {CheckBuckets} buckets
- * @param {ExpectedChecks} expected
- * @param {readonly ReviewerState[]} reviewers
- * @param {readonly ReviewerRule[]} reviewerRules
- * @param {boolean} requiredChecksOnly
- * @returns {WaitingOutcome | null}
- */
 /**
  * @param {readonly CheckItem[]} pendingChecks
  * @param {(check: { name: string, workflow: string | null }) => ReviewerState[]} matchingReviewers
@@ -1063,32 +1101,6 @@ export function formatBoundedBlock(top, parts, { order = parts, bottom = [] } = 
 }
 
 /**
- * The data shared by the human verdict and `watch-pr --once --json`.
- * @param {{
- *   facts: PrFacts,
- *   startHead: string | null,
- *   confirmedHead?: string | null | undefined,
- *   buckets?: CheckBuckets | undefined,
- *   failedQueueChecks?: readonly CheckItem[] | undefined,
- *   expected?: ExpectedChecks | undefined,
- *   reviewers?: readonly ReviewerState[] | undefined,
- *   mergeWithoutApproval?: boolean | undefined,
- *   threads?: ThreadPartition | undefined,
- *   unaddressedComments?: readonly IssueComment[] | undefined,
- *   requiredChecksOnly?: boolean | undefined,
- * }} view
- * @param {SettledOutcome} outcome
- * @returns {VerdictFields}
- */
-/**
- * @param {readonly ReviewerState[]} reviewers
- * @returns {VerdictFields["reviewers"]}
- */
-function copyReviewers(reviewers) {
-  return [...reviewers];
-}
-
-/**
  * @param {VerdictFields} fields
  * @param {{
  *   confirmedHead: string | null,
@@ -1108,7 +1120,7 @@ function openOptionalFields(fields, opt) {
     next.expected = opt.expected;
   }
   if (opt.reviewers !== undefined) {
-    next.reviewers = copyReviewers(opt.reviewers);
+    next.reviewers = [...opt.reviewers];
   }
   if (opt.threads !== undefined) {
     next.threads = opt.threads;

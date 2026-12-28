@@ -55,6 +55,10 @@ const { builtInPlugin, ids, owner, ROOT_CONVERSATION, TEST_MODEL_PROVIDER, testH
 const { envPathsOn, fauxAssistantMessage } = await import("@earendil-works/pi-roam/v1/worker");
 const { Expansion } = await import("@earendil-works/pi-roam/v1/worker/mentions");
 hook.deregister();
+const hasPluginSkills = "PluginSkills" in promptApi;
+if (host === "fork") {
+  assert.equal(hasPluginSkills, true, "Fitch Pi Roam must provide PluginSkills");
+}
 
 using workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
 const home = join(workspace.path, "home");
@@ -139,8 +143,11 @@ function mentionWorker(held) {
   return worker;
 }
 
-await test("Roam ignores coding-agent packages under ~/.pi/agent", async (t) => {
+await test("Roam ignores coding-agent packages and skills under ~/.pi/agent", async (t) => {
   t.diagnostic(JSON.stringify({ host, roamDir, roamVersion }));
+  const codingAgentSkill = join(agent, "skills", "coding-agent-only", "SKILL.md");
+  mkdirSync(dirname(codingAgentSkill), { recursive: true });
+  writeFileSync(codingAgentSkill, "---\nname: coding-agent-only\ndescription: Not a Roam skill\n---\n");
   const found = await foundSkills(location, ctx);
   assert.deepEqual(found.skills, []);
   assert.deepEqual(found.skipped, []);
@@ -155,10 +162,9 @@ await test("the packed Roam export supplies the full bundle without a Roam peer 
   const files = bundle.flatMap((skill) => skill.files ?? []);
   assert.equal(files.length, 93);
   assert.equal(files.filter(({ content }) => content instanceof Uint8Array).length, 8);
-  assert.equal("PluginSkills" in promptApi, host === "fork");
 });
 
-if (!("PluginSkills" in promptApi)) {
+if (!hasPluginSkills) {
   for (const kind of /** @type {const} */ (["server", "worker"])) {
     await test(`Roam without PluginSkills loads the packed ${kind} facet as a no-op`, async () => {
       // testPlugin runs Chord's discoverPlugins, buildFacet, evaluateFacet, and
@@ -390,9 +396,10 @@ function checkMaterialized(uploads) {
   return paths;
 }
 
-await test("the packaged installer makes all skills available on Roam's execution machine", async () => {
-  execFileSync(process.execPath, [join(packed, "scripts/install-roam-skills.mjs"), "--target", target], {
+await test("the packaged installer's default target makes all skills available on Roam's execution machine", async () => {
+  execFileSync(process.execPath, [join(packed, "scripts/install-roam-skills.mjs")], {
     cwd: folder,
+    env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   const found = await foundSkills(location, ctx);
   assert.deepEqual(found.skipped, []);

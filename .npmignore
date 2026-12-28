@@ -16,6 +16,10 @@ test-support/
 AGENTS.md
 /evals/
 /.eval-results/
+/renovate.json
+*.tgz
+__pycache__/
+*.pyc
 skills/*/evals/
 skills/*/tests/
 skills/*/scripts/self-test.*

@@ -17,7 +17,8 @@ export function isRuntimeSkillFile(relPath) {
   return (
     base !== ".DS_Store" &&
     !base.endsWith(".tgz") &&
-    !/(?:^|\/)node_modules(?:\/|$)/.test(path) &&
+    !base.endsWith(".pyc") &&
+    !/(?:^|\/)(?:node_modules|__pycache__)(?:\/|$)/.test(path) &&
     !/^(?:evals|tests)(?:\/|$)/.test(path) &&
     !/^(?:assets|scripts)\/tsconfig\.json$/.test(path) &&
     !/^scripts\/(?:self-test\.[^/]+|test_[^/]+|[^/]+\.test\.[^/]+)$/.test(path)
@@ -177,7 +178,13 @@ export function loadPluginSkillsFromDir(skillsDir) {
     if (!skill.stat.isFile()) {
       throw new Error(`Expected a regular SKILL.md in ${dir.path}`);
     }
-    const text = utf8.decode(readFileSync(skill.path));
+    const bytes = readFileSync(skill.path);
+    let text;
+    try {
+      text = utf8.decode(bytes);
+    } catch (error) {
+      throw new Error(`Invalid UTF-8 in ${skill.path}`, { cause: error });
+    }
     const files = companionFiles(dir.path, entries);
     skills.push({ id, text, ...(files.length > 0 ? { files } : {}) });
   }

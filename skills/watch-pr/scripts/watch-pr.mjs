@@ -108,6 +108,7 @@ Waits until the pull request is ready to merge or blocked. The last output is th
                           (requires branch protection or rulesets to declare required checks)
   --once                  print the current verdict and exit; multiple PRs print one line each
   --json                  with --once, print a verdict object (array for multiple PRs)
+  -h, --help              show this help and exit
 
 Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
 4 failed checks, 5 still waiting (timeout, --once, or --sha not reached / absent on GitHub), 6 draft,
@@ -118,10 +119,33 @@ reviewer did not sign off, 9 unknown, 64 usage.
 class UsageError extends Error {}
 
 /**
- * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<WatchOptions | null>}
+ * @param {DiffIdentity} current
+ * @param {PrFacts} facts
+ * @returns {string | null}
  */
+function changedIdentityReason(current, facts) {
+  if (current.state !== facts.state) {
+    return "PR state changed during the read";
+  }
+  if (current.isDraft !== facts.isDraft) {
+    return "PR draft state changed during the read";
+  }
+  if (current.mergeState !== facts.mergeState) {
+    return "PR merge state changed during the read";
+  }
+  if (current.reviewDecision !== undefined && current.reviewDecision !== facts.reviewDecision) {
+    return "PR review decision changed during the read";
+  }
+  if (
+    current.baseRef !== facts.baseRef ||
+    current.baseHead !== facts.baseHead ||
+    current.baseSnapshot !== facts.baseSnapshot
+  ) {
+    return "PR base changed during the read";
+  }
+  return null;
+}
+
 /**
  * @param {readonly string[]} argv
  */
@@ -148,11 +172,6 @@ function parseWatchArgs(argv) {
   }
 }
 
-/**
- * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<WatchOptions | null>}
- */
 /**
  * @param {string | undefined} rawSha
  * @param {NodeJS.ProcessEnv} env
@@ -319,17 +338,6 @@ function cachedRead(cache, key, read) {
 }
 
 /**
- * @param {PrTarget} pr
- * @param {WatchOptions} options
- * @param {{
- *   settingsPath: string,
- *   settings: RepoSettings,
- *   env: NodeJS.ProcessEnv,
- *   clientFor: (executable: string, host: string | undefined) => GhClient,
- * }} context
- * @returns {Promise<WatchResult>}
- */
-/**
  * @param {{
  *   activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null,
  *   facts: PrFacts,
@@ -445,6 +453,10 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
   const prChangedFiles = new Map();
   /** @type {Map<string, number>} */
   const headFirstSeenAt = new Map();
+  /** @type {{ view: ObservationView, waiting: string[], expectedHead?: string | undefined } | null} */
+  let lastWaiting = null;
+  /** @returns {{ view: ObservationView, waiting: string[], expectedHead?: string | undefined } | null} */
+  const getLastWaiting = () => lastWaiting;
   /** @type {{ startHead: string | null, initialObservedHead: string | null, supersededShaMove: { from: string, to: string } | null, activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null, headReached: boolean, checkedMissingCommit: boolean }} */
   const tracker = {
     startHead: null,
@@ -545,6 +557,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       texts,
       elapsedOnHead,
       isDraft: facts.isDraft,
+      required,
     });
     return view;
   }
@@ -618,11 +631,16 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       checks,
     };
     let nextExpected = expectedChecks(inputs);
-    if (nextExpected.needsPathProof || nextExpected.unassociatedUndetermined) {
+    if (nextExpected.needsPathProof) {
       const diffKey = `${facts.baseRef}\0${facts.baseHead ?? ""}\0${facts.baseSnapshot ?? ""}\0${facts.head}\0${String(facts.changedFilesCount)}`;
-      const diff = await cachedRead(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts)).catch(
-        () => null,
-      );
+      let diff = null;
+      try {
+        diff = await cachedRead(prChangedFiles, diffKey, () => github.pullRequestFiles(pr, facts));
+      } catch (error) {
+        if (!(error instanceof QueryError && (error.notFound || error.status === 404))) {
+          throw error;
+        }
+      }
       if (diff !== null) {
         nextExpected = expectedChecks(inputs, diff);
       }
@@ -649,7 +667,9 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
    * @returns {WatchResult}
    */
   function queryBlocked(exitCode, reason) {
-    const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+    const envHost = (env.GH_HOST ?? "").trim();
+    const host = pr.host ?? (envHost.length > 0 ? envHost : "github.com");
+    const url = `https://${host}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
     const verdict = `BLOCKED: ${reason}`;
     return {
       fields: { kind: "blocked", exitCode, reason, verdict, pr: url, githubCli: { executable, source } },
@@ -668,12 +688,9 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       }
       return { kind: "waiting", waiting: ["PR head changed during the read"] };
     }
-    if (
-      current.baseRef !== view.facts.baseRef ||
-      current.baseHead !== view.facts.baseHead ||
-      current.baseSnapshot !== view.facts.baseSnapshot
-    ) {
-      return { kind: "waiting", waiting: ["PR base changed during the read"] };
+    const identityReason = changedIdentityReason(current, view.facts);
+    if (identityReason !== null) {
+      return { kind: "waiting", waiting: [identityReason] };
     }
     if (
       workflowRefs &&
@@ -741,6 +758,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       const fields = { ...verdictFields(view, outcome), expectedHead: requestedSha };
       return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
     }
+    lastWaiting = { view, waiting: [reason], expectedHead: requestedSha };
     logProgress(`waiting for ${reason}`);
     return null;
   }
@@ -760,6 +778,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       const fields = verdictFields(view, outcome);
       return { done: true, result: { fields, text: render(fields, view) } };
     }
+    lastWaiting = { view, waiting: outcome.waiting };
     logProgress(`waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`);
     let wake = nextPollAt(elapsed(), interval);
     if (outcome.onlyTimedWaits === true) {
@@ -802,6 +821,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
         !once &&
         !timedOut()
       ) {
+        backoff.reset();
         return { done: false, wake: -1 };
       }
     }
@@ -839,10 +859,24 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
     }
     log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
     await sleep();
+    if (timedOut()) {
+      return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; GitHub query failed: ${error.message}`);
+    }
     return null;
   }
 
   for (;;) {
+    const waiting = getLastWaiting();
+    if (timedOut() && waiting !== null) {
+      const outcome = stillWaiting(waiting.waiting, `timed out after ${timeout} s`);
+      const fields = {
+        ...verdictFields(waiting.view, outcome),
+        ...(waiting.expectedHead !== undefined ? { expectedHead: waiting.expectedHead } : {}),
+      };
+      const text =
+        waiting.expectedHead !== undefined ? `${fields.verdict}\npr: ${fields.pr}\n` : render(fields, waiting.view);
+      return { fields, text };
+    }
     try {
       const step = await runOnePoll();
       if (step.done) {

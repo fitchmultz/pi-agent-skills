@@ -1,12 +1,12 @@
 # Anomaly Detection
 
-Use this reference when tuning visual analysis thresholds or building stream watchers.
+Use this reference when tuning `analyze-video.py` thresholds or building stream watchers. It distinguishes what the bundled analyzer implements from background guidance that remains manual.
 
-## Core detectors
+## Implemented core detectors
 
 ### Blank frame
 
-A frame is suspicious if it is nearly all white or black:
+Implemented in `analyze-video.py`. A sampled frame is suspicious if it is nearly all white or black:
 
 ```text
 grayscale stddev < 3
@@ -14,11 +14,11 @@ and mean > 245  -> white blank
 or  mean < 10   -> black blank
 ```
 
-Raise severity if it occurs after initial load, after a click, during streaming, or between two normal frames.
+Raise severity if it occurs after initial load, after a click, during streaming, or between two normal frames. Leading blank samples are suppressed only during a 1.5-second warmup grace window; an all-blank recording still reports blank anomalies (the 0.75-second dedup window still applies, so not every sample is listed), and a longer stuck blank screen is flagged.
 
 ### Major visual delta
 
-Compare sampled frame `N` with frame `N-1` after resizing to a smaller analysis width.
+Implemented in `analyze-video.py`. Compare sampled frame `N` with frame `N-1` after resizing to a smaller analysis width.
 
 ```text
 changed_ratio = pixels where abs(gray_N - gray_prev) > 30 / total pixels
@@ -29,26 +29,27 @@ Major deltas are hints, not bugs. They become findings when unexpected for the s
 
 ### Flicker / A-B-A pattern
 
-A possible flicker exists when:
+Implemented in `analyze-video.py` as a changed-pixel check:
 
 ```text
-diff(N, N-1) is high
-and diff(N-1, N-2) is high
-and diff(N, N-2) is low
+changed_ratio(N, N-1) > 10%   (adjacent frame differs)
+two_back_ratio(N, N-2) < 2%   (frame resembles two frames ago)
 ```
 
-Default:
+This catches one-frame overlays, empty-state flashes, and popover jumps. The analyzer does not separately require `diff(N-1, N-2)` to be high.
 
-```text
-adjacent changed_ratio > 10%
-two-back changed_ratio < 2%
-```
+### Anomaly selection and timing
 
-This catches one-frame overlays, empty-state flashes, and popover jumps.
+- Anomalies are deduplicated within ~0.75-second windows, keeping the highest score per window.
+- The top `--max-anomalies` are selected by score before being sorted chronologically, so late high-severity blank frames are not dropped.
+- Frame timestamps use actual `ffprobe` PTS when available (and the achieved FPS is reported); otherwise the analyzer falls back to OpenCV frame time and handles invalid or negative WebM frame counts by using decoded frames and elapsed time.
+- Nearest action matching incorporates a sync row’s `video_t` offset and ignores `sync` rows themselves.
+
+## Guidance not implemented as mechanical detectors
 
 ### Freeze / no-op after action
 
-Requires action timestamps. Flag when a user action is followed by:
+Not implemented in `analyze-video.py`; it only attaches the nearest action marker to a visual anomaly. Investigating a suspected dead button requires action markers plus console, network, accessibility/DOM, or trace evidence:
 
 ```text
 visual delta < 1%
@@ -58,11 +59,9 @@ no console event
 for > 800 ms
 ```
 
-This catches dead buttons and missed clicks.
-
 ### Layout jump
 
-Best signal is browser-side `layout-shift` or Long Animation Frame attribution. Visual fallback:
+Not implemented as a visual detector in `analyze-video.py`. The browser observer accumulates standard CLS session windows (1s gap, 5s maximum window) from `layout-shift` entries, and Long Animation Frame attribution can identify the source. Visual fallback remains manual:
 
 - large changed region mostly vertical/horizontal movement
 - text blocks remain visually similar but move by many pixels
@@ -70,13 +69,9 @@ Best signal is browser-side `layout-shift` or Long Animation Frame attribution. 
 
 ## Contact sheets
 
-Use contact sheets for whole-run review:
-
-- 1 fps for overview
-- 2 fps for moderate interaction
-- 6-15 fps for suspicious windows
-
-Always burn timestamps into contact sheets so evidence can map back to video.
+- `analyze-video.py` contact sheets burn `HH:MM:SS.mmm` timestamps into each tile.
+- `vfr.py contact-sheet` emits untimestamped 2 FPS 4x4 ffmpeg tiles. Tile order is chronological; use action markers, tile order, or analyzer sheets when exact timestamps matter.
+- Use 1 fps for overview, 2 fps for moderate interaction, and 6-15 fps for suspicious windows.
 
 ## High-value transient issues
 
@@ -131,8 +126,9 @@ ffmpeg -hide_banner -y -ss 00:00:18 -to 00:00:22 -i "$VIDEO" \
   -vf "fps=12,scale=1280:-1" "$RUN/frames/suspect_%06d.jpg"
 ```
 
-OCR a candidate frame:
+OCR a candidate frame (anomaly keyframes use `<ms>ms` in the filename; create the output directory first):
 
 ```bash
-tesseract "$RUN/keyframes/VIS-001.during.jpg" stdout > "$RUN/ocr/VIS-001.txt" 2>/dev/null || true
+mkdir -p "$RUN/ocr"
+tesseract "$RUN/keyframes/VIS-001.<ms>ms.during.jpg" stdout > "$RUN/ocr/VIS-001.txt"
 ```

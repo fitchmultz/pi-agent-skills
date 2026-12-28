@@ -47,11 +47,50 @@ const exec = promisify(execFile);
 export class DepotError extends Error {}
 
 /**
+ * Depot repository names are `owner/repo` or `<forge>/owner/repo`; only GitHub maps to GitHub checks.
+ * @param {string | undefined} value
+ * @returns {import("./repo-config.mjs").RepoRef | null}
+ */
+export function depotGitHubRepo(value) {
+  if (value === undefined) {
+    return null;
+  }
+  const parts = value.split("/");
+  let owner;
+  let repo;
+  if (parts.length === 2) {
+    [owner, repo] = parts;
+  } else if (parts.length === 3 && parts[0] === "gh") {
+    [, owner, repo] = parts;
+  } else {
+    return null;
+  }
+  if (owner === undefined || owner.length === 0 || repo === undefined || repo.length === 0) {
+    return null;
+  }
+  return { owner, repo };
+}
+
+/**
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
  */
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Depot is not a GitHub CLI; strip ambient GitHub credentials like the GitHub helpers.
+ * @param {NodeJS.ProcessEnv} [baseEnv]
+ * @returns {NodeJS.ProcessEnv}
+ */
+function depotEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  delete env.GH_ENTERPRISE_TOKEN;
+  delete env.GITHUB_ENTERPRISE_TOKEN;
+  return env;
 }
 
 /**
@@ -136,7 +175,7 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
   /** @type {string} */
   let stdout;
   try {
-    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs }));
+    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer: Infinity, env: depotEnv() }));
   } catch (error) {
     const detail = formatExecDetail(error, timeoutMs);
     throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0] ?? ""}`, { cause: error });
@@ -196,15 +235,22 @@ export async function depotStatus(org, runId) {
 /**
  * @param {DepotStatus} status
  * @param {string | null} workflowId
+ * @returns {DepotWorkflow[]}
+ */
+function workflowsFor(status, workflowId) {
+  return workflowId !== null && workflowId.length > 0
+    ? status.workflows.filter((workflow) => workflow.workflow_id === workflowId)
+    : status.workflows;
+}
+
+/**
+ * @param {DepotStatus} status
+ * @param {DepotWorkflow[]} workflows
  * @param {string} jobId
  * @param {string | null} attemptId
  * @returns {{ workflows: DepotWorkflow[], status: string, attempt: DepotAttempt | null }}
  */
-function selectDepotJob(status, workflowId, jobId, attemptId) {
-  const workflows =
-    workflowId !== null && workflowId.length > 0
-      ? status.workflows.filter((workflow) => workflow.workflow_id === workflowId)
-      : status.workflows;
+function selectDepotJob(status, workflows, jobId, attemptId) {
   const hasAttempt = attemptId !== null && attemptId.length > 0;
   for (const workflow of workflows) {
     const job = workflow.jobs.find((entry) => entry.job_id === jobId);
@@ -228,9 +274,7 @@ function selectDepotJob(status, workflowId, jobId, attemptId) {
  */
 export function selectDepotTarget(status, { workflowId, jobId, attemptId }) {
   const hasWorkflow = workflowId !== null && workflowId.length > 0;
-  const workflows = hasWorkflow
-    ? status.workflows.filter((workflow) => workflow.workflow_id === workflowId)
-    : status.workflows;
+  const workflows = workflowsFor(status, workflowId);
   if (hasWorkflow && workflows.length === 0) {
     throw new DepotError(`Depot run ${status.run_id} does not contain workflow ${workflowId}`);
   }
@@ -238,5 +282,5 @@ export function selectDepotTarget(status, { workflowId, jobId, attemptId }) {
     const first = workflows[0];
     return { workflows, status: hasWorkflow && first !== undefined ? first.status : status.status, attempt: null };
   }
-  return selectDepotJob(status, workflowId, jobId, attemptId);
+  return selectDepotJob(status, workflows, jobId, attemptId);
 }

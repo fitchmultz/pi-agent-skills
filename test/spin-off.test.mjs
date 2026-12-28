@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -41,6 +50,7 @@ function fixture(t) {
   writeFileSync(source, journal);
   /** @type {Record<string, string>} */
   const env = { HOME: cwd, USERPROFILE: cwd, PATH: cwd, PI_SESSION_FILE: source, PI_SESSION_ID: "original" };
+  writeFileSync(join(cwd, "pi"), `#!${process.execPath}\n`, { mode: 0o755 });
   writeFileSync(
     join(cwd, "tmux"),
     `#!${process.execPath}
@@ -67,11 +77,15 @@ function fixture(t) {
     };
   `,
   );
-  function run() {
-    const result = spawnSync(process.execPath, ["--import", transport, script, name, cwd], {
+  /**
+   * @param {string[]} [args]
+   * @param {string} [input]
+   */
+  function run(args = [name, cwd], input = directive) {
+    const result = spawnSync(process.execPath, ["--import", transport, script, ...args], {
       cwd,
       env,
-      input: directive,
+      input,
       encoding: "utf8",
       timeout: 15000,
     });
@@ -114,16 +128,12 @@ await test(
     assert(tmux.includes("-dP"));
     assert(!tmux.includes("-t"));
     assert(tmux.includes(`PI_CODING_AGENT_DIR=${env.PI_CODING_AGENT_DIR}`));
-    for (const key of [
-      "PI_INTERCOM_PARENT_SESSION_ID",
-      "PI_INTERCOM_ROOT_SESSION_ID",
-      "PI_SESSION_FILE",
-      "PI_SESSION_ID",
-    ]) {
+    for (const key of ["PI_SESSION_FILE", "PI_SESSION_ID"]) {
       assert.equal(tmux[tmux.indexOf(key) - 1], "-u");
     }
-    assert.deepEqual(tmux.slice(tmux.indexOf("pi"), -1), [
-      "pi",
+    const piPath = join(cwd, "pi");
+    assert.deepEqual(tmux.slice(tmux.indexOf(piPath), -1), [
+      piPath,
       "--fork",
       source,
       "--name",
@@ -135,6 +145,7 @@ await test(
     assert.equal(receipt.cwd, cwd);
     const lastArg = tmux.at(-1);
     assert.ok(lastArg !== undefined && lastArg.endsWith(`${directive.slice(0, -1)}\\;`));
+    assert.match(lastArg, /source session \(original\)/);
   },
 );
 
@@ -142,9 +153,13 @@ await test(
   "PocketMux links only the exact new identity, name and directory; a live pane does not prove ownership",
   unix,
   (t) => {
-    const { cwd, run } = fixture(t);
+    const { cwd, run, env } = fixture(t);
     mkdirSync(join(cwd, ".config/pocketmux"), { recursive: true });
-    writeFileSync(join(cwd, ".config/pocketmux/desktop.json"), '{"serverUrl":"https://mux.example/"}');
+    writeFileSync(join(cwd, ".config/pocketmux/desktop.json"), '{"serverUrl":"https://home.example/"}');
+    const configHome = join(cwd, "xdg-config");
+    mkdirSync(join(configHome, "pocketmux"), { recursive: true });
+    writeFileSync(join(configHome, "pocketmux/desktop.json"), '{"serverUrl":"https://mux.example/"}');
+    env.XDG_CONFIG_HOME = configHome;
     const { status, stderr, stdout, tmux, request } = run();
     assert.equal(status, 0, stderr);
     assert.ok(tmux !== null, "tmux should have been invoked");
@@ -192,4 +207,86 @@ await test("a mismatched source journal stops before launch", (t) => {
   assert.match(result.stderr, /PI_SESSION_ID/);
   assert.equal(result.request, null);
   assert.equal(result.tmux, null);
+});
+
+await test("leaked tmux runtime env is cleared and current model settings are forwarded via flags", unix, (t) => {
+  const { cwd, run, env } = fixture(t);
+  const envOut = join(cwd, "pi-env.json");
+  writeFileSync(
+    join(cwd, "pi"),
+    `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(envOut)}, JSON.stringify(process.env));\n`,
+    { mode: 0o755 },
+  );
+  env.PI_PACKAGE_DIR = "/stale/package";
+  env.PI_PROVIDER = "fireworks";
+  env.PI_MODEL = "fireworks/model";
+  env.PI_REASONING_LEVEL = "high";
+  env.PI_CODING_AGENT_DIR = join(cwd, "profile");
+  env.PI_INTERCOM_CUSTOM = "stale-child";
+  const { status, stderr, tmux } = run();
+  assert.equal(status, 0, stderr);
+  assert.ok(tmux !== null);
+  const shIndex = tmux.indexOf("sh");
+  assert.ok(shIndex > 0);
+  const shellScript = tmux[shIndex + 2];
+  assert.ok(shellScript !== undefined);
+  const piIndex = tmux.indexOf(join(cwd, "pi"));
+  const piArgs = tmux.slice(piIndex, -1);
+  /** @type {Array<[string, string]>} */
+  const forwardedFlags = [
+    ["--provider", "fireworks"],
+    ["--model", "fireworks/model"],
+    ["--thinking", "high"],
+  ];
+  for (const [flag, value] of forwardedFlags) {
+    assert.ok(piArgs.includes(flag), `missing ${flag}`);
+    assert.equal(piArgs[piArgs.indexOf(flag) + 1], value);
+  }
+  const execution = spawnSync("sh", ["-c", shellScript, "sh", ...tmux.slice(piIndex)], {
+    cwd,
+    env: {
+      ...env,
+      PATH: `/bin:/usr/bin:${cwd}`,
+      PI_INTERCOM_EXTRA: "leaked",
+      PI_OFFLINE: "1",
+    },
+    encoding: "utf8",
+  });
+  assert.equal(execution.status, 0, execution.stderr);
+  const received = parseJsonObject(readFileSync(envOut, "utf8"));
+  assert.equal(received.PI_INTERCOM_EXTRA, undefined);
+  assert.equal(received.PI_INTERCOM_CUSTOM, undefined);
+  assert.equal(received.PI_PACKAGE_DIR, undefined);
+  assert.equal(received.PI_PROVIDER, undefined);
+  assert.equal(received.PI_MODEL, undefined);
+  assert.equal(received.PI_REASONING_LEVEL, undefined);
+  assert.equal(received.PI_OFFLINE, "1");
+  assert.equal(received.PI_CODING_AGENT_DIR, env.PI_CODING_AGENT_DIR);
+});
+
+await test("help prints usage without prerequisites, and missing pi, tmux or directory fail clearly", unix, (t) => {
+  const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node spin-off\.mjs NAME ABSOLUTE_DIRECTORY/);
+  assert.equal(help.stderr, "");
+
+  const { cwd, run } = fixture(t);
+  const missingDirectory = run([name, join(cwd, "missing")]);
+  assert.equal(missingDirectory.status, 1);
+  assert.match(missingDirectory.stderr, /Project directory does not exist/);
+  assert.equal(missingDirectory.tmux, null);
+
+  unlinkSync(join(cwd, "tmux"));
+  const missingTmux = run();
+  assert.equal(missingTmux.status, 1);
+  assert.match(missingTmux.stderr, /Required executable not found on PATH: tmux/);
+  assert.equal(missingTmux.tmux, null);
+  assert.equal(missingTmux.request, null);
+
+  const missingPi = fixture(t);
+  unlinkSync(join(missingPi.cwd, "pi"));
+  const noPi = missingPi.run();
+  assert.equal(noPi.status, 1);
+  assert.match(noPi.stderr, /Required executable not found on PATH: pi/);
+  assert.equal(noPi.tmux, null);
 });

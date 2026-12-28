@@ -4,7 +4,14 @@
 
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { DepotError, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
+import {
+  DepotError,
+  depotGitHubRepo,
+  depotStatus,
+  parseDepotUrl,
+  resolveDepotRun,
+  selectDepotTarget,
+} from "./depot.mjs";
 import {
   MAX_QUERY_FAILURES,
   POLL_INTERVAL_HELP,
@@ -27,16 +34,24 @@ import {
   resolveRepo,
   settingsFor,
 } from "./repo-config.mjs";
-import { clip, formatBoundedBlock, plural, some } from "./verdict.mjs";
+import { clip } from "./threads.mjs";
+import { formatBoundedBlock, plural, some } from "./verdict.mjs";
 
 /**
  * @typedef {import("./depot.mjs").DepotRun} DepotRun
  * @typedef {import("./depot.mjs").DepotTarget} DepotTarget
  * @typedef {import("./gh-client.mjs").GhClient} GhClient
- * @typedef {{ owner: string, repo: string, runId: string, host?: string | undefined }} RunTarget
+ * @typedef {{
+ *   owner: string,
+ *   repo: string,
+ *   runId: string,
+ *   attempt?: string | undefined,
+ *   host?: string | undefined,
+ * }} RunTarget
  * @typedef {{
  *   id?: number | string | undefined,
  *   name: string,
+ *   workflow_name?: string | null | undefined,
  *   workflow?: string | null | undefined,
  *   status?: string | null | undefined,
  *   conclusion?: string | null | undefined,
@@ -47,8 +62,10 @@ import { clip, formatBoundedBlock, plural, some } from "./verdict.mjs";
  *   path?: string | undefined,
  *   status: string,
  *   conclusion?: string | null | undefined,
+ *   error_message?: string | undefined,
  *   head_sha?: string | undefined,
  *   html_url?: string | undefined,
+ *   run_attempt?: number | undefined,
  * }} RawWorkflowRun
  * @typedef {"passed" | "failed" | "waiting" | "active" | "pending" | "skipped"} JobBucket
  * @typedef {{
@@ -84,7 +101,6 @@ import { clip, formatBoundedBlock, plural, some } from "./verdict.mjs";
  * @typedef {{
  *   target: RunTarget | DepotTarget,
  *   run: RawWorkflowRun,
- *   jobs: RawRunJob[],
  *   buckets: RunBuckets,
  * }} RunView
  * @typedef {{
@@ -110,6 +126,21 @@ const EXIT = {
 };
 
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "action_required", "stale", "startup_failure"]);
+const TRANSIENT_DEPOT_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+const TRANSIENT_DEPOT_MESSAGE =
+  /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|socket hang up|connection reset|connection refused|unexpected EOF|i\/o timeout|no such host|network is unreachable|temporary failure in name resolution|tls handshake timeout|timed out after \d+ ms|too many requests|internal server error|bad gateway|service unavailable|gateway timeout|code = Unavailable)\b/i;
+const TRANSIENT_DEPOT_HTTP = /\b(?:HTTP[ /](?:408|429|5\d\d)|status(?: code)?\s*[:=]?\s*(?:408|429|5\d\d))\b/i;
+/** @type {readonly (keyof RunBuckets)[]} */
+const JOB_BUCKETS = ["passed", "failed", "waiting", "active", "pending", "skipped"];
 
 const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
 
@@ -118,18 +149,15 @@ Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a co
   <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
   --interval         ${POLL_INTERVAL_HELP}
-  --timeout          give up after this many seconds; defaults to configured timeoutSeconds
-                     or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
-  --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
-                     once all named jobs succeed, even if downstream jobs are still waiting/running
+  --timeout          give up after configured timeoutSeconds (${DEFAULT_WATCH_TIMEOUT_SECONDS}s default); 0 waits without limit
+  --until-job        repeatable job name (or "Workflow / Job"); settles with exit 0 once all succeed, even while downstream runs
   --stop-at-waiting  GitHub Actions only: settle with exit 0 when only this run's own deployment approval jobs
                      remain (fails closed if any job failed); does not settle another run's gate
   --wait-for-approval  GitHub Actions only: keep polling across approval gates (overrides --stop-at-waiting)
   --once             evaluate the current run state and exit without polling
 
-Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on deployment approval,
-7 unknown or GitHub query failed, 8 timeout (or still running with --once),
-64 usage or configuration error.
+Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on approval, 7 unknown or GitHub
+query failed, 8 timeout (or still running with --once), 64 usage or configuration error.
 `;
 
 class UsageError extends Error {}
@@ -154,11 +182,16 @@ async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {})
   let runId = target.trim();
   /** @type {string | undefined} */
   let host;
-  const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9]\d*)(?:[/?#].*)?$/.exec(runId);
+  const url =
+    /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:[/?#].*)?$/.exec(
+      runId,
+    );
+  let attempt;
   if (url?.[1] !== undefined && url[2] !== undefined && url[3] !== undefined) {
     parsedOwner = url[1];
     parsedRepo = url[2];
     runId = url[3];
+    attempt = url[4];
     host = "github.com";
   }
   if (!/^[1-9]\d*$/.test(runId)) {
@@ -168,7 +201,27 @@ async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {})
   if (!resolved) {
     return { error: "name the repository: --repo OWNER/NAME" };
   }
-  return { target: { owner: resolved.owner, repo: resolved.repo, runId, ...(host !== undefined ? { host } : {}) } };
+  /** @type {RunTarget} */
+  const runTarget = { owner: resolved.owner, repo: resolved.repo, runId };
+  if (attempt !== undefined) {
+    runTarget.attempt = attempt;
+  }
+  if (host !== undefined) {
+    runTarget.host = host;
+  }
+  return { target: runTarget };
+}
+
+/**
+ * @param {string} value
+ * @returns {boolean}
+ */
+function looksLikeDepotUrl(value) {
+  const parsed = URL.parse(value);
+  if (parsed !== null) {
+    return parsed.hostname === "depot.dev" || parsed.hostname.endsWith(".depot.dev");
+  }
+  return /(?:^|\/\/|@)(?:[\w-]+\.)*depot\.dev(?:[/:?#]|$)/i.test(value);
 }
 
 /**
@@ -212,32 +265,11 @@ async function parse(argv) {
   if (rawTarget === undefined) {
     throw new UsageError("name the workflow run: an ID or URL");
   }
-  const depot = parseDepotUrl(rawTarget);
-  if (depot && (values["stop-at-waiting"] || values["wait-for-approval"])) {
-    throw new UsageError("deployment approval options apply to GitHub Actions only");
+  const { target, depot } = await resolveWatchTarget(rawTarget, values);
+  const untilJobs = [...new Set(values["until-job"].map((name) => name.trim()))];
+  if (untilJobs.some((name) => name.length === 0)) {
+    throw new UsageError("--until-job must be a non-empty job name");
   }
-  /** @type {RunTarget | DepotTarget} */
-  let target;
-  if (depot) {
-    target = depot;
-  } else {
-    const resolved = await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
-    if (resolved.error !== undefined) {
-      throw new UsageError(resolved.error);
-    }
-    target = resolved.target;
-  }
-  const untilJobs = [
-    ...new Set(
-      values["until-job"].map((name) => {
-        const trimmed = name.trim();
-        if (trimmed.length === 0) {
-          throw new UsageError("--until-job must be a non-empty job name");
-        }
-        return trimmed;
-      }),
-    ),
-  ];
   return {
     target,
     depot,
@@ -251,6 +283,31 @@ async function parse(argv) {
     waitForApproval: values["wait-for-approval"],
     once: values.once,
   };
+}
+
+/**
+ * @param {string} rawTarget
+ * @param {{ owner?: string, repo?: string, "stop-at-waiting": boolean, "wait-for-approval": boolean }} values
+ * @returns {Promise<{ target: RunTarget | DepotTarget, depot: DepotTarget | null }>}
+ */
+async function resolveWatchTarget(rawTarget, values) {
+  const depot = parseDepotUrl(rawTarget);
+  if (depot === null && looksLikeDepotUrl(rawTarget)) {
+    throw new UsageError(
+      `invalid Depot CI URL: ${rawTarget}; expected https://depot.dev/orgs/<org>/workflows/<id> with optional ?job=<id>&attempt=<id> (attempt requires job)`,
+    );
+  }
+  if (depot !== null) {
+    if (values["stop-at-waiting"] || values["wait-for-approval"]) {
+      throw new UsageError("deployment approval options apply to GitHub Actions only");
+    }
+    return { target: depot, depot };
+  }
+  const resolved = await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
+  if (resolved.error !== undefined) {
+    throw new UsageError(resolved.error);
+  }
+  return { target: resolved.target, depot: null };
 }
 
 /**
@@ -272,8 +329,7 @@ function classifyJob(job) {
     return { ...base, bucket: "waiting", detail: "waiting" };
   }
   if (status !== "completed") {
-    const bucket = status === "pending" ? "pending" : "active";
-    return { ...base, bucket, detail: status };
+    return { ...base, bucket: status === "pending" ? "pending" : "active", detail: status };
   }
   if (conclusion === "success") {
     return { ...base, bucket: "passed", detail: "success" };
@@ -342,7 +398,9 @@ function completedRunOutcome(run) {
     return { kind: "cancelled", exitCode: EXIT.failed, reason: "workflow run was cancelled" };
   }
   if (conclusion !== null && FAILED_CONCLUSIONS.has(conclusion)) {
-    return { kind: "failed", exitCode: EXIT.failed, reason: `workflow run completed as ${conclusion}` };
+    const errorMessage = (run.error_message ?? "").replace(/\s+/g, " ").trim();
+    const detail = errorMessage.length > 0 ? `: ${clip(errorMessage, 300)}` : "";
+    return { kind: "failed", exitCode: EXIT.failed, reason: `workflow run completed as ${conclusion}${detail}` };
   }
   return { kind: "unknown", exitCode: EXIT.unknown, reason: `workflow run completed as ${conclusion ?? "unknown"}` };
 }
@@ -354,104 +412,75 @@ function completedRunOutcome(run) {
  * @returns {string[]}
  */
 function waitingSummary(buckets, run, pendingTargets = []) {
-  /** @type {string[]} */
-  const parts = [];
-  if (pendingTargets.length > 0) {
-    parts.push(`${plural(pendingTargets.length, "target job")} not passed (${some(pendingTargets)})`);
-  }
-  if (buckets.active.length > 0) {
-    parts.push(`${plural(buckets.active.length, "job")} active (${some(buckets.active.map((j) => j.name))})`);
-  }
-  if (buckets.pending.length > 0) {
-    parts.push(`${plural(buckets.pending.length, "job")} pending (${some(buckets.pending.map((j) => j.name))})`);
-  }
-  if (buckets.waiting.length > 0) {
-    parts.push(`${plural(buckets.waiting.length, "job")} waiting (${some(buckets.waiting.map((j) => j.name))})`);
-  }
-  if (parts.length === 0) {
-    parts.push(`workflow run is ${run.status}`);
-  }
-  return parts;
+  const parts = [
+    ...(pendingTargets.length > 0
+      ? [`${plural(pendingTargets.length, "target job")} not passed (${some(pendingTargets)})`]
+      : []),
+    ...(buckets.active.length > 0
+      ? [`${plural(buckets.active.length, "job")} active (${some(buckets.active.map((j) => j.name))})`]
+      : []),
+    ...(buckets.pending.length > 0
+      ? [`${plural(buckets.pending.length, "job")} pending (${some(buckets.pending.map((j) => j.name))})`]
+      : []),
+    ...(buckets.waiting.length > 0
+      ? [`${plural(buckets.waiting.length, "job")} waiting (${some(buckets.waiting.map((j) => j.name))})`]
+      : []),
+  ];
+  return parts.length > 0 ? parts : [`workflow run is ${run.status}`];
 }
 
-/**
- * @param {RawWorkflowRun} run
- * @param {RunBuckets} buckets
- * @param {readonly string[]} untilJobs
- * @param {boolean} stopAtWaiting
- * @returns {RunOutcome}
- */
-/**
- * @param {readonly ClassifiedJob[]} allJobs
- * @param {string} workflowName
- * @param {readonly string[]} untilJobs
- */
 /**
  * @param {readonly ClassifiedJob[]} allJobs
  * @param {string} workflowName
  * @param {readonly string[]} untilJobs
  */
 function classifyTargetJobs(allJobs, workflowName, untilJobs) {
-  /** @type {ClassifiedJob[]} */
-  const failedTargetJobs = [];
-  /** @type {string[]} */
-  const skippedTargets = [];
-  /** @type {string[]} */
-  const pendingTargets = [];
-  /** @type {Set<number | string>} */
-  const pendingTargetIds = new Set();
-  /** @type {string[]} */
-  const missingTargets = [];
-  let passedTargets = 0;
-  let waitingTarget = false;
+  /** @type {{ failedTargetJobs: ClassifiedJob[], skippedTargets: string[], pendingTargets: string[], pendingTargetIds: Set<number | string>, missingTargets: string[], passedTargets: number, waitingTarget: boolean }} */
+  const result = {
+    failedTargetJobs: [],
+    skippedTargets: [],
+    pendingTargets: [],
+    pendingTargetIds: new Set(),
+    missingTargets: [],
+    passedTargets: 0,
+    waitingTarget: false,
+  };
   for (const target of untilJobs) {
     const matching = allJobs.filter((job) => matchesJobTarget(job, workflowName, target));
     const failed = matching.filter((job) => job.bucket === "failed");
     const skipped = matching.filter((job) => job.bucket === "skipped");
     if (failed.length > 0) {
-      failedTargetJobs.push(...failed);
+      result.failedTargetJobs.push(...failed);
     } else if (skipped.length > 0) {
-      skippedTargets.push(target);
+      result.skippedTargets.push(target);
     } else if (matching.length > 0 && matching.every((job) => job.bucket === "passed")) {
-      passedTargets++;
+      result.passedTargets++;
     } else {
-      pendingTargets.push(target);
-      waitingTarget ||= matching.some((job) => job.bucket === "waiting");
+      result.pendingTargets.push(target);
+      result.waitingTarget ||= matching.some((job) => job.bucket === "waiting");
       for (const job of matching) {
         if (job.bucket === "pending" && job.id !== undefined) {
-          pendingTargetIds.add(job.id);
+          result.pendingTargetIds.add(job.id);
         }
       }
       if (matching.length === 0) {
-        missingTargets.push(target);
+        result.missingTargets.push(target);
       }
     }
   }
-  return {
-    failedTargetJobs,
-    skippedTargets,
-    pendingTargets,
-    pendingTargetIds,
-    missingTargets,
-    passedTargets,
-    waitingTarget,
-  };
+  return result;
 }
 
 /**
- * @param {readonly ClassifiedJob[]} allJobs
  * @param {RawWorkflowRun} run
  * @param {RunBuckets} buckets
  * @param {readonly string[]} untilJobs
  * @param {boolean} stopAtWaiting
+ * @param {ReturnType<typeof classifyTargetJobs>} classified
  * @returns {RunOutcome}
  */
-function completedUntilOutcome(allJobs, run, buckets, untilJobs, stopAtWaiting) {
-  const { failedTargetJobs, skippedTargets, pendingTargets, missingTargets, passedTargets } = classifyTargetJobs(
-    allJobs,
-    run.name ?? (run.path !== undefined ? basename(run.path) : ""),
-    untilJobs,
-  );
+function completedUntilOutcome(run, buckets, untilJobs, stopAtWaiting, classified) {
+  const { failedTargetJobs, skippedTargets, pendingTargets, missingTargets, passedTargets } = classified;
   if (failedTargetJobs.length > 0) {
     return failureOutcome(failedTargetJobs, "target");
   }
@@ -512,19 +541,13 @@ function completedMissingTargetOutcome(run, missingTargets, pendingTargets) {
  */
 function assessUntilJobs(run, buckets, untilJobs, stopAtWaiting) {
   const workflowName = run.name ?? (run.path !== undefined ? basename(run.path) : "");
-  const allJobs = [
-    ...buckets.passed,
-    ...buckets.failed,
-    ...buckets.waiting,
-    ...buckets.active,
-    ...buckets.pending,
-    ...buckets.skipped,
-  ];
-  const decided = completedUntilOutcome(allJobs, run, buckets, untilJobs, stopAtWaiting);
+  const allJobs = Object.values(buckets).flat();
+  const classified = classifyTargetJobs(allJobs, workflowName, untilJobs);
+  const decided = completedUntilOutcome(run, buckets, untilJobs, stopAtWaiting, classified);
   if (decided.kind !== "waiting") {
     return decided;
   }
-  const { pendingTargets, pendingTargetIds, waitingTarget } = classifyTargetJobs(allJobs, workflowName, untilJobs);
+  const { pendingTargets, pendingTargetIds, waitingTarget } = classified;
   return { kind: "waiting", waiting: waitingSummary(buckets, run, pendingTargets), waitingTarget, pendingTargetIds };
 }
 
@@ -577,20 +600,19 @@ function parsePendingDeployments(raw) {
   if (!Array.isArray(raw)) {
     return [];
   }
-  /** @type {PendingDeployment[]} */
-  const deployments = [];
-  for (const item of raw) {
+  return raw.flatMap((item) => {
     if (!isRecord(item) || !isRecord(item.environment) || typeof item.environment.name !== "string") {
-      continue;
+      return [];
     }
-    deployments.push({
-      environment: { name: item.environment.name },
-      current_user_can_approve: item.current_user_can_approve === true,
-      reviewers: Array.isArray(item.reviewers) ? item.reviewers : [],
-      ...(typeof item.wait_timer === "number" ? { wait_timer: item.wait_timer } : {}),
-    });
-  }
-  return deployments;
+    return [
+      {
+        environment: { name: item.environment.name },
+        current_user_can_approve: item.current_user_can_approve === true,
+        reviewers: Array.isArray(item.reviewers) ? item.reviewers : [],
+        ...(typeof item.wait_timer === "number" ? { wait_timer: item.wait_timer } : {}),
+      },
+    ];
+  });
 }
 
 /**
@@ -616,7 +638,45 @@ function asWorkflowRun(raw) {
     conclusion: typeof raw.conclusion === "string" ? raw.conclusion : null,
     ...(typeof raw.head_sha === "string" ? { head_sha: raw.head_sha } : {}),
     ...(typeof raw.html_url === "string" ? { html_url: raw.html_url } : {}),
+    ...(typeof raw.run_attempt === "number" ? { run_attempt: raw.run_attempt } : {}),
   };
+}
+
+/**
+ * @param {GhClient} client
+ * @param {string} base
+ * @param {RunTarget} target
+ * @returns {Promise<number | null>}
+ */
+async function latestRunAttempt(client, base, target) {
+  const raw = await client.rest(`${base}/runs/${target.runId}`, { paginate: false });
+  return asWorkflowRun(raw)?.run_attempt ?? null;
+}
+
+/**
+ * @param {GhClient} client
+ * @param {string} base
+ * @param {RunTarget} target
+ * @param {WatchRunOptions} options
+ * @param {boolean} waitForApproval
+ * @returns {Promise<{ view: RunView, outcome: RunOutcome }>}
+ */
+async function assessGitHubTarget(client, base, target, options, waitForApproval) {
+  const view = await fetchRunState(client, base, target);
+  let outcome = assessRun(view, options);
+  if (outcome.kind !== "waiting" || waitForApproval) {
+    return { view, outcome };
+  }
+  outcome = await assessApproval(client, base, view, outcome, options);
+  if (target.attempt === undefined) {
+    return { view, outcome };
+  }
+  const latest = await latestRunAttempt(client, base, target);
+  if (latest !== null && String(latest) === target.attempt) {
+    return { view, outcome };
+  }
+  const rereadView = await fetchRunState(client, base, target);
+  return { view: rereadView, outcome: assessRun(rereadView, options) };
 }
 
 /**
@@ -656,14 +716,6 @@ async function concurrencyBlockers(client, base, runId, { targetJobIds, active }
   return [...blockers.values()];
 }
 
-/**
- * @param {GhClient} client
- * @param {string} base
- * @param {string} runId
- * @param {string} name
- * @param {Record<string, unknown>} rawMember
- * @param {Map<number, ConcurrencyBlocker>} blockers
- */
 /**
  * @param {readonly Record<string, unknown>[]} queueMembers
  * @param {string} runId
@@ -757,13 +809,6 @@ async function collectGroupBlockers({ client, base, runId, name, members, target
  * @param {boolean} canSettleAtGate
  * @returns {RunOutcome}
  */
-/**
- * @param {readonly PendingDeployment[]} approvals
- * @param {number} waitingCount
- * @param {boolean} stopAtWaiting
- * @param {boolean} canSettleAtGate
- * @returns {RunOutcome}
- */
 function gateOutcome(approvals, waitingCount, stopAtWaiting, canSettleAtGate) {
   if (approvals.length > 0 && stopAtWaiting && canSettleAtGate) {
     return {
@@ -787,14 +832,6 @@ function gateOutcome(approvals, waitingCount, stopAtWaiting, canSettleAtGate) {
 /**
  * @param {GhClient} client
  * @param {string} base
- * @param {RunView & { target: RunTarget }} view
- * @param {RunOutcome} outcome
- * @param {{ untilJobs: readonly string[], stopAtWaiting: boolean }} options
- * @returns {Promise<RunOutcome>}
- */
-/**
- * @param {GhClient} client
- * @param {string} base
  * @param {string} runId
  * @param {number} waitingCount
  * @param {boolean} canSettle
@@ -812,14 +849,6 @@ async function inspectOwnDeployments(client, base, runId, waitingCount, canSettl
   return { gate: null, emptyDeployments: deployments?.length === 0 };
 }
 
-/**
- * @param {GhClient} client
- * @param {string} base
- * @param {RunView & { target: RunTarget }} view
- * @param {RunOutcome} outcome
- * @param {{ untilJobs: readonly string[], stopAtWaiting: boolean }} options
- * @returns {Promise<RunOutcome>}
- */
 /**
  * @param {RawWorkflowRun} run
  * @param {RunBuckets} buckets
@@ -920,7 +949,28 @@ function runUrl(target, runId) {
   if ("org" in target) {
     return target.url;
   }
-  return `https://github.com/${target.owner}/${target.repo}/actions/runs/${String(runId ?? target.runId)}`;
+  const id = String(runId ?? target.runId);
+  const attempt =
+    target.attempt !== undefined && (runId === undefined || String(runId) === target.runId)
+      ? `/attempts/${target.attempt}`
+      : "";
+  return `https://${target.host ?? "github.com"}/${target.owner}/${target.repo}/actions/runs/${id}${attempt}`;
+}
+
+/**
+ * @param {RunTarget | DepotTarget} target
+ * @param {RawWorkflowRun} run
+ * @returns {string}
+ */
+function verdictRunUrl(target, run) {
+  const url = run.html_url ?? runUrl(target);
+  if ("org" in target || target.attempt === undefined || /\/attempts\/[^/?#]+\/?(?:[?#].*)?$/.test(url)) {
+    return url;
+  }
+  const runPattern = new RegExp(`/actions/runs/${target.runId}/?(?=[?#]|$)`);
+  return runPattern.test(url)
+    ? url.replace(runPattern, `/actions/runs/${target.runId}/attempts/${target.attempt}`)
+    : url;
 }
 
 /** @param {PendingDeployment} deployment */
@@ -940,65 +990,39 @@ function renderRun({ target, run, buckets }, outcome) {
     run.status === "completed" && run.conclusion !== null && run.conclusion !== undefined
       ? `${run.status}/${run.conclusion}`
       : run.status;
-  const headSha = run.head_sha ?? "unknown";
-  const counts = [
-    `${buckets.passed.length} passed`,
-    `${buckets.failed.length} failed`,
-    `${buckets.waiting.length} waiting`,
-    `${buckets.active.length} active`,
-    `${buckets.pending.length} pending`,
-    `${buckets.skipped.length} skipped`,
-  ].join(", ");
+  const counts = JOB_BUCKETS.map((name) => `${buckets[name].length} ${name}`).join(", ");
   const top = [
     headline(outcome),
-    `run: ${run.html_url ?? runUrl(target)}`,
+    `run: ${verdictRunUrl(target, run)}`,
     `workflow: ${clip(workflowName, 120)} (${runState})`,
-    `commit: ${headSha}`,
+    `commit: ${run.head_sha ?? "unknown"}`,
     `jobs: ${counts}`,
   ];
-  const parts = [
-    {
-      items: (outcome.approvals ?? []).map((deployment) => `  ${approvalDetail(deployment)}`),
-      before: [],
-      more: "environments",
-    },
-    {
-      items: (outcome.blockers ?? []).flatMap(({ run: blocker, id, approvals }) =>
-        approvals.map(
-          (deployment) =>
-            `  blocking run: ${blocker.html_url ?? runUrl(target, id)} (commit ${blocker.head_sha ?? "unknown"}); ${approvalDetail(deployment)}`,
-        ),
-      ),
-      before: [],
-      more: "blocking approvals",
-    },
-    {
-      items: buckets.failed.map(
-        (job) => `  failed: ${clip(job.name, 80)} (${job.detail})${job.link.length > 0 ? ` ${job.link}` : ""}`,
-      ),
-      before: [],
-      more: "failed jobs",
-    },
-    {
-      items: buckets.waiting.map(
-        (job) => `  waiting: ${clip(job.name, 80)}${job.link.length > 0 ? ` ${job.link}` : ""}`,
-      ),
-      before: [],
-      more: "waiting jobs",
-    },
-    {
-      items: [],
-      before: buckets.active.length > 0 ? [clip(`  active: ${some(buckets.active.map((job) => job.name))}`, 300)] : [],
-      more: "active jobs",
-    },
-    {
-      items: [],
-      before:
-        buckets.pending.length > 0 ? [clip(`  pending: ${some(buckets.pending.map((job) => job.name))}`, 300)] : [],
-      more: "pending jobs",
-    },
-  ];
-  return formatBoundedBlock(top, parts);
+  const approvals = (outcome.approvals ?? []).map((deployment) => `  ${approvalDetail(deployment)}`);
+  const blockers = (outcome.blockers ?? []).flatMap(({ run: blocker, id, approvals: pending }) =>
+    pending.map(
+      (deployment) =>
+        `  blocking run: ${blocker.html_url ?? runUrl(target, id)} (commit ${blocker.head_sha ?? "unknown"}); ${approvalDetail(deployment)}`,
+    ),
+  );
+  const failed = buckets.failed.map(
+    (job) => `  failed: ${clip(job.name, 80)} (${job.detail})${job.link.length > 0 ? ` ${job.link}` : ""}`,
+  );
+  const waiting = buckets.waiting.map(
+    (job) => `  waiting: ${clip(job.name, 80)}${job.link.length > 0 ? ` ${job.link}` : ""}`,
+  );
+  const active =
+    buckets.active.length > 0 ? [clip(`  active: ${some(buckets.active.map((job) => job.name))}`, 300)] : [];
+  const pending =
+    buckets.pending.length > 0 ? [clip(`  pending: ${some(buckets.pending.map((job) => job.name))}`, 300)] : [];
+  return formatBoundedBlock(top, [
+    { before: [], items: approvals, more: "environments" },
+    { before: [], items: blockers, more: "blocking approvals" },
+    { before: [], items: failed, more: "failed jobs" },
+    { before: [], items: waiting, more: "waiting jobs" },
+    { before: active, items: [], more: "active jobs" },
+    { before: pending, items: [], more: "pending jobs" },
+  ]);
 }
 
 /**
@@ -1022,7 +1046,7 @@ function renderQueryError(target, executable, source, prefix, reason) {
  * @returns {Promise<RunView & { target: RunTarget }>}
  */
 async function fetchRunState(client, base, target) {
-  const path = `${base}/runs/${target.runId}`;
+  const path = `${base}/runs/${target.runId}${target.attempt !== undefined ? `/attempts/${target.attempt}` : ""}`;
   const [rawRun, rawJobPages] = await readTogether([
     client.rest(path, { paginate: false }),
     client.rest(`${path}/jobs?per_page=100`, { paginate: true }),
@@ -1032,33 +1056,45 @@ async function fetchRunState(client, base, target) {
     throw new QueryError(`GitHub returned no workflow run for ${target.owner}/${target.repo} run ${target.runId}`);
   }
   const jobPages = Array.isArray(rawJobPages) ? rawJobPages : [];
-  /** @type {RawRunJob[]} */
-  const jobs = [];
-  for (const page of jobPages) {
+  const jobs = jobPages.flatMap((page) => {
     if (!isRecord(page) || !Array.isArray(page.jobs)) {
       throw new QueryError(
         `GitHub returned invalid jobs payload for ${target.owner}/${target.repo} run ${target.runId}`,
       );
     }
-    for (const entry of page.jobs) {
-      if (isRecord(entry) && typeof entry.name === "string") {
-        jobs.push({
+    return page.jobs.flatMap((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        return [];
+      }
+      return [
+        {
           ...(typeof entry.id === "number" || typeof entry.id === "string" ? { id: entry.id } : {}),
           name: entry.name,
-          workflow: typeof entry.workflow === "string" ? entry.workflow : null,
+          workflow: jobWorkflowName(entry),
           status: typeof entry.status === "string" ? entry.status : null,
           conclusion: typeof entry.conclusion === "string" ? entry.conclusion : null,
           ...(typeof entry.html_url === "string" ? { html_url: entry.html_url } : {}),
-        });
-      }
-    }
+        },
+      ];
+    });
+  });
+  return { target, run, buckets: partitionJobs(jobs) };
+}
+
+/**
+ * @param {Record<string, unknown>} entry
+ * @returns {string | null}
+ */
+function jobWorkflowName(entry) {
+  if (typeof entry.workflow_name === "string" && entry.workflow_name.length > 0) {
+    return entry.workflow_name;
   }
-  return { target, run, jobs, buckets: partitionJobs(jobs) };
+  return typeof entry.workflow === "string" ? entry.workflow : null;
 }
 
 /**
  * Shared verdicts use "completed" plus a conclusion. Depot encodes both in one status.
- * @param {string | undefined} status
+ * @param {string} status
  * @returns {{ status: string, conclusion?: string }}
  */
 function depotRunState(status) {
@@ -1074,9 +1110,8 @@ function depotRunState(status) {
     case "waiting":
     case "queued":
       return { status };
-    case undefined:
     default:
-      return { status: "completed", conclusion: status ?? "unknown" };
+      return { status: "completed", conclusion: status };
   }
 }
 
@@ -1103,21 +1138,21 @@ async function fetchDepotState(target, resolved) {
   );
   const singleName = workflows.length === 1 ? workflows[0]?.name : undefined;
   const sha = metadata.head_sha ?? metadata.sha;
+  const failedWorkflow =
+    jobs.length === 0 && status === "failed"
+      ? workflows.find((workflow) => typeof workflow.error_message === "string" && workflow.error_message.length > 0)
+      : undefined;
   /** @type {RawWorkflowRun} */
   const run = {
     name: singleName !== undefined && singleName.length > 0 ? singleName : `Depot CI run ${snapshot.run_id}`,
     ...(sha !== undefined ? { head_sha: sha } : {}),
+    ...(failedWorkflow !== undefined ? { error_message: failedWorkflow.error_message } : {}),
     html_url: target.url,
     ...depotRunState(status),
   };
-  return { target, run, jobs, buckets: partitionJobs(jobs) };
+  return { target, run, buckets: partitionJobs(jobs) };
 }
 
-/**
- * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<number>}
- */
 /**
  * @param {WatchRunOptions} options
  * @param {NodeJS.ProcessEnv} env
@@ -1129,23 +1164,105 @@ function initWatchContext(options, env) {
   if (depot === null && !("org" in target)) {
     const settings = settingsFor(config, target.owner, target.repo);
     const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-    return {
-      config,
-      timeout: options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS,
-      client: createGhClient(executable, { env, host: target.host }),
-      base: `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`,
-      executable,
-      source,
-    };
+    const ghHost = (env.GH_HOST ?? "").trim();
+    if (target.host === undefined && ghHost.length > 0) {
+      target.host = ghHost;
+    }
+    const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+    const client = createGhClient(executable, { env, host: target.host });
+    const base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
+    return { config, timeout, client, base, executable, source };
   }
-  return {
-    config,
-    timeout: options.timeout ?? config.get("*")?.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS,
-    client: undefined,
-    base: "",
-    executable: "gh",
-    source: "",
-  };
+  const timeout = options.timeout ?? config.get("*")?.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+  return { config, timeout, client: undefined, base: "", executable: "gh", source: "" };
+}
+
+/**
+ * @param {DepotError} error
+ * @returns {boolean}
+ */
+function isRetryableDepotError(error) {
+  const cause = isRecord(error.cause) ? error.cause : null;
+  if (cause !== null) {
+    if (cause.killed === true || cause.signal === "SIGTERM" || cause.code === "ETIMEDOUT") {
+      return true;
+    }
+    if (typeof cause.code === "string" && TRANSIENT_DEPOT_CODES.has(cause.code)) {
+      return true;
+    }
+  }
+  return TRANSIENT_DEPOT_MESSAGE.test(error.message) || TRANSIENT_DEPOT_HTTP.test(error.message);
+}
+
+/**
+ * @param {RunTarget | DepotTarget} target
+ * @param {string} prefix
+ * @param {string} reason
+ * @returns {string}
+ */
+function renderDepotError(target, prefix, reason) {
+  const targetUrl = "url" in target ? target.url : runUrl(target);
+  return formatBoundedBlock([clip(`${prefix}: ${reason}`, 400), `run: ${targetUrl}`], []);
+}
+
+/**
+ * @param {{ target: RunTarget | DepotTarget, executable: string, source: string }} ctx
+ * @param {string} prefix
+ * @param {string} reason
+ * @param {number} code
+ * @returns {number}
+ */
+function writeQueryError(ctx, prefix, reason, code) {
+  process.stdout.write(renderQueryError(ctx.target, ctx.executable, ctx.source, prefix, reason));
+  return code;
+}
+
+/**
+ * @param {{ kind: "timeout" | "queryFailed", message: string }} decision
+ * @param {{ target: RunTarget | DepotTarget, executable: string, source: string }} ctx
+ * @returns {number}
+ */
+function abortQueryError(decision, ctx) {
+  const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
+  return writeQueryError(ctx, prefix, decision.message, EXIT[decision.kind]);
+}
+
+/**
+ * @param {DepotError} error
+ * @param {{
+ *   target: RunTarget | DepotTarget,
+ *   backoff: ReturnType<typeof createRateLimitBackoff>,
+ *   once: boolean,
+ *   timeout: number,
+ *   timedOut: () => boolean,
+ *   sleep: () => Promise<void>,
+ *   log: (text: string) => void,
+ * }} ctx
+ * @returns {Promise<number | null>}
+ */
+async function handleDepotError(error, ctx) {
+  if (!isRetryableDepotError(error)) {
+    process.stdout.write(renderDepotError(ctx.target, "UNKNOWN", error.message));
+    return EXIT.queryFailed;
+  }
+  const decision = ctx.backoff.onFailure(new QueryError(error.message, { retryable: true }), {
+    once: ctx.once,
+    timedOut: ctx.timedOut(),
+    timeout: ctx.timeout,
+  });
+  if (decision.action === "abort") {
+    const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
+    const reason = decision.kind === "timeout" ? `timed out after ${ctx.timeout} s; ${error.message}` : error.message;
+    process.stdout.write(renderDepotError(ctx.target, prefix, reason));
+    return EXIT[decision.kind];
+  }
+  ctx.log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+  await ctx.sleep();
+  if (!ctx.timedOut()) {
+    return null;
+  }
+  process.stdout.write(renderDepotError(ctx.target, "TIMEOUT", `timed out after ${ctx.timeout} s; ${error.message}`));
+  return EXIT.timeout;
 }
 
 /**
@@ -1167,9 +1284,7 @@ function initWatchContext(options, env) {
  */
 async function handleWatchError(error, ctx) {
   if (error instanceof DepotError) {
-    const targetUrl = "url" in ctx.target ? ctx.target.url : runUrl(ctx.target);
-    process.stdout.write(formatBoundedBlock([clip(`UNKNOWN: ${error.message}`, 400), `run: ${targetUrl}`], []));
-    return EXIT.queryFailed;
+    return handleDepotError(error, ctx);
   }
   if (!(error instanceof QueryError)) {
     throw error instanceof Error ? error : new Error(String(error));
@@ -1181,38 +1296,32 @@ async function handleWatchError(error, ctx) {
       timeout: ctx.timeout,
     });
     if (decision.action === "abort") {
-      const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
-      process.stdout.write(renderQueryError(ctx.target, ctx.executable, ctx.source, prefix, decision.message));
-      return EXIT[decision.kind];
+      return abortQueryError(decision, ctx);
     }
-    const wake = ctx.elapsed() + decision.waitSeconds;
     ctx.log(
       `${decision.description}; ${decision.waitSeconds >= ctx.remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
     );
-    await waitUntilElapsed(wake, { elapsed: ctx.elapsed, remaining: ctx.remaining });
+    await waitUntilElapsed(ctx.elapsed() + decision.waitSeconds, { elapsed: ctx.elapsed, remaining: ctx.remaining });
     if (!ctx.timedOut()) {
       return null;
     }
-    process.stdout.write(
-      renderQueryError(
-        ctx.target,
-        ctx.executable,
-        ctx.source,
-        "TIMEOUT",
-        `timed out after ${ctx.timeout} s; ${decision.description}`,
-      ),
-    );
-    return EXIT.timeout;
+    return writeQueryError(ctx, "TIMEOUT", `timed out after ${ctx.timeout} s; ${decision.description}`, EXIT.timeout);
   }
   const decision = ctx.backoff.onFailure(error, { once: ctx.once, timedOut: ctx.timedOut(), timeout: ctx.timeout });
   if (decision.action === "abort") {
-    const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
-    process.stdout.write(renderQueryError(ctx.target, ctx.executable, ctx.source, prefix, decision.message));
-    return EXIT[decision.kind];
+    return abortQueryError(decision, ctx);
   }
   ctx.log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
   await ctx.sleep();
-  return null;
+  if (!ctx.timedOut()) {
+    return null;
+  }
+  return writeQueryError(
+    ctx,
+    "TIMEOUT",
+    `timed out after ${ctx.timeout} s; GitHub query failed: ${error.message}`,
+    EXIT.timeout,
+  );
 }
 
 /**
@@ -1221,14 +1330,14 @@ async function handleWatchError(error, ctx) {
  * @returns {Promise<number>}
  */
 async function main(argv, env) {
-  const options = await parse(argv);
-  if (options === null) {
+  const parsed = await parse(argv);
+  if (parsed === null) {
     process.stdout.write(USAGE);
     return 0;
   }
-  const parsedOptions = options;
-  const { target, depot, interval, waitForApproval, once } = parsedOptions;
-  const ctx = initWatchContext(parsedOptions, env);
+  const options = parsed;
+  const { target, depot, interval, waitForApproval, once } = options;
+  const ctx = initWatchContext(options, env);
   const { config, client, base, executable, source } = ctx;
   let { timeout } = ctx;
   /** @type {{ run: DepotRun, workflowId: string | null } | undefined} */
@@ -1249,23 +1358,19 @@ async function main(argv, env) {
     if (depot !== null) {
       if (depotRun === undefined) {
         depotRun = await resolveDepotRun(depot);
-        const [owner, repo] = (depotRun.run.repo ?? "").split("/");
-        if (owner !== undefined && owner.length > 0 && repo !== undefined && repo.length > 0) {
+        const repo = depotGitHubRepo(depotRun.run.repo);
+        if (repo !== null) {
           timeout =
-            parsedOptions.timeout ?? settingsFor(config, owner, repo).timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+            options.timeout ??
+            settingsFor(config, repo.owner, repo.repo).timeoutSeconds ??
+            DEFAULT_WATCH_TIMEOUT_SECONDS;
         }
       }
       const view = await fetchDepotState(depot, depotRun);
-      return { view, outcome: assessRun(view, parsedOptions) };
+      return { view, outcome: assessRun(view, options) };
     }
     if (client !== undefined && !("org" in target)) {
-      const ghView = await fetchRunState(client, base, target);
-      const outcome = assessRun(ghView, parsedOptions);
-      const checked =
-        outcome.kind === "waiting" && !waitForApproval
-          ? await assessApproval(client, base, ghView, outcome, parsedOptions)
-          : outcome;
-      return { view: ghView, outcome: checked };
+      return assessGitHubTarget(client, base, target, options, waitForApproval);
     }
     throw new UsageError("invalid watch target");
   }
@@ -1288,8 +1393,17 @@ async function main(argv, env) {
     return outcome.exitCode ?? EXIT.unknown;
   }
 
+  /** @type {{ view: RunView, outcome: RunOutcome } | null} */
+  let lastWaiting = null;
+  const errorBase = { target, executable, source, backoff, once, elapsed, remaining, timedOut, sleep, log };
   try {
     for (;;) {
+      if (lastWaiting !== null && timedOut()) {
+        const exitCode = finishPoll(lastWaiting.view, lastWaiting.outcome);
+        if (exitCode !== null) {
+          return exitCode;
+        }
+      }
       /** @type {RunView} */
       let view;
       /** @type {RunOutcome} */
@@ -1298,19 +1412,7 @@ async function main(argv, env) {
         ({ view, outcome } = await pollOnce());
         backoff.reset();
       } catch (error) {
-        const exitCode = await handleWatchError(error, {
-          target,
-          executable,
-          source,
-          backoff,
-          once,
-          timeout,
-          elapsed,
-          remaining,
-          timedOut,
-          sleep,
-          log,
-        });
+        const exitCode = await handleWatchError(error, { ...errorBase, timeout });
         if (exitCode !== null) {
           return exitCode;
         }
@@ -1320,6 +1422,7 @@ async function main(argv, env) {
       if (exitCode !== null) {
         return exitCode;
       }
+      lastWaiting = { view, outcome };
       await sleep();
     }
   } finally {

@@ -15,7 +15,7 @@ import {
   resolveRepo,
   settingsFor,
 } from "./repo-config.mjs";
-import { actionableThreads, formatThreadList, unaddressedIssueComments } from "./threads.mjs";
+import { actionableThreads, formatThreadList, nestedRecord, unaddressedIssueComments } from "./threads.mjs";
 import { EXIT } from "./verdict.mjs";
 
 /**
@@ -106,6 +106,7 @@ const MINIMIZE_MUTATION = `mutation($subjectId:ID!){
 
 const DISPOSITION_TARGET = `query($id:ID!){
   node(id:$id){
+    __typename
     ... on PullRequestReviewThread{
       pullRequest{number repository{nameWithOwner}}
       root:comments(first:1){nodes{id}}
@@ -115,7 +116,7 @@ const DISPOSITION_TARGET = `query($id:ID!){
   }
 }`;
 const PR_BODY = `query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){pullRequest(number:$number){id body}}
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){id body url}}
 }`;
 const UPDATE_PR_BODY = `mutation($id:ID!,$body:String!){
   updatePullRequest(input:{pullRequestId:$id,body:$body}){pullRequest{id body}}
@@ -130,23 +131,6 @@ class DispositionRefusal extends Error {}
  */
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {unknown} obj
- * @param {readonly string[]} keys
- * @returns {Record<string, unknown> | undefined}
- */
-function nestedRecord(obj, keys) {
-  /** @type {unknown} */
-  let current = obj;
-  for (const key of keys) {
-    if (!isRecord(current)) {
-      return;
-    }
-    current = current[key];
-  }
-  return isRecord(current) ? current : undefined;
 }
 
 /**
@@ -319,10 +303,6 @@ function trimmedString(value) {
 }
 
 /**
- * @param {Record<string, string | boolean | undefined>} values
- * @param {readonly string[]} positionals
- */
-/**
  * @param {string | boolean | undefined} raw
  * @param {string} flag
  * @returns {string | null}
@@ -390,25 +370,13 @@ function parseThreadArgs(argv) {
 }
 
 /**
- * @param {readonly string[]} argv
- * @returns {Promise<ParsedOptions | null>}
- */
-/**
- * @param {Record<string, string | boolean | undefined>} values
- * @param {string | null} replyId
- * @param {string | null} resolveId
- * @param {string | undefined} target
- * @returns {boolean}
- */
-/**
- * @param {boolean} hasGroup
- * @param {boolean} hasSingle
- * @param {boolean} hasBothGroup
+ * @param {number} groupCount
+ * @param {number} singleCount
  * @param {boolean} hasPatch
  * @param {boolean} hasTarget
  */
-function assertValidGroupFlags(hasGroup, hasSingle, hasBothGroup, hasPatch, hasTarget) {
-  if (hasGroup && (hasSingle || hasBothGroup)) {
+function assertValidGroupFlags(groupCount, singleCount, hasPatch, hasTarget) {
+  if (groupCount > 1 || (groupCount > 0 && singleCount > 0)) {
     throw new UsageError("use --batch or --patch-body on its own");
   }
   if (hasPatch && !hasTarget) {
@@ -428,7 +396,7 @@ function validateActionCombo(values, replyId, resolveId, target) {
   const hasPatch = values["patch-body"] !== undefined;
   const hasGroup = hasBatch || hasPatch;
   const hasSingle = replyId !== null || resolveId !== null || values.list === true || values.all === true;
-  assertValidGroupFlags(hasGroup, hasSingle, hasBatch && hasPatch, hasPatch, target !== undefined);
+  assertValidGroupFlags(Number(hasBatch) + Number(hasPatch), Number(hasSingle), hasPatch, target !== undefined);
   const hasMutation = replyId !== null || resolveId !== null || hasGroup;
   const doList = values.list === true || (!hasMutation && target !== undefined);
   if (!doList && !hasMutation) {
@@ -483,7 +451,7 @@ async function parse(argv) {
  * @param {string} body
  * @returns {Promise<{ id: string | null, url: string | null }>}
  */
-export async function replyToThread(client, threadId, body) {
+async function replyToThread(client, threadId, body) {
   const result = await client.graphql(REPLY_MUTATION, { threadId, body }, { cliOnly: true });
   const comment = nestedRecord(result, ["data", "addPullRequestReviewThreadReply", "comment"]);
   if (!comment) {
@@ -496,13 +464,14 @@ export async function replyToThread(client, threadId, body) {
 }
 
 /**
- * Marks one review thread (`PRRT_...`) resolved or minimizes a PR comment (`IC_...`) as RESOLVED.
+ * Marks one review thread resolved or minimizes a PR comment as RESOLVED.
  * @param {GhClient} client
  * @param {string} targetId
+ * @param {boolean} inline
  * @returns {Promise<Record<string, unknown>>}
  */
-export async function resolveThread(client, targetId) {
-  if (targetId.startsWith("IC_")) {
+async function resolveThread(client, targetId, inline) {
+  if (!inline) {
     const result = await client.graphql(MINIMIZE_MUTATION, { subjectId: targetId }, { cliOnly: true });
     const comment = nestedRecord(result, ["data", "minimizeComment", "minimizedComment"]);
     if (comment?.isMinimized !== true) {
@@ -519,22 +488,11 @@ export async function resolveThread(client, targetId) {
 }
 
 /**
- * @param {GhClient} client
- * @param {PrTarget} pr
+ * @param {string} original
  * @param {readonly BodyEdit[]} edits
- * @returns {Promise<boolean>}
+ * @returns {string}
  */
-async function patchBody(client, pr, edits) {
-  const result = await client.graphql(PR_BODY, pr);
-  const current = nestedRecord(result, ["data", "repository", "pullRequest"]);
-  if (
-    typeof current?.id !== "string" ||
-    current.id.length === 0 ||
-    (current.body !== null && typeof current.body !== "string")
-  ) {
-    throw new QueryError("GitHub returned no pull request description");
-  }
-  const original = current.body ?? "";
+function applyBodyEdits(original, edits) {
   let body = original;
   for (const [index, { oldText, newText, all }] of edits.entries()) {
     const first = body.indexOf(oldText);
@@ -548,8 +506,30 @@ async function patchBody(client, pr, edits) {
     }
     body = body.replaceAll(oldText, () => newText);
   }
+  return body;
+}
+
+/**
+ * @param {GhClient} client
+ * @param {PrTarget} pr
+ * @param {readonly BodyEdit[]} edits
+ * @returns {Promise<{ changed: boolean, url: string | null }>}
+ */
+async function patchBody(client, pr, edits) {
+  const result = await client.graphql(PR_BODY, pr);
+  const current = nestedRecord(result, ["data", "repository", "pullRequest"]);
+  if (
+    typeof current?.id !== "string" ||
+    current.id.length === 0 ||
+    (current.body !== null && typeof current.body !== "string")
+  ) {
+    throw new QueryError("GitHub returned no pull request description");
+  }
+  const url = typeof current.url === "string" && current.url.length > 0 ? current.url : null;
+  const original = current.body ?? "";
+  const body = applyBodyEdits(original, edits);
   if (body === original) {
-    return false;
+    return { changed: false, url };
   }
   const updated = await client.json(["api", "graphql", "--input", "-"], {
     input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
@@ -558,7 +538,7 @@ async function patchBody(client, pr, edits) {
   if (nestedRecord(updated, ["data", "updatePullRequest", "pullRequest"])?.body !== body) {
     throw new QueryError("GitHub did not confirm the new PR description; inspect it before retrying");
   }
-  return true;
+  return { changed: true, url };
 }
 
 /**
@@ -579,7 +559,15 @@ function nodeIdList(raw) {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function dispositionTarget(client, id, options) {
-  const result = await client.graphql(DISPOSITION_TARGET, { id });
+  let result;
+  try {
+    result = await client.graphql(DISPOSITION_TARGET, { id });
+  } catch (error) {
+    if (error instanceof QueryError && error.notFound) {
+      throw new DispositionRefusal(`${id} was not found`);
+    }
+    throw error;
+  }
   const target = nestedRecord(result, ["data", "node"]);
   const pullRequest = nestedRecord(target, ["pullRequest"]);
   const nameWithOwner = nestedRecord(pullRequest, ["repository"])?.nameWithOwner;
@@ -664,7 +652,7 @@ async function executeBatchItem(client, item, options, receipt) {
     }
     if (shouldResolve) {
       inFlight = inline ? "resolve" : "minimize";
-      await resolveThread(client, id);
+      await resolveThread(client, id, inline);
       if (inFlight === "resolve") {
         receipt.resolved = true;
       } else {
@@ -771,26 +759,56 @@ async function executePrThreadsAction(client, github, settings, options, body) {
     return runBatch(client, options);
   }
   if (options.edits !== null && options.pr !== null) {
-    const changed = await patchBody(client, options.pr, options.edits);
-    process.stdout.write(
-      `${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`,
-    );
+    const { changed, url } = await patchBody(client, options.pr, options.edits);
+    printPatchOutcome(options.pr, changed, url);
   }
-  for (const id of new Set([options.replyId, options.resolveId].filter((value) => value !== null))) {
-    await dispositionTarget(client, id, options);
-  }
-  if (options.replyId !== null && body !== null) {
-    const comment = await replyToThread(client, options.replyId, body);
-    process.stdout.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id ?? ""}\n`);
-  }
-  if (options.resolveId !== null) {
-    await resolveThread(client, options.resolveId);
-    process.stdout.write(`resolved: ${options.resolveId}\n`);
-  }
+  const confirmation = options.json ? process.stderr : process.stdout;
+  await applyThreadActions(client, options, body, confirmation);
   if (options.list && options.pr !== null) {
     await listPrThreads(github, options.pr, settings, options);
   }
   return 0;
+}
+
+/**
+ * @param {PrTarget} pr
+ * @param {boolean} changed
+ * @param {string | null} url
+ */
+function printPatchOutcome(pr, changed, url) {
+  const fallback = `https://${pr.host ?? "github.com"}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+  process.stdout.write(`${changed ? "updated" : "unchanged"}: ${url ?? fallback}\n`);
+}
+
+/**
+ * @param {GhClient} client
+ * @param {ParsedOptions} options
+ * @param {string | null} body
+ * @param {Pick<NodeJS.WriteStream, "write">} confirmation
+ */
+async function applyThreadActions(client, options, body, confirmation) {
+  let resolveInline = false;
+  for (const id of new Set([options.replyId, options.resolveId].filter((value) => value !== null))) {
+    const target = await dispositionTarget(client, id, options);
+    const inline = target.__typename === "PullRequestReviewThread";
+    if (id === options.replyId && !inline) {
+      throw new DispositionRefusal(`${id} is not a review thread`);
+    }
+    if (id === options.resolveId) {
+      if (!inline && target.__typename !== "IssueComment") {
+        throw new DispositionRefusal(`${id} is not a review thread or PR comment`);
+      }
+      resolveInline = inline;
+    }
+  }
+  if (options.replyId !== null && body !== null) {
+    const comment = await replyToThread(client, options.replyId, body);
+    confirmation.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id ?? ""}\n`);
+  }
+  if (options.resolveId !== null) {
+    await resolveThread(client, options.resolveId, resolveInline);
+    confirmation.write(`resolved: ${options.resolveId}\n`);
+  }
 }
 
 /**

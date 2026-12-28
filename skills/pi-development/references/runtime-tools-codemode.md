@@ -87,7 +87,7 @@ Fork CLI `--working-session`: `/new`, `/resume`, `/fork` reuse launch allowlists
 
 - Prefer native MCP. Validate `mcp.json` against `schemas/mcp.schema.json`. Default `"auto"` tries `initialize` then `server/discover` on rejection. `"protocol": "2026-07-28"` forces stateless with `subscriptions/listen` for tool-list changes, no extension polling. See `docs/mcp.md#protocol-versions`.
 - Custom hosts: `@earendil-works/pi-mcp` root, not coding-agent, exports `createMcpToolName`, `mcpNamespace`, `mcpServerSummary` (first nonblank non-heading description line, initialize instructions for empty description, fallback first line), `createMcpResultSchema`, `isMcpInputSchemaDeclarable` and `toMcpModelContent`. Use `createMcpResultSchema()` for script types (`McpContent`), `toMcpModelContent()` for model content. Use the native aliases; exposure and authority are unchanged; ordinary `createMcpExtension()` needs no companion import.
-- For routed discovery, registration, exchange and refresh pass identical `fetch` to `startMcpSignIn()`, `completeMcpSignIn()` and `createMcpAuthProvider()`; transport alone won't suffice.
+- For routed discovery, registration, exchange and refresh pass identical `fetch` to `startMcpSignIn()`, `completeMcpSignIn()` and `createMcpAuthProvider()` from `@earendil-works/pi-mcp/oauth`; transport alone won't suffice.
 - Await native `StdioTransport` close, not custom kill loops. It closes stdin then escalates TERM/KILL to POSIX process group or Windows tree while launcher lives. Pipe-holding descendants cannot stall indefinitely (about 2.5 seconds default waiting for closure); escaped descendants may survive. See `packages/mcp/src/transports/stdio.ts`.
 
 ## Optional subagents overseer

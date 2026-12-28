@@ -16,7 +16,7 @@ const packages = /** @type {const} */ ({
   roam: "@earendil-works/pi-roam",
 });
 const tests = {
-  base: ["test/discovery.test.mjs", "test/pi-development-facts.test.mjs"],
+  base: ["test/discovery.test.mjs", "test/evaluation-runtime.test.mjs", "test/pi-development-facts.test.mjs"],
   durable: ["test/durable-compat.test.mjs"],
   roam: ["test/roam-compat.test.mjs"],
 };
@@ -91,7 +91,14 @@ function globalAgent() {
     return;
   }
   const dir = join(result.stdout.trim(), packages.base);
-  return existsSync(join(dir, "package.json")) ? dir : undefined;
+  if (!existsSync(join(dir, "package.json"))) {
+    return;
+  }
+  try {
+    return identifyHost(dir, "base").host === "fork" ? dir : undefined;
+  } catch {
+    return;
+  }
 }
 
 const roamIndex = "dist/src/api/v1/index.js";
@@ -239,7 +246,15 @@ function qualify(host, layer, dirs, roamForFacts, durableForFacts) {
   }
 }
 
-if (import.meta.main) {
+const usage = `Usage: node test-support/verify-6cell-matrix.mjs [options]
+  --json                     Print results as JSON
+  --fitch-coding <dir>       Built Fitch Pi coding-agent package directory
+  --fitch-coding-agent <dir> Built Fitch Pi coding-agent package directory
+  --fitch-durable <dir>      Built Fitch Pi Durable package directory
+  --fitch-roam <dir>         Built Fitch Pi Roam package directory
+  -h, --help                 Show this help`;
+
+function main() {
   const { values } = parseArgs({
     options: {
       json: { type: "boolean" },
@@ -247,8 +262,13 @@ if (import.meta.main) {
       "fitch-coding-agent": { type: "string" },
       "fitch-durable": { type: "string" },
       "fitch-roam": { type: "string" },
+      help: { type: "boolean", short: "h" },
     },
   });
+  if (values.help === true) {
+    console.log(usage);
+    return;
+  }
   const official = {
     base: () => packageDir(packages.base),
     durable: () => packageDir(packages.durable),
@@ -262,10 +282,12 @@ if (import.meta.main) {
     );
     return agent;
   };
+  const nonEmpty = (/** @type {string | undefined} */ value) =>
+    value === undefined || value === "" ? undefined : value;
   const roam =
     values["fitch-roam"] ??
-    process.env.PI_FITCH_ROAM_PACKAGE_DIR ??
-    process.env.PI_ROAM_PACKAGE_DIR ??
+    nonEmpty(process.env.PI_FITCH_ROAM_PACKAGE_DIR) ??
+    nonEmpty(process.env.PI_ROAM_PACKAGE_DIR) ??
     builtRoam(agent);
   const roamForFacts = roam !== undefined && isBuiltFork(roam) ? realpathSync(roam) : undefined;
   const fork = {
@@ -274,7 +296,9 @@ if (import.meta.main) {
     roam: () => {
       assert.ok(
         roamForFacts !== undefined,
-        `Expected a built Fitch Pi apps/roam directory at ${roam ?? "--fitch-roam or PI_FITCH_ROAM_PACKAGE_DIR"}`,
+        roam === undefined
+          ? "No built Fitch Pi apps/roam directory found. Pass --fitch-roam or set PI_FITCH_ROAM_PACKAGE_DIR."
+          : `Expected a built Fitch Pi apps/roam directory at ${roam}`,
       );
       return roamForFacts;
     },
@@ -297,6 +321,18 @@ if (import.meta.main) {
     }
   }
   if (results.some(({ status }) => status !== "PASS")) {
+    process.exitCode = 1;
+  }
+}
+
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    if (isRecord(error) && typeof error.code === "string" && error.code.startsWith("ERR_PARSE_ARGS")) {
+      console.error(usage);
+    }
     process.exitCode = 1;
   }
 }

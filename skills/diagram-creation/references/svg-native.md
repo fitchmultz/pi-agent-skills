@@ -131,7 +131,7 @@ Avoid neon on every edge, opaque glass everywhere, thick bright borders around e
 
 - Draw connectors behind nodes.
 - Use 2.5 to 4 source-unit stroke widths on a 1600-wide canvas.
-- Use round caps and joins for clean curves.
+- Use butt line caps on marker-ended connectors and place the arrowhead marker's `refX` at its tip so the marker does not leave a round nub past the point; use round joins for clean curves.
 - Keep arrowheads proportional and solid-filled.
 - Reserve routes before finalizing cards. A connector is part of composition, not cleanup.
 - Use curves only to clarify direction or avoid collisions. Do not add decorative waves.
@@ -161,7 +161,7 @@ SVG gradients use `objectBoundingBox` unless `gradientUnits` is set. A horizonta
 
 ## Visual QA passes
 
-Run `scripts/render_svg.sh`, then actually open the complete PNG, every native crop, and the destination-width preview.
+Run `bash "$SKILL_DIR/scripts/render_svg.sh"`, then actually open the complete PNG, every native crop, and the destination-width preview.
 
 1. **Silhouette pass:** At preview size, confirm entry point, dominant subject, reading order, zone balance, and aspect ratio.
 2. **Layout pass:** Confirm consistent gaps, deliberate alignment, reserved lanes, no dead space, and no false sequence from stacking.

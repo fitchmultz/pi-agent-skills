@@ -44,9 +44,9 @@ npm test
 
 ## Repository-wide verification
 
-Verified locally on 2026-12-27:
+Verified locally on 2026-12-28:
 
-- TypeScript reported zero diagnostics across the Node, browser, and HTML renderer projects. Together they cover 50 JavaScript files: 27 under `evals/`, `skills/`, and `test-support/`, all 21 test suites, and two test fixtures.
+- TypeScript reported zero diagnostics across the Node, browser, HTML renderer, and Roam plugin projects. Together they cover 64 JavaScript and TypeScript files: 36 under `durable/`, `evals/`, `roam/`, `scripts/`, `skills/`, and `test-support/`, all 26 test suites, and two test fixtures.
 - Type-aware Oxlint reported zero errors and zero warnings, with no `oxlint-disable` directives in source or tests.
-- `oxfmt --check .` passed on 155 files, including JavaScript, JSON, Markdown, and YAML. The only ignore patterns are `package-lock.json` and `test/fixtures/*.mjs.tmpl`.
+- `oxfmt --check .` passed on 173 files, including JavaScript, TypeScript, JSON, Markdown, and YAML. The only ignore patterns are `package-lock.json` and `test/fixtures/*.mjs.tmpl`.
 - Python checks passed for all five scripts and their locked environments. ShellCheck passed on all eight shell scripts, and actionlint passed on the compatibility workflow.

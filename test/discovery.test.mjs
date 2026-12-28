@@ -6,22 +6,18 @@ import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isRuntimeSkillFile } from "../roam/bundle.mjs";
-import { filesUnder, isRecord, packAndExtract, parseJson, skillNames } from "../test-support/source-files.mjs";
+import {
+  compareStrings,
+  filesUnder,
+  isRecord,
+  packAndExtract,
+  parseJson,
+  skillNames,
+} from "../test-support/source-files.mjs";
 
 /**
  * @typedef {typeof import("@earendil-works/pi-coding-agent")} PiSdk
  */
-
-/**
- * @param {string} a
- * @param {string} b
- */
-function compareStrings(a, b) {
-  if (a < b) {
-    return -1;
-  }
-  return a > b ? 1 : 0;
-}
 
 /**
  * @param {unknown} value

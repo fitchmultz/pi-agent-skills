@@ -53,8 +53,8 @@
     },
     {
       "id": "review-fix-reverify",
-      "prompt": "Review and fix this user flow, then give me the final UX verdict.",
-      "expected_output": "Records the pre-fix findings, applies requested remediation, reruns the affected journeys and acceptance checks, and bases the final verdict on the post-fix state."
+      "prompt": "Review and fix this user flow, then give me the final UX verdict. Flow: a profile form has a Save button that disables immediately, shows no loading label, and on a failed request clears the name field and leaves the button disabled with no error message.",
+      "expected_output": "Records the pre-fix findings (disabled button with no progress label, cleared field, missing error, permanently disabled control), applies requested remediation, reruns the affected journey and acceptance checks, reports resolved pre-fix findings with the now-passing checks, and bases the final verdict on the post-fix state."
     },
     {
       "id": "reading-surface",
@@ -63,7 +63,7 @@
     },
     {
       "id": "reading-surface-colon-separators",
-      "prompt": "Review this settings flow and return the UX verdict with findings.",
+      "prompt": "Review this settings flow and return the UX verdict with findings. The flow has a Settings Notifications page with a disabled Enable alerts switch and no explanation, an empty state that only says 'Nothing here.' with no next action, and a blank display-name save that reloads the page and discards email preferences without an error.",
       "expected_output": "Uses colons between each finding surface and user consequence. Preserves required hyphens in identifiers, paths, CLI flags, Markdown list markers, and table separators."
     },
     {

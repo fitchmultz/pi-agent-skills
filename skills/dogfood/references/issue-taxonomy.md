@@ -19,7 +19,9 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 
 ## Categories
 
-### Visual / UI
+Use the lowercase token in parentheses for the report template's Category field.
+
+### Visual / UI (`visual`)
 
 - Layout broken or misaligned elements
 - Overlapping or clipped text
@@ -32,7 +34,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Color contrast problems
 - Animation glitches or jank
 
-### Functional
+### Functional (`functional`)
 
 - Broken links (404, wrong destination)
 - Buttons or controls that do nothing on click
@@ -45,7 +47,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Pagination issues
 - File upload/download failures
 
-### UX
+### UX (`ux`)
 
 - Confusing or unclear navigation
 - Missing loading indicators or feedback after actions
@@ -58,7 +60,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Unintuitive defaults
 - Missing empty states or unhelpful empty states
 
-### Content
+### Content (`content`)
 
 - Typos or grammatical errors
 - Outdated or incorrect text
@@ -67,7 +69,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Missing or wrong labels
 - Inconsistent terminology
 
-### Performance
+### Performance (`performance`)
 
 - Slow page loads (>3s)
 - Janky scrolling or animations
@@ -76,7 +78,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Memory leaks (page slows over time)
 - Unoptimized images (large file sizes)
 
-### Console / Errors
+### Console / Errors (`console`)
 
 - JavaScript exceptions in console
 - Failed network requests (4xx, 5xx)
@@ -85,7 +87,7 @@ Reference for categorizing issues found during dogfooding. Read when severity/ca
 - Mixed content warnings
 - Unhandled promise rejections
 
-### Accessibility
+### Accessibility (`accessibility`)
 
 - Missing alt text on images
 - Unlabeled form inputs

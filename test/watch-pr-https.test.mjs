@@ -1066,13 +1066,20 @@ await test("a literal gh executable keeps repository-scoped CLI reads", async (t
   });
   t.after(() => client.close());
   assert.deepEqual(await client.rest(path, { paginate: false }), { from: "literal-gh-cli" });
+  assert.deepEqual(await client.graphql("query($n:Int!){ viewer { login } }", { n: 1 }), {
+    from: "literal-gh-cli",
+  });
   const cliCalls = readLog(logFile);
   assert.equal(basename(executable), "gh");
-  assert.equal(cliCalls.length, 1);
+  assert.equal(cliCalls.length, 2);
   assert(cliCalls[0]);
   assert.deepEqual(cliCalls[0].argv, ["api", path, "--include", "--jq", "."]);
-  assert.equal(cliCalls[0].env.hasGhToken, false);
-  assert.equal(cliCalls[0].env.hasGithubToken, false);
+  assert(cliCalls[1]);
+  assert.equal(cliCalls[1].argv[0], "api");
+  assert.equal(cliCalls[1].argv[1], "graphql");
+  assert.ok(cliCalls[1].argv.includes("query=query($n:Int!){ viewer { login } }"));
+  assert.ok(cliCalls[1].argv.includes("n=1"));
+  assert.ok(cliCalls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
 });
 
 await test("watch-pr --once reuses one HTTPS client across multiple PRs for a named wrapper", async (t) => {
@@ -1191,6 +1198,11 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
     defaultBranchRef: { target: { oid: "base" } },
     pullRequest: {
       headRefOid: HEAD,
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      reviewDecision: null,
       baseRefName: "main",
       baseRefOid: "base",
       baseRef: { target: { oid: "base" } },
@@ -1208,7 +1220,7 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
       return;
     }
     if (req.url === "/graphql") {
-      const { query } = graphqlBody(req);
+      const { query, variables } = graphqlBody(req);
       if (query.includes("reviewThreads")) {
         prPoll++;
         sendJson(res, 200, {
@@ -1243,9 +1255,11 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
         return;
       }
       if (query.includes("node(id:$id)")) {
+        const isComment = typeof variables.id === "string" && variables.id.startsWith("IC_");
         sendJson(res, 200, {
           data: {
             node: {
+              __typename: isComment ? "IssueComment" : "PullRequestReviewThread",
               pullRequest: { number: 418, repository: { nameWithOwner: "workos/tars" } },
             },
           },

@@ -6,8 +6,14 @@ import { setTimeout as delay } from "node:timers/promises";
 const argv = process.argv.slice(2);
 const cli = basename(process.argv[1]);
 if (argv[0] === "auth") process.exit(1); // Keep the offline GitHub client on the CLI path.
-if (cli !== "depot" && ("GH_TOKEN" in process.env || "GITHUB_TOKEN" in process.env)) {
-  throw new Error("Unexpected ambient GitHub credentials");
+const blockedEnvTokens = [
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  ...(cli === "depot" ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : []),
+];
+const leakedTokens = blockedEnvTokens.filter((name) => name in process.env);
+if (leakedTokens.length > 0) {
+  throw new Error(`Unexpected ambient GitHub credentials: ${leakedTokens.join(", ")}`);
 }
 const log = process.env.PR_LOGS_FIXTURE_LOG;
 const key = cli === "depot" ? argv.join(" ") : argv[0] === "api"

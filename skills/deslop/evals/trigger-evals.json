@@ -55,6 +55,11 @@
     "reason": "The request explicitly scopes cleanup to a whole named file."
   },
   {
+    "query": "Deslop the src/payments Python package, including unchanged files in that directory.",
+    "should_trigger": true,
+    "reason": "Explicit cleanup of a named Python directory beyond the code-patterns languages."
+  },
+  {
     "query": "Make this Slack message sound less corporate: 'We would greatly appreciate it if you could kindly review the release notes today.'",
     "should_trigger": true,
     "reason": "An existing short message needs a natural, concise edit."

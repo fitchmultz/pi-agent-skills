@@ -1,10 +1,9 @@
 # Smell rubric
 
-Inspired by the author's internal Orrery engine: structural signals plus
-behavior-based questions about cohesion and duplication. This rubric is
-self-contained and does not inherit Orrery's quotas or thresholds. Judge the
-actual code, callers, and project contracts. Metrics are evidence to interpret,
-not admission gates for review.
+Use structural signals plus behavior-based questions about cohesion and
+duplication. This rubric is self-contained and sets no quotas or thresholds.
+Judge the actual code, callers, and project contracts. Metrics are evidence to
+interpret, not admission gates for review.
 
 ## Structural evidence
 

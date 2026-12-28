@@ -58,5 +58,10 @@
     "query": "Review this TypeScript streaming parser for correctness.",
     "should_trigger": false,
     "reason": "Code review without browser/TUI user-flow observation."
+  },
+  {
+    "query": "Review the settings flow's usability and recovery behavior from the code diff and design notes.",
+    "should_trigger": false,
+    "reason": "Read-only review of code, designs, or existing evidence belongs to ux-review, not hands-on dogfood QA of a running product."
   }
 ]

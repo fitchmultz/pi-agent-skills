@@ -7,9 +7,11 @@ Read this reference when configuring fonts, favicons, external assets, strict-CS
 | Delivery target                                                                       | Asset and bundling rules                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Multi-file web app** (React, Next.js, Vite, Astro, Svelte)                          | Use the project's existing build pipeline, design tokens, and component primitives. Bundle fonts and icons locally where supported; avoid injecting rogue CDNs into an app that already bundles assets. Verify both dev server and production build (`npm run build` / typecheck) when the project has one.                                                                                                                         |
-| **Standalone single-file HTML** (emailed/shared brief, local artifact, static upload) | Keep CSS, JS, inline SVG icons, inline SVG favicon, and datasets inside one self-contained `.html` file. Never `fetch()` relative local JSON files that break when opened elsewhere. Keep system fallback stacks crisp in case external font hosts are offline, or inline subset WOFF2 fonts if full offline typography is required.                                                                                                |
+| **Standalone single-file HTML** (emailed/shared brief, local artifact, static upload) | When the target's verified CSP permits inline `<script>`/`<style>` and `data:` images, keep CSS, JS, inline SVG icons, inline SVG favicon, and datasets inside one self-contained `.html` file. Never `fetch()` relative local JSON files that break when opened elsewhere. Keep system fallback stacks crisp in case external font hosts are offline, or inline subset WOFF2 fonts if full offline typography is required.         |
 | **Strict-CSP hosted page** (sandboxed viewers, static page hosts, internal portals)   | Check the target host's exact `Content-Security-Policy` (`script-src`, `style-src`, `img-src`, `font-src`) before choosing inline vs. external assets. Inline `<script>` only runs if the host allows `'unsafe-inline'` or a matching nonce/hash; under `script-src 'self'` without those, serve JS from an external `'self'` or allowlisted CDN script with verified `sha384` SRI. Test locally under the host's exact CSP header. |
 | **Printable / archival HTML document**                                                | Add a complete `@media print` stylesheet (details below) so Chrome/Safari "Save as PDF" produces a crisp, readable document without blank scroll-reveal sections or broken dark fills.                                                                                                                                                                                                                                              |
+
+**Branch packaging on the verified CSP:** Verify the destination's actual header before choosing a format. A single-file inline HTML artifact works only when the verified CSP permits every inline asset it uses: inline `<script>` under `script-src` (via `'unsafe-inline'`, a matching nonce/hash, or no script needed), inline `<style>` under `style-src`, and a `data:` favicon under `img-src`. Match each blocked asset to its directive and move assets to same-origin files only when that directive allows `'self'` (for example `/app.js` under `script-src 'self'` or `/styles.css` under `style-src 'self'`). Drop scripts for a no-JS document only when inline styles and other assets remain permitted. If the requester requires a strict single-file artifact and the CSP blocks any required inline asset, report the conflict instead of silently changing formats.
 
 ## Strict-CSP and SRI discipline
 
@@ -40,6 +42,8 @@ When external CDN resources (for example, `@fontsource/*` stylesheets or animati
   - Display serif: `"Instrument Serif", Georgia, "Times New Roman", serif`
   - UI sans: `"Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`
   - Monospace: `"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`
+- Preload only the critical above-the-fold font file with `<link rel="preload" href="/fonts/display.woff2" as="font" type="font/woff2" crossorigin>`; preloading every weight competes with critical CSS and delays first paint.
+- Reduce layout shift between fallback and web fonts by matching fallback metrics: declare a local fallback `@font-face` with `size-adjust`, `ascent-override`, `descent-override`, and `line-gap-override` (or use `font-size-adjust`) based on the actual font metrics.
 - For single-file Vite/React bundles or fully offline pages, embedding subset WOFF2 `@font-face` data URIs eliminates external font dependencies completely (keep total file size mindful of host upload limits).
 
 ## Essential document head and favicon checklist
@@ -52,7 +56,7 @@ Include a clean, complete `<head>` on every HTML page or app shell:
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="light" />
     <title>Clear, specific page title</title>
     <meta name="description" content="One-sentence factual summary." />
     <link
@@ -63,7 +67,7 @@ Include a clean, complete `<head>` on every HTML page or app shell:
   </head>
 ```
 
-- Set `<meta name="color-scheme">` to match the actual theme (`light`, `dark`, or `light dark`) so native scrollbars, form controls, and browser chrome harmonize with the canvas.
+- Set `<meta name="color-scheme">` to match the actual theme (`light`, `dark`, or `light dark` only for adaptive pages) so native scrollbars, form controls, and browser chrome harmonize with the canvas.
 - Use the inline `data:image/svg+xml` `<link rel="icon">` only when `img-src` permits `data:`; on same-origin-only CSP hosts and multi-file web apps, serve `/favicon.svg` (plus a fallback `/favicon.ico` or `32×32` PNG, `apple-touch-icon`, and `<meta name="theme-color">`) and remove leftover template favicons from `public/`.
 
 ## Print-ready HTML document rules (`@media print`)
@@ -84,8 +88,8 @@ When an artifact is a brief, report, memo, or document that readers might print 
     background: #ffffff !important;
     color: #111827 !important;
   }
-  header,
-  nav,
+  .site-header,
+  .site-nav,
   .no-print,
   canvas.ambient-bg {
     display: none !important;
@@ -97,9 +101,14 @@ When an artifact is a brief, report, memo, or document that readers might print 
     transform: none !important;
   }
   figure,
-  table,
-  .card,
   .chart-panel {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -111,5 +120,7 @@ When an artifact is a brief, report, memo, or document that readers might print 
   }
 }
 ```
+
+Scope `display: none` to explicit chrome classes such as `.site-header` and `.site-nav`, never bare `header` or `nav`: bare selectors also hide `<article><header>` and in-content `<nav>` landmarks. Avoid blanket `break-inside: avoid` on tall tables or card containers that can exceed a page; keep figures and rows intact, repeat `<thead>` with `display: table-header-group`, and let tall content split across pages.
 
 Ensure static data summaries or key charts remain legible in print (for example, dark-theme SVG text should reference CSS variables that flip cleanly to dark ink under `@media print`).

@@ -27,7 +27,7 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 - Ship TypeScript source that Pi loads without a compile step: erasable syntax only, relative imports with the `.ts` extension, `noEmit`.
 - Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md). For TypeScript packages, use `NodeNext` modules, target `ES2024`, and enable `strict` and the other compiler options in section 4.2 of the [Oxlint and Oxfmt standard](https://fitchhub.com/standards/oxlint-oxfmt.md). See `docs/code-quality.md` in `fitchmultz/.github` for adoption and CI evidence.
 - Pin the Pi packages that the package imports, and `typescript`, `oxlint`, `tsrs`, and `oxfmt`, to exact versions in `devDependencies`.
-- A package that builds `dist/` has a `prepare` script that produces it during a Git install. Official Pi runs `npm install --omit=dev`; the fork first runs `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` when `package-lock.json` exists and falls back to `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock` when the lockfile is absent or out of sync.
+- A package that builds `dist/` has a `prepare` script that produces it during a Git install. Official Pi runs `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund`; the fork first runs `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` when `package-lock.json` exists and falls back to `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock` when the lockfile is absent or out of sync.
 - The `compilerOptions.paths` entry for `@earendil-works/pi-ai` is in [Tool schemas and arguments](current-version-hazards.md#tool-schemas-and-arguments).
 
 ## Lint, format, and tests
@@ -37,9 +37,9 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 - Tests use `node --test` on files named `test/<subject>.test.ts`. `npm test` runs all of them offline, with no credentials and no paid calls.
 - Keep at least one test that loads the extension through the real host and exercises the changed tool, command, or event.
 - In that test, take the host from the variables that shared CI sets: `PI_HOST_INDEX` (the SDK entry) and `PI_HOST_CLI` (the CLI). Assert `PI_COMPAT_EXPECTED_VERSION` and `PI_COMPAT_EXPECTED_PACKAGE_DIR` when they are set. Without them, use the development pin.
-- Point real-host CLI tests at an isolated `--agent-dir` and set `PI_OFFLINE=1` to skip automatic startup requests to pi.dev. The flag overrides an inherited `PI_CODING_AGENT_DIR`; offline mode does not block explicit provider or package calls. See `docs/cli.md` and `docs/environment-variables.md`.
+- Point real-host CLI tests at an isolated `--agent-dir` and set `PI_OFFLINE=1` to skip automatic startup requests to pi.dev. The flag overrides an inherited `PI_CODING_AGENT_DIR`; offline mode does not block explicit provider requests, local `pi install`, or `pi list`, but `pi update` skips package updates under `PI_OFFLINE=1` (omit `PI_OFFLINE` for post-release update gates). See `docs/cli.md` and `docs/environment-variables.md`.
 - A test must fail when the behavior breaks.
-- The fork repository uses Biome and vitest through its own commands. Do not add `oxlint` there.
+- The fork repository uses Biome plus Oxlint on fork-owned TypeScript/JavaScript files through its own `npm run check` commands; follow its `AGENTS.override.md`.
 
 ## The gate
 
@@ -49,7 +49,7 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 - When a repository's `AGENTS.md` says that a gate runs only locally, with no CI job that runs it, that rule wins: run that gate before the push.
 - The step scripts are `format:check`, `lint`, `typecheck`, `test`, and `pack:check`, with `format` and `lint:fix` to write fixes. Never name one step `check`.
 - In a repository where `check` does not exist or is one step, the complete gate is the one that its `AGENTS.md` names. Change the script names only when the task is that change.
-- In the fork repository, `npm run build` hydrates the committed catalog and builds the packages. `npm run check` checks packages and Pi Roam in parallel; Biome reads changed files locally and all files in CI or with `npm run check:all`. `npm run check:fix` writes fixes; review any staged fixes from pre-commit. Neither check runs the tests. Follow the fork’s `AGENTS.md` for the required checks and run focused tests through `./test.sh -- <command>`.
+- In the fork repository, `npm run build` hydrates the committed catalog and builds the packages. `npm run check` checks packages and Pi Roam in parallel; Biome reads changed files locally and all files in CI or with `npm run check:all`. `npm run check:fix` writes fixes; review any staged fixes from pre-commit. The only test `npm run check` runs is Pi Roam's `mutation-paths.test.ts`; run other tests through `./test.sh`. Follow the fork’s `AGENTS.override.md` for the required checks and focused tests through `./test.sh -- <command>`.
 - Coding-agent, Chord and Durable test files normally share Vitest workers. Restore state, use Vitest’s environment stubs and spies, and register shared support hooks through `vitest.support-hooks.ts`. Vitest module mocks select isolation automatically. Use `// vitest: isolated (<why>)` only when a test needs a fresh module graph.
 
 ## CI
@@ -77,7 +77,7 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 
 An npm channel has a fleet entry with `npmRelease: "automatic"` and the workflows `npm-version.yml` and `npm-release.yml`. The flow is in `docs/npm-releases.md` of `fitchmultz/.github`.
 
-- On an npm channel, a merge to `main` that changes the installed package is the release. After each merge, `npm-version.yml` compares the package built from `main` with the latest version on npm. A merge that changes only CI, tests, development scripts, `devDependencies`, or `CHANGELOG.md` releases nothing and waits for the next merge that changes the package.
+- On an npm channel, a merge to `main` that changes the installed package is the release. Scheduled and manual runs of `npm-version.yml` compare the package built from `main` with the latest version on npm; its `workflow_run` callback recovers an unfinished release but never starts another version, so queued merges wait for the next scheduled or manual run. A merge that changes only CI, tests, development scripts, `devDependencies`, or `CHANGELOG.md` releases nothing and waits for the next package-affecting run.
 - When the package changed, the release bot commits `chore(release): X.Y.Z` directly to `main`, with the new version, the lockfile, and the changelog. There is no version pull request. That commit starts `npm-release.yml`, which tests the packed package on both hosts, then creates the tag and the GitHub Release and publishes to npm.
 - On an npm channel, do not edit `version`, create a tag, create a GitHub Release, or run `npm publish`.
 - Publication uses npm trusted publishing. There is no npm token to read.

@@ -10,9 +10,12 @@ import datetime as dt
 import difflib
 import hashlib
 import json
+import locale
 import os
 import pathlib
+import re
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -26,15 +29,16 @@ VERSION = "0.3.1"
 HELP_EPILOG = dedent(
     """
     Quick examples:
-      python3 ./scripts/ssh-unix-ops.py doctor --host user@example-host
-      python3 ./scripts/ssh-unix-ops.py read --host user@example-host --path /srv/app/app.conf
-      python3 ./scripts/ssh-unix-ops.py upload --host user@example-host --local-path ./app.conf --remote-path /tmp/app.conf --verify-sha256
-      cat new.conf | python3 ./scripts/ssh-unix-ops.py diff --host user@example-host --remote-path /srv/app/app.conf --stdin
-      python3 ./scripts/ssh-unix-ops.py backup --host user@example-host --path /srv/app/app.conf
+      python3 <skill-dir>/scripts/ssh-unix-ops.py doctor --host user@example-host
+      python3 <skill-dir>/scripts/ssh-unix-ops.py read --host user@example-host --path /srv/app/app.conf
+      python3 <skill-dir>/scripts/ssh-unix-ops.py upload --host user@example-host --local-path ./app.conf --remote-path /tmp/app.conf --verify-sha256
+      cat new.conf | python3 <skill-dir>/scripts/ssh-unix-ops.py diff --host user@example-host --remote-path /srv/app/app.conf --stdin
+      python3 <skill-dir>/scripts/ssh-unix-ops.py backup --host user@example-host --path /srv/app/app.conf
 
     Exit codes:
-      0 success; 1 semantic difference (diff/tree-diff); 2 usage or safety refusal;
-      3 local operational failure. SSH and remote-command failures propagate.
+      0 success; 1 semantic difference (diff/tree-diff) or remote exec exit status;
+      2 usage or safety refusal (local or remote); 3 local operational failure or checksum mismatch.
+      SSH and remote-command failures propagate.
     """
 ).strip()
 
@@ -112,9 +116,27 @@ REMOTE_COMMON = (
         if mode_arg == '-':
             return None
         try:
-            return int(mode_arg, 8)
+            mode = int(mode_arg, 8)
         except ValueError:
             fail(f"invalid file mode: {mode_arg!r}; expected octal like 0644")
+        if not 0 <= mode <= 0o7777:
+            fail(f"invalid file mode: {mode_arg!r}; expected octal between 0000 and 7777")
+        return mode
+
+    def handle_uncaught(exc_type, exc, _traceback):
+        if issubclass(exc_type, (LookupError, ValueError)):
+            exit_code = 2
+        else:
+            exit_code = 3
+        print(f"error: {exc}", file=sys.stderr)
+        try:
+            sys.stderr.flush()
+            sys.stdout.flush()
+        except OSError:
+            pass
+        os._exit(exit_code)
+
+    sys.excepthook = handle_uncaught
     """
     ).strip()
     + "\n\n"
@@ -132,26 +154,41 @@ REMOTE_READ = (
 
     ensure_existing_regular_file(path, action='read', follow_symlinks=follow_symlinks)
     start_index = max(start_line - 1, 0)
-    if max_lines < 0:
-        text = path.read_text(encoding=encoding, errors='replace')
+    if max_lines == 0:
+        pass
+    elif max_lines < 0:
+        with path.open('r', encoding=encoding, errors='replace', newline='') as fh:
+            text = fh.read()
         lines = text.splitlines(keepends=True)
         sys.stdout.write(''.join(lines[start_index:]))
     else:
-        with path.open('r', encoding=encoding, errors='replace') as fh:
-            if max_lines > 0:
-                stop_index = start_index + max_lines
-                line_index = 0
-                while line_index < stop_index:
-                    chunk = fh.read(16384)
-                    if not chunk:
-                        break
-                    for part in chunk.splitlines(keepends=True):
-                        if line_index >= start_index:
-                            sys.stdout.write(part)
-                        if part[-1] in '\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029':
-                            line_index += 1
-                            if line_index >= stop_index:
-                                break
+        stop_index = start_index + max_lines
+        line_index = 0
+        pending = ''
+        eof = False
+        with path.open('r', encoding=encoding, errors='replace', newline='') as fh:
+            while line_index < stop_index and not eof:
+                chunk = fh.read(16384)
+                if not chunk:
+                    eof = True
+                    data = pending
+                    pending = ''
+                else:
+                    data = pending + chunk
+                    if data.endswith('\r'):
+                        pending = '\r'
+                        data = data[:-1]
+                    else:
+                        pending = ''
+                if not data:
+                    continue
+                for part in data.splitlines(keepends=True):
+                    if line_index >= start_index:
+                        sys.stdout.write(part)
+                    if part[-1] in '\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029':
+                        line_index += 1
+                        if line_index >= stop_index:
+                            break
     """
     ).strip()
     + "\n"
@@ -161,7 +198,6 @@ REMOTE_WRITE = (
     REMOTE_COMMON
     + dedent(
         r"""
-    import os
     import tempfile
 
     path = pathlib.Path(sys.argv[1])
@@ -200,7 +236,6 @@ REMOTE_REPLACE = (
     + dedent(
         r"""
     import json
-    import os
     import tempfile
 
     def find_all(haystack, needle):
@@ -214,14 +249,22 @@ REMOTE_REPLACE = (
             start = idx + len(needle)
 
     path = pathlib.Path(sys.argv[1])
-    spec = json.loads(sys.stdin.read())
+    try:
+        spec = json.loads(sys.stdin.read())
+    except json.JSONDecodeError as exc:
+        fail(f'replace spec is not valid JSON: {exc}')
+    if not isinstance(spec, dict):
+        fail('replace spec must be a JSON object')
     encoding = spec.get('encoding', 'utf-8')
+    if not isinstance(encoding, str):
+        fail('replace spec encoding must be a string')
     edits = spec.get('edits')
     if not isinstance(edits, list) or not edits:
         fail('spec must contain a non-empty edits array')
 
     target_mode = ensure_existing_regular_file(path, action='edit')
-    original = path.read_text(encoding=encoding, errors='strict')
+    with path.open('r', encoding=encoding, errors='strict', newline='') as fh:
+        original = fh.read()
     planned = []
     for edit_index, edit in enumerate(edits):
         if not isinstance(edit, dict):
@@ -234,7 +277,20 @@ REMOTE_REPLACE = (
             fail(f'edit #{edit_index + 1} old/new must be strings')
         if old == '':
             fail(f'edit #{edit_index + 1} old must not be empty')
-        expected_count = int(edit.get('expected_count', 1))
+        if 'expected_count' in edit:
+            raw_count = edit['expected_count']
+            if isinstance(raw_count, bool) or (
+                isinstance(raw_count, float) and not raw_count.is_integer()
+            ):
+                fail(f'edit #{edit_index + 1} expected_count must be an integer')
+            try:
+                expected_count = int(raw_count)
+            except (ValueError, TypeError, OverflowError):
+                fail(f'edit #{edit_index + 1} expected_count must be an integer')
+            if expected_count < 0:
+                fail(f'edit #{edit_index + 1} expected_count must be >= 0')
+        else:
+            expected_count = 1
         matches = find_all(original, old)
         if len(matches) != expected_count:
             fail(f"edit #{edit_index + 1} expected {expected_count} match(es) for {old!r}, found {len(matches)}")
@@ -301,7 +357,39 @@ REMOTE_BACKUP = (
     REMOTE_COMMON
     + dedent(
         r"""
+    import ctypes
+    import errno
     import shutil
+    import tempfile
+
+    def atomic_noclobber_rename(src, dst):
+        libc = ctypes.CDLL(None, use_errno=True)
+        src_bytes = os.fsencode(str(src))
+        dst_bytes = os.fsencode(str(dst))
+        if sys.platform == 'darwin':
+            renamex_np = getattr(libc, 'renamex_np', None)
+            if renamex_np is None:
+                return False
+            renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            renamex_np.restype = ctypes.c_int
+            result = renamex_np(src_bytes, dst_bytes, 4)
+        elif sys.platform.startswith('linux'):
+            renameat2 = getattr(libc, 'renameat2', None)
+            if renameat2 is None:
+                return False
+            renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            renameat2.restype = ctypes.c_int
+            result = renameat2(-100, src_bytes, -100, dst_bytes, 1)
+        else:
+            return False
+        if result == 0:
+            return True
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            fail(f'destination already exists: {dst}')
+        if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP)):
+            return False
+        raise OSError(err, os.strerror(err), str(dst))
 
     src = pathlib.Path(sys.argv[1])
     dest = pathlib.Path(sys.argv[2])
@@ -313,8 +401,42 @@ REMOTE_BACKUP = (
     if lstat_or_none(dest) is not None:
         fail(f'destination already exists: {dest}')
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest, follow_symlinks=follow_symlinks)
-    print(dest)
+    fd, tmp_name = tempfile.mkstemp(prefix='.ssh-unix-ops-backup.', suffix='.tmp', dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, 'wb') as tmp_fh:
+            with src.open('rb') as src_fh:
+                shutil.copyfileobj(src_fh, tmp_fh)
+            tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
+        shutil.copystat(src, tmp_name, follow_symlinks=follow_symlinks)
+        try:
+            os.link(tmp_name, dest)
+        except FileExistsError:
+            fail(f'destination already exists: {dest}')
+        except OSError as exc:
+            if exc.errno == errno.EEXIST:
+                fail(f'destination already exists: {dest}')
+            if exc.errno not in (
+                errno.EXDEV,
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP),
+                errno.EMLINK,
+                errno.ENOSYS,
+                errno.EINVAL,
+            ):
+                raise
+            if not atomic_noclobber_rename(tmp_name, dest):
+                fail(f'cannot create atomic no-clobber backup at {dest}: filesystem supports neither hard links nor atomic no-clobber rename', exit_code=3)
+        else:
+            os.unlink(tmp_name)
+        print(dest)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
     """
     ).strip()
     + "\n"
@@ -324,7 +446,6 @@ REMOTE_RESTORE = (
     REMOTE_COMMON
     + dedent(
         r"""
-    import os
     import shutil
     import tempfile
 
@@ -375,14 +496,11 @@ REMOTE_SHA256 = (
 )
 
 REMOTE_TREE_MANIFEST = (
-    dedent(
+    REMOTE_COMMON
+    + dedent(
         r"""
     import hashlib
     import json
-    import os
-    import pathlib
-    import stat
-    import sys
 
     root = pathlib.Path(sys.argv[1])
     include_sha256 = sys.argv[2] == '1'
@@ -396,7 +514,7 @@ REMOTE_TREE_MANIFEST = (
         return h.hexdigest()
 
     def emit(entry):
-        entries.append(json.dumps(entry, ensure_ascii=False, sort_keys=True))
+        entries.append(json.dumps(entry, ensure_ascii=True, sort_keys=True))
 
     def walk(path, rel):
         st = path.lstat()
@@ -420,9 +538,8 @@ REMOTE_TREE_MANIFEST = (
             return
         emit({'mode': mode, 'path': rel, 'type': 'other'})
 
-    if not root.exists() and not root.is_symlink():
-        print(f'error: path does not exist: {root}', file=sys.stderr)
-        raise SystemExit(2)
+    if lstat_or_none(root) is None:
+        fail(f'path does not exist: {root}')
 
     walk(root, '.')
     for line in entries:
@@ -486,9 +603,12 @@ class RemotePlatform(TypedDict):
 class FriendlyArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
+        hint = f"Hint: run '{self.prog} --help'"
+        if self._subparsers is not None:
+            hint += f" or '{self.prog} <subcommand> --help'"
         self.exit(
             2,
-            f"{self.prog}: error: {message}\nHint: run '{self.prog} --help' or '{self.prog} <subcommand> --help'.\n",
+            f"{self.prog}: error: {message}\n{hint}.\n",
         )
 
 
@@ -526,12 +646,39 @@ def lstat_local_or_none(path: pathlib.Path) -> os.stat_result | None:
         return None
 
 
+def split_ssh_option(option: str) -> tuple[str, str | None]:
+    stripped = option.strip()
+    separator_index = len(stripped)
+    for index, char in enumerate(stripped):
+        if char in "= \t":
+            separator_index = index
+            break
+    key = stripped[:separator_index].strip().lower()
+    value = stripped[separator_index:].lstrip("= \t").strip()
+    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+        value = value[1:-1]
+    return key, value or None
+
+
 def merged_ssh_options(user_options: list[str]) -> list[str]:
-    option_keys = {option.split("=", 1)[0].strip().lower() for option in user_options}
+    option_keys = {split_ssh_option(option)[0] for option in user_options}
     merged = list(user_options)
     if "batchmode" not in option_keys:
         merged = DEFAULT_SSH_OPTIONS + merged
     return merged
+
+
+def effective_batch_mode(options: list[str]) -> str | None:
+    for option in options:
+        key, value = split_ssh_option(option)
+        if key == "batchmode":
+            return value
+    return None
+
+
+def is_noninteractive_ssh(options: list[str]) -> bool:
+    value = effective_batch_mode(merged_ssh_options(options))
+    return value is not None and value.strip().lower() in {"yes", "true", "1"}
 
 
 def build_ssh_argv(host: str, remote_command: str, ssh_options: list[str]) -> list[str]:
@@ -659,20 +806,26 @@ def run_ssh_capture(
     if verbose:
         print_command(argv)
     try:
-        if text:
-            input_text = (
-                stdin_bytes.decode("utf-8")
-                if isinstance(stdin_bytes, bytes)
-                else stdin_bytes
-            )
-            return subprocess.run(
-                argv, input=input_text, capture_output=True, check=False, text=True
-            )
-        return subprocess.run(
+        completed = subprocess.run(
             argv, input=stdin_bytes, capture_output=True, check=False, text=False
         )
     except FileNotFoundError as exc:
         die(f"required local command not found: {exc.filename or 'ssh'}", exit_code=3)
+    if text:
+        return subprocess.CompletedProcess(
+            completed.args,
+            completed.returncode,
+            decode_captured_text(completed.stdout),
+            decode_captured_text(completed.stderr),
+        )
+    return completed
+
+
+def decode_captured_text(data: bytes) -> str:
+    if not data:
+        return ""
+    encoding = "utf-8" if sys.flags.utf8_mode else locale.getpreferredencoding(False)
+    return data.decode(encoding, errors="replace")
 
 
 def maybe_explain_ssh_failure(stderr_bytes: bytes) -> None:
@@ -742,9 +895,11 @@ def parse_mode_string(mode: str | None) -> str | None:
     if mode is None:
         return None
     try:
-        int(mode, 8)
+        value = int(mode, 8)
     except ValueError:
         die(f"invalid file mode: {mode!r}; expected octal like 0644")
+    if not 0 <= value <= 0o7777:
+        die(f"invalid file mode: {mode!r}; expected octal between 0000 and 7777")
     return mode
 
 
@@ -798,9 +953,9 @@ def ensure_local_mutable_regular_file_target(
     return stat.S_IMODE(st.st_mode)
 
 
-def atomic_write_local(
+def stage_local_file(
     path: pathlib.Path, data: bytes, *, make_parents: bool, mode: str | None
-) -> None:
+) -> str:
     target_mode = parse_mode_string(mode)
     existing_mode = ensure_local_mutable_regular_file_target(
         path, action="overwrite", make_parents=make_parents
@@ -810,6 +965,7 @@ def atomic_write_local(
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
+    written = False
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -817,11 +973,12 @@ def atomic_write_local(
             os.fsync(fh.fileno())
         if resolved_mode is not None:
             os.chmod(tmp_name, resolved_mode)
-        os.replace(tmp_name, path)
+        written = True
     finally:
-        if os.path.exists(tmp_name):
+        if not written and os.path.exists(tmp_name):
             with suppress(OSError):
                 os.unlink(tmp_name)
+    return tmp_name
 
 
 def require_exactly_one_source(options: list[tuple[str, bool]]) -> None:
@@ -847,7 +1004,8 @@ def read_local_text(
         path, action="read", follow_symlinks=follow_symlinks
     )
     try:
-        return path.read_text(encoding=encoding, errors="replace")
+        with path.open("r", encoding=encoding, errors="replace", newline="") as fh:
+            return fh.read()
     except OSError as exc:
         die(f"failed to read local text file {path}: {exc}", exit_code=3)
 
@@ -899,7 +1057,7 @@ def local_manifest_lines(root: pathlib.Path, *, include_sha256: bool) -> list[st
     entries: list[str] = []
 
     def emit(entry: dict[str, object]) -> None:
-        entries.append(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+        entries.append(json.dumps(entry, ensure_ascii=True, sort_keys=True) + "\n")
 
     def walk(path: pathlib.Path, rel: str) -> None:
         st = path.lstat()
@@ -976,20 +1134,38 @@ def stream_pipe(
     if verbose:
         print_command(producer_argv)
         print_command(consumer_argv)
+    producer_is_ssh = pathlib.Path(producer_argv[0]).name == "ssh"
+    consumer_is_ssh = pathlib.Path(consumer_argv[0]).name == "ssh"
     try:
         with subprocess.Popen(
             producer_argv, stdout=subprocess.PIPE, env=producer_env
         ) as producer:
-            if producer.stdout is None:
-                die("failed to open producer stdout pipe", exit_code=3)
-            with subprocess.Popen(
-                consumer_argv, stdin=producer.stdout, env=consumer_env
-            ) as consumer:
-                producer.stdout.close()
-                consumer_rc = consumer.wait()
-            producer_rc = producer.wait()
+            try:
+                if producer.stdout is None:
+                    die("failed to open producer stdout pipe", exit_code=3)
+                with subprocess.Popen(
+                    consumer_argv, stdin=producer.stdout, env=consumer_env
+                ) as consumer:
+                    try:
+                        producer.stdout.close()
+                        consumer_rc = consumer.wait()
+                    except BaseException:
+                        with suppress(OSError):
+                            consumer.kill()
+                        raise
+                producer_rc = producer.wait()
+            except BaseException:
+                with suppress(OSError):
+                    producer.kill()
+                raise
     except FileNotFoundError as exc:
         die(f"required local command not found: {exc.filename}", exit_code=3)
+    if producer_is_ssh and producer_rc == 255:
+        return 255
+    if consumer_is_ssh and consumer_rc == 255:
+        return 255
+    if producer_rc != 0 and producer_rc not in (-signal.SIGPIPE, 128 + signal.SIGPIPE):
+        return producer_rc
     if consumer_rc != 0:
         return consumer_rc
     return producer_rc
@@ -1050,7 +1226,7 @@ def command_doctor(args: argparse.Namespace) -> int:
                 "command": "doctor",
                 "host": args.host,
                 "facts": facts,
-                "noninteractive": True,
+                "noninteractive": is_noninteractive_ssh(args.ssh_option),
                 "platform": platform,
                 "sshOptions": merged_ssh_options(args.ssh_option),
                 "version": VERSION,
@@ -1148,9 +1324,9 @@ def command_replace(args: argparse.Namespace) -> int:
         die(
             f"replace spec is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}"
         )
-    edits = spec.get("edits")
-    if not isinstance(edits, list) or not edits:
-        die("replace spec must contain a non-empty edits array")
+    edits_requested = 0
+    if isinstance(spec, dict) and isinstance(spec.get("edits"), list):
+        edits_requested = len(spec["edits"])
 
     remote_command = shell_join(["python3", "-c", REMOTE_REPLACE, args.path])
     completed = run_ssh_capture(
@@ -1168,7 +1344,7 @@ def command_replace(args: argparse.Namespace) -> int:
         print_json(
             {
                 "command": "replace",
-                "editsRequested": len(edits),
+                "editsRequested": edits_requested,
                 "host": args.host,
                 "path": args.path,
                 "status": "ok",
@@ -1207,7 +1383,7 @@ def command_upload(args: argparse.Namespace) -> int:
 
     remote_hash: str | None = None
     if args.verify_sha256:
-        local_hash = sha256_path_local(local_path, follow_symlinks=args.follow_symlinks)
+        local_hash = sha256_bytes(data)
         remote_hash = remote_sha256(
             args.host, args.remote_path, args.ssh_option, verbose=args.verbose
         )
@@ -1258,26 +1434,36 @@ def command_download(args: argparse.Namespace) -> int:
         return completed.returncode
 
     local_path = pathlib.Path(args.local_path)
-    atomic_write_local(
-        local_path, completed.stdout, make_parents=args.make_parents, mode=args.mode
-    )
-
     remote_hash: str | None = None
-    if args.verify_sha256:
-        local_hash = sha256_bytes(completed.stdout)
-        remote_hash = remote_sha256(
-            args.host,
-            args.remote_path,
-            args.ssh_option,
-            follow_symlinks=args.follow_symlinks,
-            verbose=args.verbose,
+    tmp_name: str | None = None
+    try:
+        tmp_name = stage_local_file(
+            local_path,
+            completed.stdout,
+            make_parents=args.make_parents,
+            mode=args.mode,
         )
-        if local_hash != remote_hash:
-            print(
-                f"sha256 mismatch after download: local={local_hash} remote={remote_hash}",
-                file=sys.stderr,
+        if args.verify_sha256:
+            local_hash = sha256_bytes(completed.stdout)
+            remote_hash = remote_sha256(
+                args.host,
+                args.remote_path,
+                args.ssh_option,
+                follow_symlinks=args.follow_symlinks,
+                verbose=args.verbose,
             )
-            return 3
+            if local_hash != remote_hash:
+                print(
+                    f"sha256 mismatch after download: local={local_hash} remote={remote_hash}",
+                    file=sys.stderr,
+                )
+                return 3
+        os.replace(tmp_name, local_path)
+        tmp_name = None
+    finally:
+        if tmp_name is not None and os.path.exists(tmp_name):
+            with suppress(OSError):
+                os.unlink(tmp_name)
 
     if args.json:
         print_json(
@@ -1305,7 +1491,7 @@ def command_download(args: argparse.Namespace) -> int:
 def command_backup(args: argparse.Namespace) -> int:
     dest = (
         args.dest
-        or f"{args.path}.{dt.datetime.now(dt.UTC).strftime('%Y%m%dT%H%M%SZ')}.bak"
+        or f"{args.path}.{dt.datetime.now(dt.UTC).strftime('%Y%m%dT%H%M%S.%fZ')}.bak"
     )
     remote_command = shell_join(
         [
@@ -1375,10 +1561,34 @@ def command_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_unified_diff(
+    from_lines: list[str],
+    to_lines: list[str],
+    *,
+    fromfile: str,
+    tofile: str,
+    context: int,
+) -> None:
+    diff = difflib.unified_diff(
+        from_lines, to_lines, fromfile=fromfile, tofile=tofile, n=context
+    )
+    for line in diff:
+        if line.endswith("\n"):
+            sys.stdout.write(line)
+        else:
+            sys.stdout.write(line + "\n\\ No newline at end of file\n")
+
+
+def split_diff_lines(text: str) -> list[str]:
+    return [match.group(0) for match in re.finditer(r"[^\n]*\n|[^\n]+", text)]
+
+
 def command_diff(args: argparse.Namespace) -> int:
     require_exactly_one_source(
         [("--local-path", args.local_path is not None), ("--stdin", args.stdin)]
     )
+    if args.context < 0:
+        die("--context must be >= 0")
     remote_command = shell_join(
         [
             "python3",
@@ -1410,18 +1620,17 @@ def command_diff(args: argparse.Namespace) -> int:
         local_label = args.stdin_label
         local_text = sys.stdin.buffer.read().decode(args.encoding, errors="replace")
 
-    remote_lines = remote_text.splitlines(keepends=True)
-    local_lines = local_text.splitlines(keepends=True)
+    remote_lines = split_diff_lines(remote_text)
+    local_lines = split_diff_lines(local_text)
     if remote_lines == local_lines:
         return 0
-    diff = difflib.unified_diff(
+    write_unified_diff(
         remote_lines,
         local_lines,
         fromfile=args.remote_path,
         tofile=local_label,
-        n=args.context,
+        context=args.context,
     )
-    sys.stdout.writelines(diff)
     return 1
 
 
@@ -1500,7 +1709,9 @@ def command_download_tree(args: argparse.Namespace) -> int:
     if local_path.exists() and not local_path.is_dir():
         die(f"expected a local directory destination, got a file: {local_path}")
     local_path.mkdir(parents=True, exist_ok=True)
-    remote_script = 'set -euo pipefail; test -d "$1"; tar -C "$1" -cf - .'
+    remote_script = (
+        'set -euo pipefail; unset CDPATH; cd -P -- "$1" || exit 3; exec tar -cf - .'
+    )
     producer = build_ssh_argv(
         args.host,
         shell_join(["bash", "-c", remote_script, "bash", args.remote_path]),
@@ -1515,6 +1726,8 @@ def command_download_tree(args: argparse.Namespace) -> int:
 
 
 def command_tree_diff(args: argparse.Namespace) -> int:
+    if args.context < 0:
+        die("--context must be >= 0")
     remote_lines = remote_manifest_lines(
         args.host,
         args.remote_path,
@@ -1527,14 +1740,13 @@ def command_tree_diff(args: argparse.Namespace) -> int:
     )
     if remote_lines == local_lines:
         return 0
-    diff = difflib.unified_diff(
+    write_unified_diff(
         remote_lines,
         local_lines,
         fromfile=args.remote_path,
         tofile=args.local_path,
-        n=args.context,
+        context=args.context,
     )
-    sys.stdout.writelines(diff)
     return 1
 
 
@@ -1637,7 +1849,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     write_parser.add_argument(
         "--mode",
-        help="octal file mode, e.g. 0644; default preserves existing mode when possible",
+        help="octal file mode, e.g. 0644; preserves existing mode, new files default to 0600",
     )
     write_parser.add_argument(
         "--verify-sha256",
@@ -1678,7 +1890,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create remote parent directories when missing",
     )
-    upload_parser.add_argument("--mode", help="remote octal file mode, e.g. 0644")
+    upload_parser.add_argument(
+        "--mode",
+        help="remote octal file mode, e.g. 0644; preserves existing mode, new files default to 0600",
+    )
     upload_parser.add_argument(
         "--verify-sha256",
         action="store_true",
@@ -1711,7 +1926,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create local parent directories when missing",
     )
-    download_parser.add_argument("--mode", help="local octal file mode, e.g. 0644")
+    download_parser.add_argument(
+        "--mode",
+        help="local octal file mode, e.g. 0644; preserves existing mode, new files default to 0600",
+    )
     download_parser.add_argument(
         "--verify-sha256",
         action="store_true",
@@ -1882,9 +2100,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    parser = build_parser()
-    args = parser.parse_args()
-    result = args.func(args)
+    try:
+        try:
+            parser = build_parser()
+            args = parser.parse_args()
+            result = args.func(args)
+        finally:
+            sys.stdout.flush()
+    except SystemExit:
+        raise
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 3
+    except OSError as exc:
+        die(f"local operation failed: {exc}", exit_code=3)
+    except (LookupError, ValueError) as exc:
+        die(str(exc), exit_code=2)
     if not isinstance(result, int):
         raise TypeError(
             f"subcommand handler returned non-integer status: {type(result).__name__}"

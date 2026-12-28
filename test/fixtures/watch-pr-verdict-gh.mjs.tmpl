@@ -136,7 +136,7 @@ if (argv[1] === "graphql") {
   } else if (query.includes("updatePullRequest")) {
     if (!input || input.variables.id !== state.pullRequest.id) throw new Error("Expected the PR ID and updated body on stdin");
     print({ data: { updatePullRequest: { pullRequest: input.variables } } });
-  } else if (query.includes("{id body}")) {
+  } else if (query.includes("{id body url}")) {
     print(pullRequest(state.pullRequest));
   } else if (query.includes("addPullRequestReviewThreadReply")) {
     const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";

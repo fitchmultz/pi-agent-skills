@@ -12,7 +12,7 @@ Do not start this workflow for the Cloudflare targets guarded by the main dogfoo
 ## Non-negotiable contract
 
 1. Preflight ffmpeg before starting any recording.
-2. Use a browser tool supporting video recording and file/stdin capture, one focused flow, one absolute output path, and a run-owned managed session.
+2. Use a browser tool supporting video recording and file/stdin capture, one focused flow, one absolute output path, and a run-owned managed session unless the user supplied a caller-owned authenticated session to reuse.
 3. Treat `record start` as pending. Treat any recording dependency warning as a blocker.
 4. Attempt `record stop` exactly once for each recording you start. Only accept the video after a successful stop and file verification.
 5. Close the run-owned browser after the attempt, even on failure. Leave caller-owned sessions open.
@@ -34,7 +34,7 @@ python3 <dogfood-skill-dir>/scripts/vfr.py init \
   --viewport 1440x1000
 ```
 
-`doctor` exits nonzero when ffmpeg is unavailable or lacks `-fps_mode` support (FFmpeg 5.1+). Do not call `record start` until preflight passes. Install or update ffmpeg when current or standing environment policy permits, then rerun `doctor`; do not ask again for a covered install. If installation is prohibited or unavailable, use the screenshot fallback below rather than hoping `record stop` will work later.
+`doctor` exits nonzero when ffmpeg is unavailable or lacks `-fps_mode` support (FFmpeg 5.1+). Do not call `record start` until preflight passes. Install or update ffmpeg when current or standing environment policy permits, then rerun `doctor`; do not ask again for a covered install. If installation is prohibited or unavailable, use the inspected-screenshot fallback in the main dogfood skill ([SKILL.md](../../SKILL.md)) and report low motion confidence rather than hoping `record stop` will work later.
 
 `init` prints the absolute run path. Pi shell state does not persist between `bash` calls, so copy that literal absolute path into every later command and browser artifact path. Do not rely on `$RUN` surviving another tool call.
 
@@ -121,6 +121,8 @@ python3 <dogfood-skill-dir>/scripts/vfr.py validate <absolute-run>
 
 Inspect the whole sheet, not only the first tile. Solid pink cells at the end of the last sheet are unused helper padding, not video frames. Look for blank frames, A-B-A flicker, layout jumps, clipped or unreadable intermediate states, lost focus/input, broken loading states, and visual changes that do not match the recorded action.
 
+The ffmpeg sheets are untimestamped 2 FPS tiles in chronological order. Use tile order and action markers, or the timestamped analyzer sheets below, when exact timing matters.
+
 Do not ask the user to inspect the images. If no available image tool can render them, report that tooling blocker and lower motion confidence.
 
 ### Deep anomaly analysis
@@ -140,13 +142,16 @@ Read `reports/review.md`, then open all analyzer contact sheets and the before/d
 
 Extract individual timestamps with ffmpeg only after a sheet or anomaly points to a narrow window. Do not create dozens of arbitrary frames before reviewing the generated sheets.
 
+See [anomaly-detection.md](anomaly-detection.md) for implemented detector thresholds and limitations.
+
 ## 7. Optional correlated signals
 
 Add only what the suspected defect needs:
 
-- Console/page errors: after a suspicious transition or at the end.
-- Network requests or HAR: request failures, loading hangs, or response-driven flicker.
-- Browser observer: focused performance correlation where ordinary browser diagnostics are insufficient.
+- Console/page errors: after a suspicious transition or at the end; capture in `logs/console*.json` and page errors in `logs/errors*.txt`.
+- Network requests or HAR: request failures, loading hangs, or response-driven flicker; save `network/network.har`.
+- Browser observer: for focused performance correlation where ordinary browser diagnostics are insufficient, run `python3 <dogfood-skill-dir>/scripts/vfr.py observer-js` and pass the output to `agent_browser` `eval --stdin` or its host equivalent. Its `__QA_EVENT__` console lines land in `logs/console*.json`; call `window.__QA_OBSERVER_STOP__()` to remove it. The observer strips URL query strings by default.
+- Sync marker: run `python3 <dogfood-skill-dir>/scripts/vfr.py sync <absolute-run> --target recording-start --video-t <seconds>` near recording start (optionally with `--url`, `--viewport`, and `--performance-now`). Sync rows record `kind: "sync"`, epoch `wall`, and `video_t` so action timestamps align with video; the analyzer excludes sync rows from nearest-action matches.
 - Trace or profiler: short performance repro, never both at once.
 - Stream: only when a dedicated local watcher consumes it.
 
@@ -158,7 +163,7 @@ Missing optional signals do not invalidate a verified video and inspected visual
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `doctor` reports missing ffmpeg              | Do not start recording. Install or update ffmpeg under current or standing environment policy, then rerun `doctor` and continue only after it passes. If installation is prohibited or unavailable, use inspected screenshots and report low motion confidence. |
 | Start reports the wrong path                 | Stop immediately; do not continue or restart over another run’s artifact.                                                                                                                                                                                       |
-| Start says recording already active          | Stop and verify the existing recording before doing anything else.                                                                                                                                                                                              |
+| Start says recording already active          | Never stop a pre-existing or caller-owned recording. Stop and verify only a recording this run started; otherwise use a separate run for your flow.                                                                                                             |
 | Stop fails                                   | Do not retry or restart. Preserve screenshots, report the failure, and make no motion claims. Close only the run-owned browser.                                                                                                                                 |
 | Page becomes `about:blank` or wrong tab      | Use `tab list`, select the intended tab, then `snapshot -i`; do not reuse old refs.                                                                                                                                                                             |
 | Recording is long or sheets are overwhelming | Redo one 10–30 second focused flow.                                                                                                                                                                                                                             |
@@ -176,3 +181,5 @@ High motion confidence requires all of the following:
 - exact image paths opened by the agent and named in the report
 
 A structural validator pass means the bundle is reviewable. It does not prove anyone inspected the images.
+
+Use [evidence-bundle.md](evidence-bundle.md) for the bundle contents, review order, and finding evidence schema.

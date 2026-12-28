@@ -16,12 +16,12 @@ Honor the requested views, format and style. For review only, inspect the suppli
 ## Prerequisites and mode selection
 
 Resolve paths from this skill directory. Check only the selected mode's tools. Respect install restrictions and keep renderers out of project dependencies unless the project needs them.
-On macOS, install missing fallback renderers with `brew install librsvg d2` and Python with `brew install python` when current or standing environment policy permits it; do not ask again for covered installs.
-On Linux, install `librsvg` (such as `librsvg2-bin` or `librsvg`) and Python 3 via the system package manager and `d2` from upstream releases (`d2lang.com`) when permitted.
+Prerequisites depend on the selected mode: HTML needs Node and a discovered Chromium browser, SVG-native needs Node and `rsvg-convert`, and D2 adds `d2` and Python 3. When current or standing environment policy permits installs and the selected fallback mode needs them, on macOS use `brew install librsvg` for SVG-native and `brew install d2` plus `brew install python` for D2; on Linux install `librsvg` (such as `librsvg2-bin` or `librsvg`), Python 3 via the system package manager, and `d2` from upstream releases (`d2lang.com`). Do not ask again for covered installs.
 
 Choose one mode per view:
 
-1. **HTML/CSS with DOM-measured SVG connectors (default).** Use on macOS, Linux and Windows with Node and Chromium, Chrome, Brave or cached Playwright Chromium. No npm runtime dependencies.
+1. **HTML/CSS with DOM-measured SVG connectors (default).** Use for static technical diagrams delivered as editable HTML and a 2x PNG, not for interactive web briefs, dashboards or apps. Runs on macOS, Linux and Windows with Node and a Chromium browser; no npm runtime dependencies.
+   `render_html.mjs` discovers a browser from `--chrome`, `DIAGRAM_CHROME`, `CHROME_BIN`, cached Playwright Chromium (`PLAYWRIGHT_BROWSERS_PATH` or the platform cache), then installed Chrome, Brave or Chromium on `PATH` or platform app paths. A bad explicit `--chrome` or environment path is reported with that path; correct it or clear it so auto-discovery can run. If no browser is installed, switch to SVG-native rather than adding project dependencies.
    Read [HTML editorial design](references/html-editorial.md) before authoring. Use the bundled OFL fonts in `assets/fonts/fonts.css`.
    `assets/html-starter.html` is optional, not a prescribed layout. Use `--embed-fonts` for standalone HTML outside the skill directory; if bundled `.woff2` font files are absent (for example in text-only skill bundles), remove the `<link ... data-diagram-fonts>` stylesheet reference, use installed system fonts, omit `--embed-fonts`, and deliver standalone HTML without embedded fonts (or switch to SVG-native).
 2. **Pure editable SVG.** Use for an explicit `.svg` source request or a browserless host such as Android/Termux.

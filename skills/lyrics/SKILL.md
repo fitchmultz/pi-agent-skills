@@ -1,6 +1,6 @@
 ---
 name: lyrics
-description: "Fetch real lyrics for a requested song and return one copy-pasteable block of creatively respelled lyrics (fukk, bakk, blud, nickahh) for Suno-style vocal synthesis, or rewrite pasted lyrics without fetching. Use when the user asks for lyrics for a song or artist, wants lyrics rewritten for Suno/TTS singing, or explicitly invokes /skill:lyrics or @lyrics. Do not use for song identification, writing original lyrics, or translating lyrics."
+description: "Fetch real lyrics for a requested song and return one copy-pasteable block of creatively respelled lyrics (fukk, bakk, blud, nickahh) for Suno-style vocal synthesis, or rewrite pasted lyrics without fetching. Manual invocation only: /skill:lyrics on coding-agent hosts or @lyrics on Roam. Not for song identification, writing original lyrics, or translating lyrics."
 disable-model-invocation: true
 compatibility: "Song fetching runs the bundled Node script against lrclib.net; browser fallback needs an active browser tool (such as agent_browser or a host built-in browser tool). Explicit invocation uses /skill:lyrics on coding-agent hosts or @lyrics on Roam; hosts that ignore disable-model-invocation may still list this skill."
 ---

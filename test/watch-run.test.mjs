@@ -33,6 +33,8 @@ const CONFIG = {
  *   status: string,
  *   conclusion: string | null,
  *   html_url: string,
+ *   workflow_name?: string | undefined,
+ *   workflow?: string | undefined,
  * }} FakeJob
  * @typedef {{
  *   id: number,
@@ -43,6 +45,7 @@ const CONFIG = {
  *   head_sha: string,
  *   html_url: string,
  *   repo?: string | undefined,
+ *   run_attempt?: number | undefined,
  * }} FakeRun
  * @typedef {{
  *   endpoint?: string | undefined,
@@ -365,8 +368,14 @@ async function watchRun(
         const path = argv[1] ?? "";
         const endpoint = path.split("/actions/")[1] ?? "";
         const runPath = `runs/${RUN_ID}`;
-        const isJobs = endpoint === `${runPath}/jobs?per_page=100`;
-        const isRun = endpoint === runPath;
+        const attemptMatch = /^runs\/\d+\/attempts\/([1-9]\d*)$/.exec(endpoint);
+        const attempt = attemptMatch?.[1];
+        let jobsEndpoint = `${runPath}/jobs?per_page=100`;
+        if (attempt !== undefined) {
+          jobsEndpoint = `runs/${RUN_ID}/attempts/${attempt}/jobs?per_page=100`;
+        }
+        const isJobs = endpoint === jobsEndpoint || /^runs\/\d+\/attempts\/\d+\/jobs(?:\?|$)/.test(endpoint);
+        const isRun = endpoint === runPath || attemptMatch !== null;
         if (argv.includes("--paginate") !== (isJobs || endpoint === `${runPath}/concurrency_groups?per_page=100`)) {
           throw new Error(`Unexpected pagination for ${path}`);
         }
@@ -420,6 +429,21 @@ await test("parses run URLs, --repo + ID, and git origin remote, routing gh-work
   assert.equal(viaUrl.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
   assert.equal(viaUrl.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
 
+  // A specific workflow attempt reads both metadata and jobs from the attempt endpoint.
+  const viaAttempt = await watchRun([okPoll], {
+    args: [`${RUN_URL}/attempts/2`, "--once"],
+  });
+  assert.equal(viaAttempt.code, 0, viaAttempt.err + viaAttempt.out);
+  assert.equal(viaAttempt.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2`);
+  assert.equal(viaAttempt.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2/jobs?per_page=100`);
+  assert.match(viaAttempt.verdict[1] ?? "", new RegExp(`/actions/runs/${RUN_ID}/attempts/2$`));
+  for (const suffix of ["/workflow", "/usage", "/job/9999", "/attempts/2/workflow"]) {
+    const subview = await watchRun([okPoll], { args: [`${RUN_URL}${suffix}`, "--once"] });
+    assert.equal(subview.code, 0, suffix + subview.err + subview.out);
+    const attemptPath = suffix.startsWith("/attempts/2") ? "/attempts/2" : "";
+    assert.equal(subview.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}${attemptPath}`);
+  }
+
   // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
   const viaRepo = await watchRun(
     [
@@ -465,9 +489,23 @@ await test("parses run URLs, --repo + ID, and git origin remote, routing gh-work
   assert.equal(badUrl.code, 64);
   assert.match(badUrl.err, /not a workflow run ID or URL/);
 
+  for (const badDepot of [
+    "https://depot.dev/orgs/acme",
+    "https://depot.dev/orgs/acme/workflows/wf_1?attempt=2",
+    "http://depot.dev/orgs/acme/workflows/wf_1",
+  ]) {
+    const result = await watchRun([], { args: [badDepot, "--once"] });
+    assert.equal(result.code, 64);
+    assert.match(result.err, /invalid Depot CI URL/);
+  }
+
   const badInterval = await watchRun([], { args: [RUN_URL, "--interval", "0"] });
   assert.equal(badInterval.code, 64);
   assert.match(badInterval.err, /--interval must be a number greater than 0/);
+
+  const badTimeout = await watchRun([], { args: [RUN_URL, "--timeout", ""] });
+  assert.equal(badTimeout.code, 64);
+  assert.match(badTimeout.err, /--timeout must be a number/);
 
   const badConfig = await watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
   assert.equal(badConfig.code, 64);
@@ -518,6 +556,111 @@ await test("watch-run fetches run metadata and jobs concurrently", async (t) => 
   );
   assert.equal(code, 0, stdout + stderr);
   assert.equal(peak, 2);
+});
+
+await test("explicit attempt watches verify the latest attempt and reread superseded waiting attempts", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-run-attempt-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, JSON.stringify(CONFIG));
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
+  const page = (value) => `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(value)}\n`;
+  /**
+   * @param {{ latestAttempt?: number, latestSequence?: number[], settledOnReread: boolean, gate?: boolean }} scenario
+   */
+  async function runAttempt(scenario) {
+    /** @type {string[]} */
+    const calls = [];
+    let attemptReads = 0;
+    let latestReads = 0;
+    /** @type {import("../test-support/watch-pr-harness.mjs").MockCliHandler} */
+    const cliHandler = {
+      accept(command) {
+        return basename(command) === "gh-work";
+      },
+      invoke(_command, argv) {
+        if (argv[0] === "auth") {
+          return { code: 1, stdout: "", stderr: "" };
+        }
+        if (argv[0] !== "api") {
+          throw new Error(`Unexpected fixture command: ${JSON.stringify(argv)}`);
+        }
+        const path = argv[1] ?? "";
+        calls.push(path);
+        if (path === `repos/workos/tars/actions/runs/${RUN_ID}`) {
+          const latest = scenario.latestSequence?.[latestReads] ?? scenario.latestAttempt ?? 1;
+          latestReads += 1;
+          return {
+            code: 0,
+            stdout: page(makeRun({ status: "in_progress", conclusion: null, run_attempt: latest })),
+            stderr: "",
+          };
+        }
+        if (path === `repos/workos/tars/actions/runs/${RUN_ID}/attempts/1`) {
+          attemptReads += 1;
+          const settled = scenario.settledOnReread && attemptReads > 1;
+          return {
+            code: 0,
+            stdout: page(
+              makeRun({
+                status: settled ? "completed" : "waiting",
+                conclusion: settled ? "success" : null,
+                run_attempt: 1,
+              }),
+            ),
+            stderr: "",
+          };
+        }
+        if (path === `repos/workos/tars/actions/runs/${RUN_ID}/attempts/1/jobs?per_page=100`) {
+          const settled = scenario.settledOnReread && attemptReads > 1;
+          const jobs = [settled ? makeJob("Deploy", "completed", "success") : makeJob("Deploy", "waiting")];
+          return { code: 0, stdout: page({ total_count: jobs.length, jobs }), stderr: "" };
+        }
+        if (path === `repos/workos/tars/actions/runs/${RUN_ID}/pending_deployments`) {
+          const gate = [
+            {
+              environment: { name: "production" },
+              reviewers: [{ type: "Team", reviewer: { slug: "release-reviewers" } }],
+              wait_timer: 0,
+              current_user_can_approve: false,
+            },
+          ];
+          return { code: 0, stdout: page(scenario.gate === true ? gate : []), stderr: "" };
+        }
+        throw new Error(`Unexpected REST path: ${path}`);
+      },
+    };
+    const result = await runWithHarness(
+      () => runWatchRun([`${RUN_URL}/attempts/1`, "--once"], { ...process.env, WATCH_PR_CONFIG: configFile }),
+      { fastClock: true, cliHandler },
+    );
+    return { ...result, calls };
+  }
+
+  const superseded = await runAttempt({ latestAttempt: 2, settledOnReread: true });
+  assert.equal(superseded.code, 0, superseded.stdout + superseded.stderr);
+  assert.match(superseded.stdout, /PASSED/);
+  assert.match(superseded.stdout, new RegExp(`/actions/runs/${RUN_ID}/attempts/1$`, "m"));
+  assert.equal(superseded.calls.filter((path) => path.endsWith(`/runs/${RUN_ID}`)).length, 1);
+  assert.equal(superseded.calls.filter((path) => path.endsWith("/attempts/1")).length, 2);
+
+  const latest = await runAttempt({ latestAttempt: 1, settledOnReread: false });
+  assert.equal(latest.code, 8, latest.stdout + latest.stderr);
+  assert.ok(latest.calls.some((path) => path.endsWith("/pending_deployments")));
+  assert.match(latest.stdout, new RegExp(`/actions/runs/${RUN_ID}/attempts/1$`, "m"));
+
+  const raced = await runAttempt({
+    latestSequence: [2],
+    settledOnReread: true,
+    gate: true,
+  });
+  assert.equal(raced.code, 0, raced.stdout + raced.stderr);
+  assert.match(raced.stdout, /PASSED/);
+  assert.equal(raced.calls.filter((path) => path.endsWith("/pending_deployments")).length, 1);
+  assert.equal(raced.calls.filter((path) => path.endsWith("/attempts/1")).length, 2);
 });
 
 await test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
@@ -694,6 +837,30 @@ await test("--until-job settles when target jobs succeed while downstream deploy
   );
   assert.equal(missingTarget.code, 7, missingTarget.out);
   assert.equal(missingTarget.verdict[0], "UNKNOWN: 1 target job not found in completed run (Nonexistent Job)");
+
+  // The job's workflow_name takes precedence over the run's workflow name for "Workflow / Job" targets.
+  const byWorkflowName = await watchRun(
+    [
+      {
+        run: makeRun(),
+        jobs: [{ ...makeJob("Build", "completed", "success"), workflow_name: "Deploy" }],
+      },
+    ],
+    { args: [RUN_URL, "--until-job", "Deploy / Build"] },
+  );
+  assert.equal(byWorkflowName.code, 0, byWorkflowName.out);
+  assert.equal(byWorkflowName.verdict[0], "PASSED");
+  const byWorkflowFallback = await watchRun(
+    [
+      {
+        run: makeRun(),
+        jobs: [{ ...makeJob("Build", "completed", "success"), workflow: "Deploy" }],
+      },
+    ],
+    { args: [RUN_URL, "--until-job", "Deploy / Build"] },
+  );
+  assert.equal(byWorkflowFallback.code, 0, byWorkflowFallback.out);
+  assert.equal(byWorkflowFallback.verdict[0], "PASSED");
 });
 
 const DEPLOYMENTS = `runs/${RUN_ID}/pending_deployments`;
@@ -1045,6 +1212,144 @@ await test("reuses GitHub rate-limit backoff for primary and secondary limits", 
   );
 });
 
+await test("watch-run applies Depot repository timeouts, surfaces workflow errors, and retries only transient CLI failures", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-run-depot-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const previousEnv = {
+    PATH: process.env.PATH,
+    WATCH_RUN_DEPOT_MODE: process.env.WATCH_RUN_DEPOT_MODE,
+    WATCH_RUN_DEPOT_FLAG: process.env.WATCH_RUN_DEPOT_FLAG,
+    WATCH_RUN_DEPOT_COUNT: process.env.WATCH_RUN_DEPOT_COUNT,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  });
+  process.env.PATH = `${temp}:${previousEnv.PATH ?? ""}`;
+  process.env.WATCH_RUN_DEPOT_FLAG = join(temp, "transient-once");
+  process.env.WATCH_RUN_DEPOT_COUNT = join(temp, "count");
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, "{}");
+  const countFile = process.env.WATCH_RUN_DEPOT_COUNT;
+  const depot = join(temp, "depot");
+  writeFileSync(
+    depot,
+    `#!${process.execPath}
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const mode = process.env.WATCH_RUN_DEPOT_MODE;
+const flag = process.env.WATCH_RUN_DEPOT_FLAG;
+const failing = mode === "failed" || mode === "multiline";
+const status = failing ? "failed" : mode === "running" ? "running" : "finished";
+const errorMessage = mode === "multiline"
+  ? "Runner failed:\\n  pool offline\\n\\n" + "x".repeat(3000)
+  : "No matching runners";
+if (mode === "http401" || mode === "http403" || mode === "http404") {
+  appendFileSync(process.env.WATCH_RUN_DEPOT_COUNT, "call\\n");
+  process.stderr.write(
+    mode === "http401" ? "HTTP 401: Unauthorized\\n" : mode === "http403" ? "HTTP 403: Forbidden\\n" : "HTTP 404: Not Found\\n",
+  );
+  process.exit(1);
+}
+if (mode === "transient" && flag && !existsSync(flag)) {
+  writeFileSync(flag, "");
+  process.stderr.write("dial tcp: i/o timeout\\n");
+  process.exit(1);
+}
+if (args[1] === "workflow" && args[2] === "show") {
+  const id = args[3];
+  console.log(JSON.stringify({
+    run: { run_id: id, repo: "gh/workos/tars", head_sha: "${HEAD}" },
+    workflow: {
+      workflow_id: id,
+      name: "CI",
+      status,
+      ...(failing ? { error_message: errorMessage } : {}),
+      jobs: []
+    }
+  }));
+  process.exit(0);
+}
+if (args[1] === "status") {
+  const id = args[2];
+  console.log(JSON.stringify({
+    run_id: id,
+    status,
+    workflows: [{
+      workflow_id: id,
+      name: "CI",
+      status,
+      ...(failing ? { error_message: errorMessage } : {}),
+      jobs: []
+    }]
+  }));
+  process.exit(0);
+}
+process.stderr.write("unexpected depot args: " + args.join(" ") + "\\n");
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  const url = "https://depot.dev/orgs/acme/workflows/wf1";
+  const env = { ...process.env, WATCH_PR_CONFIG: configFile };
+  process.env.WATCH_RUN_DEPOT_MODE = "failed";
+  const failed = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
+  assert.equal(failed.code, 4, failed.stdout + failed.stderr);
+  const failedLine = failed.stdout
+    .trimEnd()
+    .split("\n")
+    .find((line) => !/^\d{4}-/.test(line));
+  assert.equal(failedLine, "FAILED: workflow run completed as failure: No matching runners");
+
+  process.env.WATCH_RUN_DEPOT_MODE = "multiline";
+  const multiline = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
+  assert.equal(multiline.code, 4, multiline.stdout + multiline.stderr);
+  const multilineLines = multiline.stdout
+    .trimEnd()
+    .split("\n")
+    .filter((line) => !/^\d{4}-/.test(line));
+  assert.ok(multilineLines.length <= 20, multiline.stdout);
+  assert.ok(
+    Buffer.byteLength(multiline.stdout) <= 2048,
+    `expected <= 2048 bytes, got ${Buffer.byteLength(multiline.stdout)}`,
+  );
+  assert.match(
+    firstLine(multilineLines),
+    /^FAILED: workflow run completed as failure: Runner failed: pool offline x+…$/,
+  );
+
+  process.env.WATCH_RUN_DEPOT_MODE = "transient";
+  const transient = await runWithHarness(() => runWatchRun([url, "--interval", "0.02", "--timeout", "30"], env), {
+    fastClock: true,
+  });
+  assert.equal(transient.code, 0, transient.stdout + transient.stderr);
+  assert.match(transient.stdout, /retry 1\/5: .*i\/o timeout/);
+  const transientVerdict = transient.stdout
+    .trimEnd()
+    .split("\n")
+    .find((line) => !/^\d{4}-/.test(line));
+  assert.equal(transientVerdict, "PASSED");
+
+  for (const mode of ["http401", "http403", "http404"]) {
+    writeFileSync(countFile, "");
+    process.env.WATCH_RUN_DEPOT_MODE = mode;
+    const permanent = await runWithHarness(() => runWatchRun([url, "--interval", "0.02"], env), { fastClock: true });
+    assert.equal(permanent.code, 7, permanent.stdout + permanent.stderr);
+    assert.equal(readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean).length, 1);
+  }
+
+  process.env.WATCH_RUN_DEPOT_MODE = "running";
+  writeFileSync(configFile, JSON.stringify({ "*": { timeoutSeconds: 10 }, "workos/tars": { timeoutSeconds: 5 } }));
+  const timed = await runWithHarness(() => runWatchRun([url], env), { fastClock: true });
+  assert.equal(timed.code, 8, timed.stdout + timed.stderr);
+  assert.match(timed.stdout, /^TIMEOUT: timed out after 5 s/m);
+});
+
 await test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
   const active = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("build", "in_progress")] };
   const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
@@ -1128,6 +1433,50 @@ await test("handles non-200 query errors, transient recovery, timeouts, --once, 
   assert.equal(timed.code, 8, timed.out);
   assert.match(firstLine(timed.verdict), /^TIMEOUT: timed out after 0\.15 s; waiting for: 1 job active \(Long Job\)/);
   assert.ok(timed.verdict.includes("  active: Long Job"));
+
+  // The timeout deadline is checked before starting a poll that would have finished.
+  const deadline = await watchRun(
+    [
+      {
+        run: makeRun({ status: "in_progress", conclusion: null }),
+        jobs: [makeJob("Long Job", "in_progress", null)],
+      },
+      {
+        run: makeRun(),
+        jobs: [makeJob("Long Job", "completed", "success")],
+      },
+    ],
+    { args: [RUN_URL, "--timeout", "5"] },
+  );
+  assert.equal(deadline.code, 8, deadline.out);
+  assert.match(firstLine(deadline.verdict), /^TIMEOUT: timed out after 5 s; waiting for: 1 job active \(Long Job\)/);
+  assert.equal(runEndpointCalls(deadline.calls).length, 1);
+
+  // GitHub 403 abuse detection is a secondary rate limit and still waits instead of failing.
+  const abuse = {
+    fail: {
+      status: 403,
+      headers: { "Retry-After": "1" },
+      stderr: "gh: You have triggered an abuse detection mechanism (HTTP 403)",
+      body: { message: "You have triggered an abuse detection mechanism and have been temporarily blocked." },
+    },
+  };
+  const abuseTimed = await watchRun([abuse], { args: [RUN_URL, "--timeout", "0.3", "--interval", "0.02"] });
+  assert.equal(abuseTimed.code, 8, abuseTimed.out);
+  assert.match(firstLine(abuseTimed.verdict), /^TIMEOUT: timed out after 0\.3 s; GitHub secondary rate limit/);
+  assert.equal(runEndpointCalls(abuseTimed.calls).length, 1);
+
+  // Query error target URLs follow GH_HOST.
+  const hostFailed = await watchRun([], {
+    args: [RUN_ID, "--repo", "workos/tars", "--once"],
+    env: { GH_HOST: "github.example.com" },
+    fail: fail502.fail,
+  });
+  assert.equal(hostFailed.code, 7, hostFailed.out);
+  assert.ok(
+    hostFailed.verdict.includes(`run: https://github.example.com/workos/tars/actions/runs/${RUN_ID}`),
+    hostFailed.out,
+  );
 
   // --once while run is in progress exits 8 without polling again.
   const glance = await watchRun(

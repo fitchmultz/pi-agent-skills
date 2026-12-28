@@ -83,7 +83,7 @@ D2 0.12+ includes open-source `tala` alongside `elk` and `dagre`. TALA has been 
 
 ### D2 palette
 
-| Role                    |                   Fill |     Stroke/text accent |
+| Role                    |                   Fill |          Stroke accent |
 | ----------------------- | ---------------------: | ---------------------: |
 | Primary subject         |              `#172554` | `#3b82f6` or `#60a5fa` |
 | Secondary component     |              `#3f1d2e` |              `#f472b6` |
@@ -93,6 +93,8 @@ D2 0.12+ includes open-source `tala` alongside `elk` and `dagre`. TALA has been 
 | Policy or note          |              `#3f3f46` |              `#a1a1aa` |
 | Failure or risk         |              `#451a2b` | `#ef4444` or `#fca5a5` |
 | Boundary or panel       | `#0f172a` or `#111827` |              `#475569` |
+
+The accent column is for strokes, borders, icons and small marks, not body or node label color. Use light neutral text (`#f1f5f9` or `#e2e8f0`) on these dark fills and verify 4.5:1 contrast before using an accent color for a label.
 
 ### Boundary ports
 
@@ -185,9 +187,10 @@ D2 publication uses Python 3's standard-library `fcntl.flock` on macOS/Linux. A 
 Useful overrides:
 
 ```bash
-scripts/render_diagram.sh --theme 8 --layout elk input.d2 output-base
-scripts/render_diagram.sh --theme 0 --layout dagre --pad 64 input.d2 output-base
-scripts/render_diagram.sh --zoom 1.5 --preview-width 900 input.d2 output-base
+SKILL_DIR="/path/to/diagram-creation"
+bash "$SKILL_DIR/scripts/render_diagram.sh" --theme 8 --layout elk input.d2 output-base
+bash "$SKILL_DIR/scripts/render_diagram.sh" --theme 0 --layout dagre --pad 64 input.d2 output-base
+bash "$SKILL_DIR/scripts/render_diagram.sh" --zoom 1.5 --preview-width 900 input.d2 output-base
 ```
 
 ## Visual review checklist

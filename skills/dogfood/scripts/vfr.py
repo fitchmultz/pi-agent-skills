@@ -42,13 +42,35 @@ def run_path(value: str) -> Path:
 
 
 def append_ndjson(path: Path, row: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+            temp_file.write(content)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temp_name)
+        raise
+
+
+def require_run_dir(run: Path) -> bool:
+    if run.is_dir():
+        return True
+    print(f"error: run directory not found: {run}", file=sys.stderr)
+    return False
+
+
 def command_action(args: argparse.Namespace) -> int:
     run = run_path(args.run)
+    if not require_run_dir(run):
+        return 2
     row: dict[str, Any] = {
         "wall": wall_ms(),
         "kind": args.kind,
@@ -63,6 +85,8 @@ def command_action(args: argparse.Namespace) -> int:
 
 def command_sync(args: argparse.Namespace) -> int:
     run = run_path(args.run)
+    if not require_run_dir(run):
+        return 2
     row: dict[str, Any] = {
         "wall": wall_ms(),
         "kind": "sync",
@@ -388,6 +412,7 @@ def available_port() -> int:
 def ensure_port_available(port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port))
             return True
     except OSError:
@@ -406,19 +431,227 @@ def port_is_listening(port: int) -> bool:
         return False
 
 
-def wait_for_port(port: int, timeout: float) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_port(
+    port: int, timeout: float, proc: subprocess.Popen[bytes] | None = None
+) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         if port_is_listening(port):
             return True
         time.sleep(0.025)
     return False
 
 
+def ps_binary() -> str | None:
+    found = shutil.which("ps")
+    if found:
+        return found
+    for candidate in ("/bin/ps", "/usr/bin/ps"):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def process_comm(pid: int) -> str | None:
+    proc_comm = Path(f"/proc/{pid}/comm")
+    try:
+        comm = proc_comm.read_text(encoding="utf-8").strip()
+    except OSError:
+        comm = ""
+    if comm:
+        return Path(comm).name
+    ps = ps_binary()
+    if ps is None:
+        return None
+    try:
+        result = subprocess.run(
+            [ps, "-p", str(pid), "-o", "comm="],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        return None
+    return Path(value).name
+
+
+def process_start_marker(pid: int) -> str | None:
+    proc_stat = Path(f"/proc/{pid}/stat")
+    try:
+        stat_text = proc_stat.read_text(encoding="utf-8")
+    except OSError:
+        stat_text = ""
+    if stat_text:
+        closing = stat_text.rfind(")")
+        if closing != -1:
+            fields = stat_text[closing + 1 :].split()
+            if len(fields) > 19:
+                return f"proc:{fields[19]}"
+    ps = ps_binary()
+    if ps is None:
+        return None
+    try:
+        result = subprocess.run(
+            [ps, "-p", str(pid), "-o", "lstart="],
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        return None
+    return f"ps:{value}"
+
+
+def process_command_line(pid: int) -> str | None:
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    try:
+        raw_cmdline = proc_cmdline.read_bytes()
+    except OSError:
+        raw_cmdline = b""
+    if raw_cmdline:
+        parts = [
+            part.decode("utf-8", "replace") for part in raw_cmdline.split(b"\0") if part
+        ]
+        command_line = " ".join(parts)
+        if command_line:
+            return command_line
+    ps = ps_binary()
+    if ps is None:
+        return None
+    try:
+        result = subprocess.run(
+            [ps, "-p", str(pid), "-o", "args="],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        return None
+    return value
+
+
+def looks_like_ttyd(pid: int) -> bool:
+    comm = process_comm(pid)
+    args = process_command_line(pid)
+    if isinstance(comm, str) and Path(comm).name.lower() == "ttyd":
+        return True
+    if isinstance(args, str) and args:
+        tokens = args.split()
+        if tokens and Path(tokens[0]).name.lower() == "ttyd":
+            return True
+    return False
+
+
+def process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def verify_terminal_identity(pid: int, metadata: dict[str, Any] | None) -> bool:
+    if not process_exists(pid):
+        return process_group_exists(pid)
+    expected_lstart = (
+        metadata.get("process_lstart") if isinstance(metadata, dict) else None
+    )
+    expected_comm = metadata.get("process_comm") if isinstance(metadata, dict) else None
+    has_expected = False
+    if isinstance(expected_lstart, str) and expected_lstart:
+        has_expected = True
+        current_lstart = process_start_marker(pid)
+        if current_lstart is not None:
+            return current_lstart == expected_lstart
+    if process_is_zombie(pid):
+        return process_group_exists(pid)
+    if isinstance(expected_comm, str) and expected_comm:
+        has_expected = True
+        current_comm = process_comm(pid)
+        if current_comm is not None:
+            return current_comm == expected_comm
+    if has_expected:
+        return False
+    return looks_like_ttyd(pid)
+
+
+def process_group_exists(pid: int) -> bool:
+    try:
+        os.killpg(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def process_state(pid: int) -> str | None:
+    proc_stat = Path(f"/proc/{pid}/stat")
+    try:
+        stat_text = proc_stat.read_text(encoding="utf-8")
+    except OSError:
+        stat_text = ""
+    if stat_text:
+        closing = stat_text.rfind(")")
+        if closing != -1:
+            fields = stat_text[closing + 1 :].split()
+            if fields:
+                return fields[0]
+    ps = ps_binary()
+    if ps is None:
+        return None
+    try:
+        result = subprocess.run(
+            [ps, "-p", str(pid), "-o", "stat="],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        return None
+    return value.split()[0]
+
+
+def process_is_zombie(pid: int) -> bool:
+    state = process_state(pid)
+    return state is not None and state.upper().startswith("Z")
+
+
 def stop_terminal_group(pid: int) -> bool:
+    signalled = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        with suppress(ProcessLookupError):
+        try:
             os.killpg(pid, sig)
+            signalled = True
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # macOS reports EPERM for a zombie group leader; only treat that as
+            # stopped after a prior signal succeeded or ps confirms state Z.
+            if signalled or process_is_zombie(pid):
+                return True
+            raise
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
             # Reap our own leader without mistaking its exit for the group's.
@@ -428,8 +661,9 @@ def stop_terminal_group(pid: int) -> bool:
             try:
                 os.killpg(pid, 0)
             except PermissionError:
-                # macOS can report EPERM until another parent reaps the last zombie.
-                pass
+                if signalled or process_is_zombie(pid):
+                    return True
+                raise
             except ProcessLookupError:
                 if not child_running:
                     return True
@@ -440,14 +674,13 @@ def stop_terminal_group(pid: int) -> bool:
     return False
 
 
+class TerminalStartAborted(Exception):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"interrupted by signal {signum}")
+        self.signum = signum
+
+
 def command_terminal_start(args: argparse.Namespace) -> int:
-    if shutil.which("ttyd") is None:
-        print(
-            "error: ttyd not found; use brew install ttyd, your Linux package manager, "
-            "or an upstream release (https://github.com/tsl0922/ttyd/releases)",
-            file=sys.stderr,
-        )
-        return 2
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
@@ -455,14 +688,33 @@ def command_terminal_start(args: argparse.Namespace) -> int:
         print("error: terminal-start requires a command after --", file=sys.stderr)
         return 2
     run = run_path(args.run)
+    if run.exists() and not run.is_dir():
+        print(f"error: run path is not a directory: {run}", file=sys.stderr)
+        return 2
     cwd = Path(args.cwd).expanduser().resolve()
     if not cwd.exists() or not cwd.is_dir():
         print(f"error: cwd is not a directory: {cwd}", file=sys.stderr)
         return 2
-    (run / "logs").mkdir(parents=True, exist_ok=True)
-    port = int(args.port or available_port())
+    port = int(args.port) if args.port is not None else None
+    if port is not None and not 1 <= port <= 65535:
+        print(f"error: port must be between 1 and 65535: {port}", file=sys.stderr)
+        return 2
+    if shutil.which("ttyd") is None:
+        print(
+            "error: ttyd not found; use brew install ttyd, your Linux package manager, "
+            "or an upstream release (https://github.com/tsl0922/ttyd/releases)",
+            file=sys.stderr,
+        )
+        return 2
+    if port is None:
+        port = available_port()
     if not ensure_port_available(port):
         print(f"error: port is not available on 127.0.0.1: {port}", file=sys.stderr)
+        return 2
+    try:
+        (run / "logs").mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"error: cannot prepare run directory {run}: {exc}", file=sys.stderr)
         return 2
     log_path = run / "logs" / "ttyd.log"
     url = f"http://127.0.0.1:{port}/"
@@ -492,55 +744,132 @@ def command_terminal_start(args: argparse.Namespace) -> int:
         "COLORTERM=truecolor",
         *command,
     ]
-    pid = os.fork()
-    if pid == 0:
+    previous_handlers: dict[int, Any] = {}
+    abort_signal: int | None = None
+    proc: subprocess.Popen[bytes] | None = None
+    metadata: dict[str, Any] = {}
+    stop_error: str | None = None
+    early_exit: int | None = None
+
+    def handle_abort(signum: int, _frame: Any) -> None:
+        nonlocal abort_signal
+        if abort_signal is not None:
+            return
+        abort_signal = signum
+        # Defer interruption until we have the child handle and its cleanup metadata.
+        if metadata:
+            raise TerminalStartAborted(signum)
+
+    def stop_child() -> None:
+        nonlocal stop_error
+        if proc is None or metadata.get("stopped"):
+            return
+        metadata["ready"] = False
         try:
-            os.setsid()
-            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-            os.dup2(fd, 1)
-            os.dup2(fd, 2)
-            os.close(fd)
-            os.execvp("ttyd", ttyd_args)
-        except OSError as exc:  # pragma: no cover - child path
-            print(f"terminal-start child failed: {exc}", file=sys.stderr)
-            os._exit(127)
-    ready = wait_for_port(port, args.ready_timeout)
-    metadata = {
-        "mode": "direct-ttyd",
-        "started_utc": utc_now(),
-        "pid": pid,
-        "url": url,
-        "port": port,
-        "cwd": str(cwd),
-        "command": command,
-        "log": str(log_path),
-        "fontSize": args.font_size,
-        "scrollback": args.scrollback,
-        "maxClients": args.max_clients,
-        "term": "xterm-256color",
-        "colorterm": "truecolor",
-        "ready": ready,
-        "readyTimeoutSeconds": args.ready_timeout,
-        "renderCheckRequired": True,
-        "notes": [
-            "Use agent_browser to open the URL, set the viewport, then take and inspect frames/render-check.png before recording.",
-            "If render-check shows duplicated panes, crushed spacing, missing colors, or a reconnect page, run terminal-stop and fix setup before capture.",
-        ],
-    }
-    if not ready:
-        metadata["stopped"] = stop_terminal_group(pid)
+            metadata["stopped"] = stop_terminal_group(proc.pid)
+        except PermissionError as exc:
+            metadata["stopped"] = False
+            stop_error = f"cannot stop terminal pid {proc.pid}: {exc}"
         if metadata["stopped"]:
+            with suppress(subprocess.TimeoutExpired, ChildProcessError):
+                proc.wait(timeout=0.5)
             metadata["stopped_utc"] = utc_now()
-    terminal_metadata_path(run).write_text(
-        json.dumps(metadata, indent=2), encoding="utf-8"
-    )
-    (run / "ttyd.pid").write_text(f"{pid}\n", encoding="utf-8")
-    print(json.dumps(metadata, indent=2))
-    if not ready:
-        print(
-            f"error: ttyd did not listen on {url} within {args.ready_timeout}s; see {log_path}",
-            file=sys.stderr,
+
+    def write_terminal_state() -> None:
+        atomic_write_text(terminal_metadata_path(run), json.dumps(metadata, indent=2))
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with suppress(ValueError, OSError):
+                previous_handlers[sig] = signal.signal(sig, handle_abort)
+
+        try:
+            with log_path.open("ab") as log_file:
+                proc = subprocess.Popen(
+                    ttyd_args,
+                    stdout=log_file,
+                    stderr=log_file,
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            print(f"error: failed to start ttyd: {exc}", file=sys.stderr)
+            return 2
+        pid = proc.pid
+        metadata = {
+            "mode": "direct-ttyd",
+            "started_utc": utc_now(),
+            "pid": pid,
+            "url": url,
+            "port": port,
+            "cwd": str(cwd),
+            "command": command,
+            "log": str(log_path),
+            "fontSize": args.font_size,
+            "scrollback": args.scrollback,
+            "maxClients": args.max_clients,
+            "term": "xterm-256color",
+            "colorterm": "truecolor",
+            "ready": False,
+            "readyTimeoutSeconds": args.ready_timeout,
+            "renderCheckRequired": True,
+            "notes": [
+                "Use agent_browser to open the URL, set the viewport, then take and inspect frames/render-check.png before recording.",
+                "If render-check shows duplicated panes, crushed spacing, missing colors, or a reconnect page, run terminal-stop and fix setup before capture.",
+            ],
+        }
+        if abort_signal is not None:
+            raise TerminalStartAborted(abort_signal)
+        atomic_write_text(run / "ttyd.pid", f"{pid}\n")
+        start_marker = process_start_marker(pid)
+        if start_marker is not None:
+            metadata["process_lstart"] = start_marker
+        write_terminal_state()
+        metadata["ready"] = wait_for_port(port, args.ready_timeout, proc)
+        if metadata["ready"]:
+            comm = process_comm(pid)
+            if comm is not None:
+                metadata["process_comm"] = comm
+        else:
+            early_exit = proc.poll()
+            stop_child()
+        write_terminal_state()
+    except TerminalStartAborted as exc:
+        metadata["aborted"] = True
+        stop_child()
+        write_terminal_state()
+        detail = (
+            "ttyd stopped"
+            if metadata["stopped"]
+            else stop_error or "ttyd may still be running"
         )
+        print(f"error: terminal-start {exc}; {detail}", file=sys.stderr)
+        return 128 + exc.signum
+    except BaseException:
+        stop_child()
+        if "pid" in metadata:
+            write_terminal_state()
+        if stop_error is not None:
+            print(f"error: {stop_error}", file=sys.stderr)
+        raise
+    finally:
+        for sig, handler in previous_handlers.items():
+            with suppress(ValueError, OSError):
+                signal.signal(sig, handler)
+
+    print(json.dumps(metadata, indent=2))
+    if metadata["ready"] is not True:
+        if early_exit is not None:
+            print(
+                f"error: ttyd exited early with status {early_exit} before listening on {url}; see {log_path}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"error: ttyd did not listen on {url} within {args.ready_timeout}s; see {log_path}",
+                file=sys.stderr,
+            )
+        if stop_error is not None:
+            print(f"error: {stop_error}", file=sys.stderr)
         return 2
     return 0
 
@@ -568,6 +897,25 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
     if not pid:
         print(f"error: no terminal pid found for {run}", file=sys.stderr)
         return 2
+    if not process_group_exists(pid):
+        result = {
+            "run": str(run),
+            "pid": pid,
+            "alreadyStopped": True,
+            "stopped": True,
+        }
+        if isinstance(data, dict):
+            data.update(result)
+            data["stopped_utc"] = utc_now()
+            atomic_write_text(terminal_metadata_path(run), json.dumps(data, indent=2))
+        print(json.dumps(result, indent=2))
+        return 0
+    if not verify_terminal_identity(pid, data if isinstance(data, dict) else None):
+        print(
+            f"error: pid {pid} does not match recorded terminal process identity",
+            file=sys.stderr,
+        )
+        return 2
     try:
         stopped = stop_terminal_group(pid)
     except PermissionError as exc:
@@ -578,9 +926,7 @@ def command_terminal_stop(args: argparse.Namespace) -> int:
         result["stopped_utc"] = utc_now()
     if isinstance(data, dict):
         data.update(result)
-        terminal_metadata_path(run).write_text(
-            json.dumps(data, indent=2), encoding="utf-8"
-        )
+        atomic_write_text(terminal_metadata_path(run), json.dumps(data, indent=2))
     print(json.dumps(result, indent=2))
     return 0 if stopped else 2
 
@@ -594,8 +940,21 @@ def command_terminal_capture_js(args: argparse.Namespace) -> int:
     return 0
 
 
+def unwrap_terminal_snapshot(snapshot_data: Any) -> Any:
+    if not isinstance(snapshot_data, dict):
+        return snapshot_data
+    result = snapshot_data.get("result")
+    if not isinstance(result, dict):
+        nested_data = snapshot_data.get("data")
+        if isinstance(nested_data, dict):
+            result = nested_data.get("result")
+    return result if isinstance(result, dict) else snapshot_data
+
+
 def command_validate(args: argparse.Namespace) -> int:
     run = run_path(args.run)
+    if not require_run_dir(run):
+        return 2
     reports = run / "reports"
     terminal = (
         read_json(terminal_metadata_path(run), follow_agent_browser_artifact=False)
@@ -630,6 +989,18 @@ def command_validate(args: argparse.Namespace) -> int:
     warnings: list[str] = []
     errors: list[str] = []
     issues: list[dict[str, str]] = []
+    invalid_terminal_states: list[str] = []
+    for snapshot in terminal_state_snapshots:
+        snapshot_data = unwrap_terminal_snapshot(read_json(snapshot))
+        if not isinstance(snapshot_data, dict) or snapshot_data.get("ok") is not True:
+            detail = ""
+            if isinstance(snapshot_data, dict) and snapshot_data.get("stale") is True:
+                detail = " (stale reconnect buffer)"
+            invalid_terminal_states.append(f"{snapshot.name}{detail}")
+    for snapshot_error in invalid_terminal_states:
+        message = f"terminal-state snapshot is not ok: {snapshot_error}"
+        errors.append(message)
+        issues.append({"severity": "fatal", "message": message})
     for name, info in files.items():
         if not info["exists"]:
             message = f"missing required artifact: {name} ({info['path']})"
@@ -732,19 +1103,12 @@ def command_validate(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 2
 
 
-def parse_terminal_start_cli(argv: list[str]) -> argparse.Namespace:
-    if "--" not in argv:
-        raise SystemExit(
-            "error: terminal-start requires -- before the terminal command"
-        )
-    separator = argv.index("--")
-    left = argv[:separator]
-    command = argv[separator + 1 :]
-    parser = argparse.ArgumentParser(
-        prog="vfr.py terminal-start",
-        description="Launch a localhost ttyd terminal/TUI session with VFR-safe defaults",
-        formatter_class=HelpFormatter,
-    )
+TERMINAL_START_DESCRIPTION = (
+    "Launch a localhost ttyd terminal/TUI session with VFR-safe defaults"
+)
+
+
+def add_terminal_start_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("run", help="VFR run directory")
     parser.add_argument(
         "--cwd", default=".", help="Working directory for the terminal command"
@@ -773,15 +1137,33 @@ def parse_terminal_start_cli(argv: list[str]) -> argparse.Namespace:
         default=5.0,
         help="Seconds to wait for ttyd to listen before failing",
     )
-    try:
-        parsed = parser.parse_intermixed_args(left)
-    except TypeError:
-        parsed = parser.parse_args(left)
+
+
+def parse_terminal_start_cli(
+    argv: list[str], parser: argparse.ArgumentParser | None = None
+) -> argparse.Namespace | None:
+    separator = argv.index("--") if "--" in argv else None
+    left = argv[:separator] if separator is not None else argv
+    if separator is None and not any(arg in {"-h", "--help"} for arg in left):
+        print(
+            "error: terminal-start requires -- before the terminal command",
+            file=sys.stderr,
+        )
+        return None
+    if parser is None:
+        _, parser = build_parsers()
+    parsed = parser.parse_args(left)
+    if separator is None:
+        return None
+    command = argv[separator + 1 :]
+    if not command:
+        print("error: terminal-start requires a command after --", file=sys.stderr)
+        return None
     parsed.command = command
     return parsed
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parsers() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(
         description="Helpers for Visual Flight Recorder evidence bundles.",
         formatter_class=HelpFormatter,
@@ -831,41 +1213,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     terminal_start = sub.add_parser(
         "terminal-start",
-        help="Launch a localhost ttyd terminal/TUI session with VFR-safe defaults",
+        usage="%(prog)s RUN [options] -- COMMAND [ARG ...]",
+        help=TERMINAL_START_DESCRIPTION,
+        description=TERMINAL_START_DESCRIPTION,
+        epilog="Everything after -- is passed untouched to the terminal command.",
+        formatter_class=HelpFormatter,
     )
-    terminal_start.add_argument("run", help="VFR run directory")
-    terminal_start.add_argument(
-        "--cwd", default=".", help="Working directory for the terminal command"
-    )
-    terminal_start.add_argument(
-        "--port", type=int, help="Localhost port. Defaults to an available random port"
-    )
-    terminal_start.add_argument(
-        "--font-size", type=int, default=14, help="xterm.js font size"
-    )
-    terminal_start.add_argument(
-        "--scrollback", type=int, default=2000, help="xterm.js scrollback lines"
-    )
-    terminal_start.add_argument(
-        "--max-clients",
-        type=int,
-        default=3,
-        help="ttyd max browser clients; >1 survives browser automation reconnects",
-    )
-    terminal_start.add_argument(
-        "--theme",
-        default='{"background":"#050505","foreground":"#f8fafc"}',
-        help="xterm.js JSON theme",
-    )
-    terminal_start.add_argument(
-        "--ready-timeout",
-        type=float,
-        default=5.0,
-        help="Seconds to wait for ttyd to listen before failing",
-    )
-    terminal_start.add_argument(
-        "command", nargs=argparse.REMAINDER, help="Command to run after --"
-    )
+    add_terminal_start_arguments(terminal_start)
     terminal_start.set_defaults(func=command_terminal_start)
 
     terminal_stop = sub.add_parser(
@@ -916,17 +1270,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     observer.set_defaults(func=command_observer_js)
 
-    return parser
+    return parser, terminal_start
+
+
+def build_parser() -> argparse.ArgumentParser:
+    return build_parsers()[0]
 
 
 def main() -> int:
-    if (
-        len(sys.argv) > 1
-        and sys.argv[1] == "terminal-start"
-        and "--help" not in sys.argv
-        and "-h" not in sys.argv
-    ):
-        return command_terminal_start(parse_terminal_start_cli(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "terminal-start":
+        parsed = parse_terminal_start_cli(sys.argv[2:])
+        if parsed is None:
+            return 2
+        return command_terminal_start(parsed)
     parser = build_parser()
     args = parser.parse_args()
     return int(args.func(args))

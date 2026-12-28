@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { markdownStructure } from "../evals/cases.mjs";
 
 const skillDir = fileURLToPath(new URL("../skills/pi-development/", import.meta.url));
 const skill = readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
@@ -127,33 +128,18 @@ await test("Pi guidance links its shipped resolver and conditional references", 
 
 await test("Pi references link to files and headings that exist", () => {
   const markdown = readdirSync(skillDir, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".md"));
-  /** @param {string} file */
-  const slugs = (file) =>
-    new Set(
-      [...readFileSync(file, "utf8").matchAll(/^#{1,6} +(.+)$/gm)].flatMap(([, heading]) =>
-        heading === undefined
-          ? []
-          : [
-              heading
-                .trim()
-                .toLowerCase()
-                .replace(/[^\p{L}\p{N} _-]/gu, "")
-                .replaceAll(" ", "-"),
-            ],
-      ),
-    );
   let links = 0;
   for (const file of markdown) {
     const source = path.join(skillDir, file);
-    for (const [, target] of readFileSync(source, "utf8").matchAll(/\]\((?!https?:)([^)\s]+)\)/g)) {
-      if (target === undefined) {
-        continue;
-      }
+    for (const target of markdownStructure(readFileSync(source, "utf8")).links) {
       const [relative, anchor] = target.split("#");
       const linked = relative !== undefined && relative !== "" ? path.resolve(path.dirname(source), relative) : source;
       assert.ok(existsSync(linked), `${file}: missing link target ${target}`);
       if (anchor !== undefined && anchor !== "") {
-        assert.ok(slugs(linked).has(anchor), `${file}: missing heading ${target}`);
+        assert.ok(
+          markdownStructure(readFileSync(linked, "utf8")).headings.has(anchor),
+          `${file}: missing heading ${target}`,
+        );
       }
       links += 1;
     }
@@ -242,16 +228,14 @@ const filename = "fixture-pi-pack-shapes-1.2.3.tgz";
  * @param {unknown} raw
  * @returns {unknown}
  */
-function validatePackShape(raw) {
-  parsePackShape(raw);
-  return raw;
-}
-
 // Captured from the same no-script package with npm 11.19.0 and 12.2.0.
 /** @type {unknown[]} */
-const packShapes = ["npm11", "npm12"].map((npm) =>
-  validatePackShape(JSON.parse(readFileSync(new URL(`./fixtures/${npm}-pack.json`, import.meta.url), "utf8"))),
-);
+const packShapes = ["npm11", "npm12"].map((npm) => {
+  /** @type {unknown} */
+  const raw = JSON.parse(readFileSync(new URL(`./fixtures/${npm}-pack.json`, import.meta.url), "utf8"));
+  parsePackShape(raw);
+  return raw;
+});
 
 await test("pack recipes accept observed npm 11/12 output and fail closed on ambiguous identity", () => {
   assert.equal(packRecipes.length, 5, "exercise every documented pack parser");
@@ -385,7 +369,6 @@ await test("pack recipes accept observed npm 11/12 output and fail closed on amb
           assert.equal(result.stdout, publication ? path.join(dir, filename) : filename, label);
         }
       }
-      const run = runInProcess;
       const record = parsePackShape(packShapes[0])[0];
       assert.ok(record !== undefined, "npm11 fixture must contain a record");
       for (const invalid of [
@@ -400,13 +383,13 @@ await test("pack recipes accept observed npm 11/12 output and fail closed on amb
         { [name]: { ...record, name: "another-package" } },
         [{ ...record, filename: "" }],
       ]) {
-        assert.notEqual(run(invalid).status, 0, `${label} accepted ambiguous/malformed metadata`);
+        assert.notEqual(runInProcess(invalid).status, 0, `${label} accepted ambiguous/malformed metadata`);
       }
       if (file.endsWith("workflow.md") && index > 0) {
-        assert.notEqual(run([{ ...record, version: "9.9.9" }]).status, 0, `${label} accepted wrong version`);
+        assert.notEqual(runInProcess([{ ...record, version: "9.9.9" }]).status, 0, `${label} accepted wrong version`);
       }
       if (file.endsWith("workflow.md") && (index === 1 || index === 2)) {
-        assert.notEqual(run([{ ...record, files: null }]).status, 0, `${label} accepted missing manifest`);
+        assert.notEqual(runInProcess([{ ...record, files: null }]).status, 0, `${label} accepted missing manifest`);
       }
       if (publication) {
         /** @type {Array<[typeof evidence, RegExp]>} */
@@ -417,7 +400,7 @@ await test("pack recipes accept observed npm 11/12 output and fail closed on amb
         ];
         for (const [changed, error] of tamperCases) {
           writeFileSync(evidencePath, JSON.stringify(changed));
-          const result = run([{ ...record, filename: changed.filename }]);
+          const result = runInProcess([{ ...record, filename: changed.filename }]);
           assert.notEqual(result.status, 0, `${label} accepted changed hash/path/marker`);
           assert.match(result.stderr, error, label);
         }
@@ -532,12 +515,12 @@ await test("the development SDK pin and the Pi floors outside the skill equal th
       file !== path.join("docs", "evaluation-results.md") &&
       !file.startsWith(path.join("skills", "pi-development") + path.sep),
   );
-  const wrong = files
-    .flatMap(linesOf)
-    .flatMap(({ at, text }) =>
-      [...text.matchAll(/\bPi\s+`?v?(\d+\.\d+\.\d+)/g)]
-        .filter(([, found]) => found !== undefined && found !== stamp.official)
-        .map(([, found]) => `${at}: Pi ${found ?? ""}`),
-    );
+  const floorPattern = /\bPi(?:\s+(?:Roam|CLI|and|or)){0,3}\s*(?:≥|>=)?\s*`?v?(\d+\.\d+\.\d+)/g;
+  const wrong = files.flatMap(linesOf).flatMap(({ at, text }) => {
+    const plain = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+    return [...plain.matchAll(floorPattern)]
+      .filter(([, found]) => found !== undefined && found !== stamp.official)
+      .map(([match]) => `${at}: ${match}`);
+  });
   assert.deepEqual(wrong, [], `These name a Pi version other than the stamp's official ${stamp.official}.`);
 });

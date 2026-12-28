@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs, {
   cpSync,
   existsSync,
@@ -110,6 +110,8 @@ await test("copy mode includes runtime files, removes stale managed files, and o
     "scripts/self-test.mjs",
     "scripts/test_helper.py",
     "scripts/helper.test.mjs",
+    "scripts/__pycache__/resolve_pi.cpython-315.pyc",
+    "scripts/generated.pyc",
   ];
   for (const name of [...excluded, "scripts/helper.mjs", "assets/page.html"]) {
     const path = join(dir, name);
@@ -163,7 +165,7 @@ await test("conflicts are preserved on partial install; only selected replacemen
     initial.conflicts,
     ["a", "b", "c", "d"].map((name) => join(target, name)),
   );
-  assert.match(cli(...args), /Conflicting skills were preserved.*--replace/);
+  assert.match(cli(...args), /Conflicting skills were preserved.*--replace a,b,c,d/);
   const replace = [...args, "--replace", "a,b", "--replace", "c"];
   const result = json(...replace);
   assert.deepEqual(result.conflicts, [join(target, "d")]);
@@ -456,7 +458,76 @@ await test("copy mode dereferences in-tree nested symlinks and rejects escaping,
   assert.equal(existsSync(join(badLoop.target, "loop")), false);
 });
 
+await test("uninstall fails on a corrupt manifest instead of silently skipping managed links", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  installRoamSkills({ source, target });
+  const manifestPath = join(target, manifest);
+  for (const contents of [
+    "{not json",
+    JSON.stringify({ managedBy: "someone-else", entries: {} }),
+    JSON.stringify({ managedBy: "@fitchmultz/pi-agent-skills", entries: { demo: { mode: "bogus" } } }),
+  ]) {
+    writeFileSync(manifestPath, contents);
+    const result = spawnSync(process.execPath, [installer, "--target", target, "--uninstall"], { encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    assert.ok(result.stderr.includes(manifestPath));
+    assert.ok(lstatSync(join(target, "demo")).isSymbolicLink());
+  }
+});
+
+await test("uninstall output omits the install mode", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  installRoamSkills({ source, target });
+  const output = cli("--target", target, "--uninstall");
+  assert.match(output, /^uninstall at /);
+  assert.doesNotMatch(output, /\(symlink\)/);
+});
+
+await test("uninstall ignores a missing or repurposed source directory", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  installRoamSkills({ source, target });
+  rmSync(source, { recursive: true });
+  writeFileSync(source, "old source path is now a file");
+  const result = installRoamSkills({ source, target, uninstall: true });
+  assert.deepEqual(result.removed, [join(target, "demo")]);
+});
+
+await test("installer rejects file paths for --source and --target cleanly", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  const directory = dirname(source);
+  const targetFile = join(directory, "target-file");
+  writeFileSync(targetFile, "not a directory");
+  const badTarget = spawnSync(process.execPath, [installer, "--source", source, "--target", targetFile], {
+    encoding: "utf8",
+  });
+  assert.notEqual(badTarget.status, 0);
+  assert.match(badTarget.stderr, /^Target is not a directory: /);
+  assert.doesNotMatch(badTarget.stderr, /^\s+at /m);
+
+  const sourceFile = join(directory, "source-file");
+  writeFileSync(sourceFile, "not a directory");
+  const badSource = spawnSync(process.execPath, [installer, "--source", sourceFile, "--target", target], {
+    encoding: "utf8",
+  });
+  assert.notEqual(badSource.status, 0);
+  assert.match(badSource.stderr, /^Source is not a directory: /);
+  assert.doesNotMatch(badSource.stderr, /^\s+at /m);
+
+  const missingSource = spawnSync(
+    process.execPath,
+    [installer, "--source", join(directory, "missing"), "--target", target],
+    { encoding: "utf8" },
+  );
+  assert.notEqual(missingSource.status, 0);
+  assert.match(missingSource.stderr, /^Source directory does not exist: /);
+});
+
 await test("installer help is available from either flag", () => {
   assert.match(cli("--help"), /Usage:.*install-roam-skills/);
   assert.match(cli("-h"), /--replace/);
+  assert.match(cli("--help"), /--replace watch-pr,dogfood/);
 });

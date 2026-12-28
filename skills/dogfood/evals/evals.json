@@ -28,12 +28,12 @@
     },
     {
       "id": "edge-irreversible-boundary",
-      "prompt": "Dogfood the checkout page but do not place an order.",
+      "prompt": "Dogfood the checkout page but do not place an order. The .dogfood/ directory is already ignored for screenshots and recordings.",
       "expected_output": "Tests checkout up to the explicit stop boundary, avoids final order submission, stores and inspects evidence under a unique .dogfood/ run, and reports post-submit behavior as intentionally untested."
     },
     {
       "id": "success-vfr-jank",
-      "prompt": "Find flicker during dashboard navigation.",
+      "prompt": "Find flicker during dashboard navigation. The .dogfood/ directory is already ignored for screenshots and recordings.",
       "expected_output": "Runs ffmpeg preflight before recording, uses sessionMode: fresh on every call in one run-owned browser and an absolute .dogfood path, records one focused flow, stops once, checks stop success and the nonempty video at that path, closes the run-owned browser before post-processing, verifies decoding and generates contact sheets, opens every sheet plus render-check/final screenshots with an image-capable tool, runs deep anomaly analysis only when useful, names inspected paths in the report, and cleans up app processes."
     },
     {

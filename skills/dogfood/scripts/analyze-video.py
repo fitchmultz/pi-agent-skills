@@ -18,6 +18,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
+import subprocess
 import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
@@ -25,7 +27,10 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class HelpFormatter(
@@ -35,7 +40,6 @@ class HelpFormatter(
 
 
 cv2: Any = None
-np: Any = None
 Image: Any = None
 ImageDraw: Any = None
 ImageFont: Any = None
@@ -43,14 +47,13 @@ ImageFont: Any = None
 
 def load_dependencies() -> int:
     """Import heavy CV dependencies after argparse can handle --help."""
-    global cv2, np, Image, ImageDraw, ImageFont
+    global cv2, Image, ImageDraw, ImageFont
     try:
         import cv2 as cv2_module
-        import numpy as np_module
     except (ImportError, OSError) as exc:  # pragma: no cover
-        print(f"error: OpenCV/numpy import failed: {exc}", file=sys.stderr)
+        print(f"error: OpenCV import failed: {exc}", file=sys.stderr)
         print(
-            "install with: uv pip install opencv-python-headless numpy pillow",
+            "run with: uv run --script scripts/analyze-video.py --video RUN/video.webm --out-dir RUN",
             file=sys.stderr,
         )
         return 4
@@ -60,10 +63,12 @@ def load_dependencies() -> int:
         from PIL import ImageFont as ImageFont_module
     except (ImportError, OSError) as exc:  # pragma: no cover
         print(f"error: Pillow import failed: {exc}", file=sys.stderr)
-        print("install with: uv pip install pillow", file=sys.stderr)
+        print(
+            "run with: uv run --script scripts/analyze-video.py --video RUN/video.webm --out-dir RUN",
+            file=sys.stderr,
+        )
         return 4
     cv2 = cv2_module
-    np = np_module
     Image = Image_module
     ImageDraw = ImageDraw_module
     ImageFont = ImageFont_module
@@ -80,7 +85,6 @@ class Sample:
     changed_ratio: float
     two_back_ratio: float
     frame: np.ndarray
-    small_gray: np.ndarray
 
 
 @dataclass
@@ -116,7 +120,7 @@ def parse_args() -> argparse.Namespace:
             "examples:\n"
             "  uv run scripts/analyze-video.py --video RUN/video.webm --out-dir RUN\n"
             "  uv run scripts/analyze-video.py --video RUN/video.webm --out-dir RUN --actions RUN/actions.ndjson --max-anomalies 12\n\n"
-            "exit codes: 0 success, 2 input file missing, 3 video decode failure, 4 missing Python dependency"
+            "exit codes: 0 success, 2 input or argument error, 3 video decode or artifact generation failure, 4 missing Python dependency"
         ),
     )
     parser.add_argument(
@@ -193,8 +197,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_args(args: argparse.Namespace) -> str | None:
+    positive_values = {
+        "--sample-fps": args.sample_fps,
+        "--contact-fps": args.contact_fps,
+        "--analysis-width": args.analysis_width,
+        "--contact-width": args.contact_width,
+        "--tile-cols": args.tile_cols,
+        "--tile-rows": args.tile_rows,
+    }
+    for flag, value in positive_values.items():
+        if not math.isfinite(value) or value <= 0:
+            return f"{flag} must be positive"
+    return None
+
+
 def ensure_dirs(out: Path) -> None:
-    for name in ["frames", "keyframes", "diffs", "reports"]:
+    for name in ["keyframes", "diffs", "reports"]:
         (out / name).mkdir(parents=True, exist_ok=True)
 
 
@@ -227,62 +246,164 @@ def changed_ratio(a: np.ndarray, b: np.ndarray, threshold: int = 30) -> float:
     return float((diff > threshold).sum()) / float(diff.size)
 
 
+@dataclass
+class FramePts:
+    """Normalized frame PTS values with the final frame duration when known."""
+
+    timestamps: list[float]
+    final_frame_duration: float | None = None
+
+
+def probe_frame_pts(video: Path) -> FramePts | None:
+    """Return presentation timestamps and final frame duration from ffprobe."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        result = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
+                "-of",
+                "csv=p=0",
+                str(video),
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    pts: list[float] = []
+    final_frame_duration: float | None = None
+    for line in result.stdout.splitlines():
+        fields = line.strip().split(",")
+        value = fields[0].strip()
+        if not value:
+            continue
+        if value == "N/A":
+            return None
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+        if not math.isfinite(number):
+            return None
+        pts.append(number)
+        frame_duration: float | None = None
+        for duration_value in fields[1:]:
+            duration_value = duration_value.strip()
+            if not duration_value or duration_value == "N/A":
+                continue
+            try:
+                parsed_duration = float(duration_value)
+            except ValueError:
+                continue
+            if math.isfinite(parsed_duration) and parsed_duration > 0:
+                frame_duration = parsed_duration
+                break
+        final_frame_duration = frame_duration
+    if not pts:
+        return None
+    origin = pts[0]
+    return FramePts([max(0.0, value - origin) for value in pts], final_frame_duration)
+
+
 def read_samples(
     video: Path, sample_fps: float, analysis_width: int, contact_width: int = 360
 ) -> tuple[list[Sample], dict[str, Any]]:
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        raise RuntimeError(f"could not open video: {video}")
+    sample_interval = 1.0 / sample_fps
 
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    duration = frame_count / fps if frame_count else 0.0
-    step = max(1, round(fps / sample_fps))
-
-    samples: list[Sample] = []
-    prev: np.ndarray | None = None
-    prev2: np.ndarray | None = None
-    frame_no = 0
-    sample_idx = 0
-
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if frame_no % step == 0:
-            small = resize_width(frame, analysis_width)
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            mean = float(gray.mean())
-            stddev = float(gray.std())
-            cr = changed_ratio(gray, prev) if prev is not None else 0.0
-            tbr = changed_ratio(gray, prev2) if prev2 is not None else 1.0
-            thumbnail = (
-                small
-                if contact_width == analysis_width
-                else resize_width(frame, contact_width)
-            )
-            samples.append(
-                Sample(
-                    sample_idx,
-                    frame_no,
-                    frame_no / fps,
-                    mean,
-                    stddev,
-                    cr,
-                    tbr,
-                    thumbnail,
-                    gray,
+    def decode_samples(
+        timestamps: list[float] | None,
+    ) -> tuple[list[Sample], int, float, int]:
+        capture = cv2.VideoCapture(str(video))
+        next_sample_t = 0.0
+        decoded: list[Sample] = []
+        prev: np.ndarray | None = None
+        prev2: np.ndarray | None = None
+        frame_no = 0
+        sample_idx = 0
+        try:
+            if not capture.isOpened():
+                raise RuntimeError(f"could not open video: {video}")
+            raw_fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+            fps = raw_fps if math.isfinite(raw_fps) and raw_fps > 0 else 30.0
+            step = max(1, round(fps / sample_fps))
+            while True:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                t = (
+                    timestamps[frame_no]
+                    if timestamps is not None and frame_no < len(timestamps)
+                    else frame_no / fps
                 )
-            )
-            prev2 = prev
-            prev = gray
-            sample_idx += 1
-        frame_no += 1
+                should_sample = (
+                    t + 1e-9 >= next_sample_t
+                    if timestamps is not None
+                    else frame_no % step == 0
+                )
+                if should_sample:
+                    small = resize_width(frame, analysis_width)
+                    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    mean = float(gray.mean())
+                    stddev = float(gray.std())
+                    cr = changed_ratio(gray, prev) if prev is not None else 0.0
+                    tbr = changed_ratio(gray, prev2) if prev2 is not None else 1.0
+                    thumbnail = (
+                        small
+                        if contact_width == analysis_width
+                        else resize_width(frame, contact_width)
+                    )
+                    decoded.append(
+                        Sample(
+                            sample_idx,
+                            frame_no,
+                            t,
+                            mean,
+                            stddev,
+                            cr,
+                            tbr,
+                            thumbnail,
+                        )
+                    )
+                    prev2 = prev
+                    prev = gray
+                    sample_idx += 1
+                    if timestamps is not None:
+                        while next_sample_t <= t + 1e-9:
+                            next_sample_t += sample_interval
+                frame_no += 1
+        finally:
+            capture.release()
+        return decoded, frame_no, fps, step
 
-    cap.release()
+    pts = probe_frame_pts(video)
+    samples, decoded_frames, fps, step = decode_samples(
+        pts.timestamps if pts is not None else None
+    )
+    if pts is not None and len(pts.timestamps) != decoded_frames:
+        pts = None
+        samples, decoded_frames, fps, step = decode_samples(None)
+    duration = decoded_frames / fps
+    if pts is not None:
+        frame_span = pts.timestamps[-1] - pts.timestamps[0]
+        if frame_span > 0:
+            achieved_fps = (decoded_frames - 1) / frame_span
+            if math.isfinite(achieved_fps) and achieved_fps > 0:
+                fps = achieved_fps
+        duration = frame_span + (pts.final_frame_duration or 1.0 / fps)
     meta = {
         "fps": fps,
-        "frame_count": frame_count,
+        "frame_count": decoded_frames,
         "duration_seconds": duration,
         "sample_step_frames": step,
     }
@@ -305,34 +426,60 @@ def is_blank_sample(sample: Sample, args: argparse.Namespace) -> bool:
     )
 
 
+INITIAL_BLANK_GRACE_SECONDS = 1.5
+
+
 def initial_blank_sample_ids(
     samples: list[Sample], args: argparse.Namespace
 ) -> set[int]:
     """Return leading blank samples caused by recorder/browser warmup.
 
     A blank prefix at t=0 is almost always capture startup, especially when HAR
-    starts before navigation. Later blank frames remain reportable.
+    starts before navigation. Suppression is capped to a short grace window so
+    a stuck blank screen is still reported. Later blank frames remain reportable.
     """
     ignored: set[int] = set()
+    if not samples:
+        return ignored
+    first_non_blank: Sample | None = None
     for sample in samples:
         if is_blank_sample(sample, args):
-            ignored.add(sample.idx)
             continue
-        if ignored:
-            # Also ignore the first normal frame after startup blanking; its
-            # black/blank -> app transition is capture warmup, not app jank.
-            ignored.add(sample.idx)
+        first_non_blank = sample
+        break
+    if first_non_blank is None:
+        # An all-blank recording has no warmup transition to suppress.
         return ignored
-    return set()
+    start_t = samples[0].t
+    for index, sample in enumerate(samples):
+        if sample.idx == first_non_blank.idx:
+            # Suppress the blank -> app recovery only when it happens inside
+            # the warmup window and follows an ignored warmup blank.
+            if (
+                sample.t <= INITIAL_BLANK_GRACE_SECONDS
+                and index > 0
+                and samples[index - 1].idx in ignored
+            ):
+                ignored.add(sample.idx)
+            break
+        if sample.t - start_t <= INITIAL_BLANK_GRACE_SECONDS:
+            ignored.add(sample.idx)
+    return ignored
 
 
 def detect_anomalies(
-    samples: list[Sample], args: argparse.Namespace
+    samples: list[Sample],
+    args: argparse.Namespace,
+    ignored_initial_blanks: set[int] | None = None,
 ) -> list[tuple[Sample, str, dict[str, Any]]]:
     raw: list[tuple[Sample, str, dict[str, Any]]] = []
-    ignored_initial_blanks = initial_blank_sample_ids(samples, args)
+    ignored = (
+        initial_blank_sample_ids(samples, args)
+        if ignored_initial_blanks is None
+        else ignored_initial_blanks
+    )
     for s in samples:
-        if s.idx in ignored_initial_blanks:
+        if s.idx in ignored:
             continue
         if s.stddev < args.blank_stddev and s.mean > args.white_mean:
             raw.append((s, "white_blank", {"mean": s.mean, "stddev": s.stddev}))
@@ -366,13 +513,15 @@ def detect_anomalies(
         s = candidate[0]
         if all(abs(s.t - k[0].t) > 0.75 for k in kept):
             kept.append(candidate)
-    kept.sort(key=lambda item: item[0].t)
-    return kept[: args.max_anomalies]
+    selected = kept[: args.max_anomalies]
+    selected.sort(key=lambda item: item[0].t)
+    return selected
 
 
 def write_image(path: Path, frame: np.ndarray) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), frame)
+    if not cv2.imwrite(str(path), frame):
+        raise RuntimeError(f"could not write image: {path}")
     return str(path)
 
 
@@ -398,22 +547,33 @@ def load_actions(path: Path | None) -> list[Action]:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(row.get("wall"), int):
+        if isinstance(row, dict) and isinstance(row.get("wall"), int):
             raw.append(row)
     if not raw:
         return []
-    sync = next(
-        (row for row in raw if row.get("kind") in {"start_recording", "sync"}), raw[0]
-    )
+    sync = next((row for row in raw if row.get("kind") == "sync"), None)
+    if sync is None:
+        sync = next(
+            (row for row in raw if row.get("kind") == "start_recording"), raw[0]
+        )
     sync_wall = int(sync["wall"])
+    sync_video_t = 0.0
+    video_t_value = sync.get("video_t")
+    if isinstance(video_t_value, (int, float)) and not isinstance(video_t_value, bool):
+        candidate = float(video_t_value)
+        if math.isfinite(candidate) and candidate > 0:
+            sync_video_t = candidate
     actions: list[Action] = []
     for row in raw:
+        kind = str(row.get("kind") or "action")
+        if kind == "sync":
+            continue
         wall = int(row["wall"])
         actions.append(
             Action(
-                t=max(0.0, (wall - sync_wall) / 1000.0),
+                t=max(0.0, sync_video_t + (wall - sync_wall) / 1000.0),
                 wall=wall,
-                kind=str(row.get("kind") or "action"),
+                kind=kind,
                 target=str(row.get("target") or row.get("text") or ""),
             )
         )
@@ -584,13 +744,17 @@ def make_contact_sheets(
     out: Path,
     samples: list[Sample],
     contact_fps: float,
-    sample_fps: float,
     width: int,
     cols: int,
     rows: int,
 ) -> list[str]:
-    every = max(1, round(sample_fps / contact_fps))
-    chosen = samples[::every]
+    interval = 1.0 / contact_fps
+    next_contact_t = 0.0
+    chosen: list[Sample] = []
+    for sample in samples:
+        if sample.t + 1e-9 >= next_contact_t:
+            chosen.append(sample)
+            next_contact_t = (math.floor((sample.t + 1e-9) / interval) + 1) * interval
     if not chosen:
         return []
     tiles_per_sheet = cols * rows
@@ -844,46 +1008,54 @@ def write_reports(
 
 def main() -> int:
     args = parse_args()
+    validation_error = validate_args(args)
+    if validation_error is not None:
+        print(f"error: {validation_error}", file=sys.stderr)
+        return 2
     video = Path(args.video).expanduser().resolve()
     out = Path(args.out_dir).expanduser().resolve()
     if not video.exists():
         print(f"error: video not found: {video}", file=sys.stderr)
         return 2
+    explicit_actions = (
+        Path(args.actions).expanduser().resolve() if args.actions else None
+    )
+    if explicit_actions is not None and not explicit_actions.is_file():
+        print(f"error: actions file not found: {explicit_actions}", file=sys.stderr)
+        return 2
     dependency_status = load_dependencies()
     if dependency_status:
         return dependency_status
-    ensure_dirs(out)
     try:
+        ensure_dirs(out)
         samples, meta = read_samples(
             video, args.sample_fps, args.analysis_width, args.contact_width
         )
-    except RuntimeError as exc:
+        if not samples:
+            print("error: no frames decoded", file=sys.stderr)
+            return 3
+        meta["sample_fps"] = args.sample_fps
+        ignored_initial = initial_blank_sample_ids(samples, args)
+        meta["initial_blank_samples_ignored"] = len(ignored_initial)
+        contacts = make_contact_sheets(
+            out,
+            samples,
+            args.contact_fps,
+            args.contact_width,
+            args.tile_cols,
+            args.tile_rows,
+        )
+        actions_path = (
+            explicit_actions if explicit_actions is not None else out / "actions.ndjson"
+        )
+        actions = load_actions(actions_path)
+        detected = detect_anomalies(samples, args, ignored_initial)
+        anomalies = write_anomaly_cards(out, samples, detected, actions, video=video)
+        signals = summarize_run_signals(out)
+        write_reports(out, video, meta, contacts, anomalies, signals)
+    except (OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
-    meta["sample_fps"] = args.sample_fps
-    meta["initial_blank_samples_ignored"] = len(initial_blank_sample_ids(samples, args))
-    if not samples:
-        print("error: no frames decoded", file=sys.stderr)
-        return 3
-    contacts = make_contact_sheets(
-        out,
-        samples,
-        args.contact_fps,
-        args.sample_fps,
-        args.contact_width,
-        args.tile_cols,
-        args.tile_rows,
-    )
-    actions_path = (
-        Path(args.actions).expanduser().resolve()
-        if args.actions
-        else out / "actions.ndjson"
-    )
-    actions = load_actions(actions_path)
-    detected = detect_anomalies(samples, args)
-    anomalies = write_anomaly_cards(out, samples, detected, actions, video=video)
-    signals = summarize_run_signals(out)
-    write_reports(out, video, meta, contacts, anomalies, signals)
     print(
         json.dumps(
             {

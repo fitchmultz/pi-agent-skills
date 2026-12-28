@@ -30,12 +30,33 @@ fail() {
   exit 1
 }
 
+fail_usage() {
+  printf 'render_diagram.sh: %s\n' "$*" >&2
+  exit 2
+}
+
+missing_tool() {
+  local tool=$1
+  local mac_package=$2
+  local linux_hint=$3
+  case "$(uname -s)" in
+    Darwin) fail "$tool is required; on macOS run: brew install $mac_package" ;;
+    Linux) fail "$tool is required; $linux_hint" ;;
+    *) fail "$tool is required; on macOS run: brew install $mac_package; $linux_hint" ;;
+  esac
+}
+
 positive_integer() {
   [[ "$1" =~ ^[1-9][0-9]*$ ]]
 }
 
 nonnegative_integer() {
   [[ "$1" == 0 || "$1" =~ ^[1-9][0-9]*$ ]]
+}
+
+positive_number() {
+  [[ "$1" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] \
+    && awk -v value="$1" 'BEGIN { exit !(value > 0) }'
 }
 
 lexical_absolute_path() {
@@ -131,7 +152,6 @@ review_ancestor_aliases_final() {
 
 active_child_pid=""
 cleanup_done=0
-traps_installed=0
 
 reap_child() {
   if [[ -n "$active_child_pid" ]]; then
@@ -161,7 +181,6 @@ install_signal_traps() {
   trap cleanup EXIT
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
-  traps_installed=1
 }
 
 mask_allocation_signals() {
@@ -170,11 +189,7 @@ mask_allocation_signals() {
 
 restore_allocation_signals() {
   trap - HUP
-  if ((traps_installed == 1)); then
-    install_signal_traps
-  else
-    trap - INT TERM
-  fi
+  install_signal_traps
 }
 
 reserve_temp_directory() {
@@ -203,46 +218,47 @@ crop_size=1900
 crop_overlap=200
 review_dir=""
 review_images=1
+positionals=()
 
 while (($#)); do
   case "$1" in
     --theme)
-      (($# >= 2)) || fail "--theme requires a value"
+      (($# >= 2)) || fail_usage "--theme requires a value"
       theme=$2
       shift 2
       ;;
     --layout)
-      (($# >= 2)) || fail "--layout requires a value"
+      (($# >= 2)) || fail_usage "--layout requires a value"
       layout=$2
       shift 2
       ;;
     --pad)
-      (($# >= 2)) || fail "--pad requires a value"
+      (($# >= 2)) || fail_usage "--pad requires a value"
       pad=$2
       shift 2
       ;;
     --zoom)
-      (($# >= 2)) || fail "--zoom requires a value"
+      (($# >= 2)) || fail_usage "--zoom requires a value"
       zoom=$2
       shift 2
       ;;
     --preview-width)
-      (($# >= 2)) || fail "--preview-width requires a value"
+      (($# >= 2)) || fail_usage "--preview-width requires a value"
       preview_width=$2
       shift 2
       ;;
     --crop-size)
-      (($# >= 2)) || fail "--crop-size requires a value"
+      (($# >= 2)) || fail_usage "--crop-size requires a value"
       crop_size=$2
       shift 2
       ;;
     --crop-overlap)
-      (($# >= 2)) || fail "--crop-overlap requires a value"
+      (($# >= 2)) || fail_usage "--crop-overlap requires a value"
       crop_overlap=$2
       shift 2
       ;;
     --review-dir)
-      (($# >= 2)) || fail "--review-dir requires a value"
+      (($# >= 2)) || fail_usage "--review-dir requires a value"
       review_dir=$2
       shift 2
       ;;
@@ -256,40 +272,53 @@ while (($#)); do
       ;;
     --)
       shift
-      break
+      while (($#)); do
+        positionals+=("$1")
+        shift
+      done
       ;;
     -*)
-      fail "unknown option: $1"
+      fail_usage "unknown option: $1"
       ;;
     *)
-      break
+      positionals+=("$1")
+      shift
       ;;
   esac
 done
 
-(($# >= 1 && $# <= 2)) || {
+((${#positionals[@]} >= 1 && ${#positionals[@]} <= 2)) || {
   usage >&2
   exit 2
 }
 
-positive_integer "$preview_width" || fail "--preview-width must be a positive integer"
-positive_integer "$crop_size" || fail "--crop-size must be a positive integer"
-nonnegative_integer "$crop_overlap" || fail "--crop-overlap must be a non-negative integer"
-((crop_overlap < crop_size)) || fail "--crop-overlap must be smaller than --crop-size"
-((review_images == 1)) || [[ -z "$review_dir" ]] || fail "--review-dir cannot be combined with --no-review-images"
+positive_number "$zoom" || fail_usage "--zoom must be a positive number"
+positive_integer "$preview_width" || fail_usage "--preview-width must be a positive integer"
+positive_integer "$crop_size" || fail_usage "--crop-size must be a positive integer"
+nonnegative_integer "$crop_overlap" || fail_usage "--crop-overlap must be a non-negative integer"
+((crop_overlap < crop_size)) || fail_usage "--crop-overlap must be smaller than --crop-size"
+((review_images == 1)) || [[ -z "$review_dir" ]] || fail_usage "--review-dir cannot be combined with --no-review-images"
 
-input=$1
-output_base=${2:-${input%.d2}}
+input=${positionals[0]}
+if [[ -n "${positionals[1]:-}" ]]; then
+  output_base=${positionals[1]}
+  [[ "$output_base" != */ ]] || fail_usage "OUTPUT_BASE must not end with a slash: $output_base"
+else
+  output_base=${input%.d2}
+fi
 output_base=${output_base%.svg}
 output_base=${output_base%.png}
+[[ "$input" == -* ]] && input="./$input"
+[[ "$output_base" == -* ]] && output_base="./$output_base"
 
+[[ "$input" == *.d2 ]] || fail_usage "input must have a .d2 suffix: $input"
 [[ -f "$input" ]] || fail "input file not found: $input"
-[[ "$input" == *.d2 ]] || fail "input must have a .d2 suffix: $input"
-[[ -n "$output_base" ]] || fail "output base must not be empty"
-command -v d2 >/dev/null 2>&1 || fail "d2 is required; on macOS run: brew install d2"
-command -v rsvg-convert >/dev/null 2>&1 || fail "rsvg-convert is required; on macOS run: brew install librsvg"
-command -v node >/dev/null 2>&1 || fail "node is required"
-command -v python3 >/dev/null 2>&1 || fail "python3 is required for publication locking"
+[[ -n "$output_base" ]] || fail_usage "output base must not be empty"
+command -v d2 >/dev/null 2>&1 || missing_tool d2 d2 "install d2 from https://d2lang.com"
+command -v rsvg-convert >/dev/null 2>&1 \
+  || missing_tool rsvg-convert librsvg "install librsvg with your package manager (Debian/Ubuntu: librsvg2-bin; Fedora: librsvg)"
+command -v node >/dev/null 2>&1 || missing_tool node node "install Node.js with your package manager"
+command -v python3 >/dev/null 2>&1 || missing_tool python3 python "install Python 3 with your package manager"
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 png_verifier="$script_dir/verify_png.mjs"
@@ -314,7 +343,8 @@ for output in "$svg_output" "$png_output"; do
   fi
 done
 
-review_reserved=0
+review_leaf_reserved=0
+review_ancestors_reserved=0
 review_cleanup_root=""
 keep_review=0
 tmp_dir=""
@@ -386,9 +416,19 @@ cleanup() {
     [[ -z "$publish_dir" ]] || rm -r "$publish_dir" 2>/dev/null || true
     [[ -z "$backup_dir" ]] || rm -r "$backup_dir" 2>/dev/null || true
   fi
-  if ((review_reserved == 1 && keep_review == 0)); then
-    review_cleanup_target=${review_cleanup_root:-$review_dir}
-    [[ -z "$review_cleanup_target" ]] || rm -r "$review_cleanup_target" 2>/dev/null || true
+  if ((review_leaf_reserved == 1 && keep_review == 0)); then
+    [[ -z "$review_dir" ]] || rm -r "$review_dir" 2>/dev/null || true
+  fi
+  if ((review_ancestors_reserved == 1 && keep_review == 0)) && [[ -n "$review_cleanup_root" && "$review_cleanup_root" != "$review_dir" ]]; then
+    local ancestor
+    ancestor=$(dirname "$review_dir")
+    while [[ -n "$ancestor" && "$ancestor" != "/" && "$ancestor" != "." ]]; do
+      if [[ -e "$ancestor" || -L "$ancestor" ]]; then
+        rmdir "$ancestor" 2>/dev/null || break
+      fi
+      [[ "$ancestor" != "$review_cleanup_root" ]] || break
+      ancestor=$(dirname "$ancestor")
+    done
   fi
   return "$exit_status"
 }
@@ -396,7 +436,7 @@ install_signal_traps
 
 if ((review_images == 1)); then
   if [[ -z "$review_dir" ]]; then
-    review_reserved=1
+    review_leaf_reserved=1
     reserve_temp_directory review_dir "${TMPDIR:-/tmp}/diagram-review.XXXXXX" || fail "cannot reserve a temporary review directory"
     review_cleanup_root=$review_dir
   else
@@ -410,10 +450,16 @@ if ((review_images == 1)); then
     allocation_status=0
     mask_allocation_signals
     if mkdir -m 0700 "$review_cleanup_root"; then
-      review_reserved=1
-      if [[ "$review_cleanup_root" != "$review_dir" ]]; then
+      review_ancestors_reserved=1
+      if [[ "$review_cleanup_root" == "$review_dir" ]]; then
+        review_leaf_reserved=1
+      else
         if mkdir -p "$(dirname "$review_dir")"; then
-          mkdir "$review_dir" || allocation_status=$?
+          if mkdir "$review_dir"; then
+            review_leaf_reserved=1
+          else
+            allocation_status=$?
+          fi
         else
           allocation_status=$?
         fi

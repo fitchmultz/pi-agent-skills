@@ -30,9 +30,19 @@
     "reason": "Visual design elevation inside an existing app while respecting its design system."
   },
   {
+    "query": "Give this existing dashboard a read-only visual critique of its hierarchy, typography, spacing, and color contrast without changing files.",
+    "should_trigger": true,
+    "reason": "Read-only visual critique of an existing artifact is in scope."
+  },
+  {
     "query": "Draw and render the request lifecycle architecture as an editable D2 diagram and PNG.",
     "should_trigger": false,
     "reason": "Static editable SVG/D2 technical diagrams belong to diagram-creation."
+  },
+  {
+    "query": "Build an HTML technical diagram of the request lifecycle and export it as a PNG.",
+    "should_trigger": false,
+    "reason": "Technical diagrams in any format, including HTML, belong to diagram-creation."
   },
   {
     "query": "Dogfood http://localhost:3000 and report any broken checkout flows with screenshots.",

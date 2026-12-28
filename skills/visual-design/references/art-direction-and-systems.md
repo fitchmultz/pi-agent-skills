@@ -18,7 +18,7 @@ When editing an existing product or repository, inspect its existing CSS tokens,
 
 ### Contrast and surface discipline
 
-- Enforce WCAG AA everywhere: at least **4.5:1** for normal text and **3:1** for large display text (`>=24px` or `>=18.66px` bold), icons, and interactive borders/focus rings.
+- Enforce WCAG AA contrast: at least **4.5:1** for normal text and **3:1** for large display text (`>=24px` or `>=18.66px` bold), icons, and interactive borders/focus rings. Disabled controls are exempt from WCAG 1.4.3 and 1.4.11; keep them legible with a non-color affordance.
 - **Text over shaders, gradients, or imagery:** Add a subtle radial or linear scrim behind text columns so readability never depends on the brightest frame of an animation.
 - **Semantic color never works alone:** Pair red/amber/green or Before/After color shifts with explicit text labels, icons, position, or stroke patterns (`solid` vs. `dashed`) so color-vision differences and grayscale prints preserve meaning.
 - **Limit accents:** Pick one primary narrative accent and at most two or three semantic accents. Reserve high saturation for focal data points, active states, and primary actions.
@@ -44,10 +44,10 @@ Strong typography carries 70% of perceived craft before a single animation runs.
 
 Uniform 3-column grids of identical bordered cards make work feel templated. Build pacing instead:
 
-1. **Opening thesis in one viewport:** Eyebrow/context pill, crisp headline (italic or accent-colored key figure when it sharpens meaning), 2–4 line plain-English summary, and either a primary action or 3–4 anchor KPIs visible without scrolling.
+1. **Opening thesis in one viewport (narrative briefs and pages):** Eyebrow/context pill, crisp headline (italic or accent-colored key figure when it sharpens meaning), 2–4 line plain-English summary, and either a primary action or 3–4 anchor KPIs visible without scrolling. For operational dashboards and apps, open directly with the working surface, current state, and primary actions instead of an editorial hero.
 2. **Alternate density and openness:** Follow a dense interactive simulator or multi-view chart with an open hairline-divided numeral spread or an asymmetric 2-column narrative + visual callout.
 3. **Reserve containers for interactive work:** Let headings, prose, and big milestone figures sit directly on the canvas separated by spacing and subtle `1px` hairlines; save elevated cards and distinct borders for interactive canvases, charts, controls, and grouped records.
-4. **Spacing and radius hierarchy:** Use an 8px rhythm (`8, 16, 24, 32, 48, 64, 96`) where outer section margins always exceed internal panel padding. Step border radii intentionally (outer frame > inner control > badge/pill) rather than slapping one radius onto every element.
+4. **Spacing and radius hierarchy:** Use an 8px rhythm (`8, 16, 24, 32, 48, 64, 96`) where outer section margins exceed internal panel padding. Keep component density independent from the layout rhythm: dense operational surfaces tighten control padding and row height while preserving readable type and usable touch targets, and narrative surfaces keep more open spacing. Step border radii intentionally: nested surfaces stay concentric (inner radius = outer radius minus padding), while badges and pills may use a full capsule radius.
 5. **Vector icons, not emoji chrome:** Draw clean inline SVG icons with consistent `viewBox="0 0 24 24"`, uniform stroke width (`1.5–2px`), and `currentColor` inheritance. Keep emoji out of navigation, badges, and status indicators unless the user explicitly wants emoji.
 
 ## Surface-specific ergonomics
@@ -69,12 +69,12 @@ Uniform 3-column grids of identical bordered cards make work feel templated. Bui
 
 ## Favicons and tab identity
 
-Every web page, app, interactive brief, and HTML document needs a bespoke favicon. Missing favicons produce ugly default browser globes, leftover Vite/Next icons, and noisy `/favicon.ico` 404s in DevTools.
+Every web page, app, interactive brief, and HTML document needs a favicon. For greenfield or redesigned surfaces, craft a bespoke favicon derived from the piece; preserve an existing brand favicon otherwise. Missing favicons produce ugly default browser globes, leftover Vite/Next icons, and noisy `/favicon.ico` 404s in DevTools.
 
 ### Favicon craft rules
 
 - **Distill the piece's visual motif:** Reuse the core geometry and 2–3 colors from the artifact itself (for example, an accretion ring for a cosmic report, a calm waveform/status glyph for a stability brief, or a crisp monogram/mark for an app).
-- **Design for `16×16` legibility on a `32×32` `viewBox`:** Use 2–4 bold geometric primitives with strokes `>= 1.5` units wide. Never put tiny text or intricate details that turn to mud in a browser tab.
+- **Design for `16×16` legibility on a `32×32` `viewBox`:** Use 2–4 bold geometric primitives with strokes `>= 1.5` units wide, and view the icon at `16×16` to confirm it stays crisp. Never put tiny text or intricate details that turn to mud in a browser tab.
 - **Survive light AND dark browser tabs:** Either sit the mark inside a rounded container badge (`<rect width="32" height="32" rx="7" .../>`) with reliable internal contrast, or embed a tiny `<style>@media (prefers-color-scheme: dark) { ... }</style>` inside the SVG icon so the glyph adapts to the browser chrome.
 
 ### Implementation patterns

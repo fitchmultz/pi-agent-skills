@@ -14,7 +14,7 @@
     {
       "id": "edge-dirty-worktree",
       "prompt": "Deslop this branch, but I have local scratch edits too.",
-      "expected_output": "Runs git status first, treats pre-existing dirty files as user-owned, and avoids overwriting or broad-formatting unrelated scratch edits."
+      "expected_output": "Runs git status first, protects uncommitted scratch edits outside the requested scope, avoids overwriting or broad-formatting unrelated edits, and edits in-scope staged and unstaged hunks."
     },
     {
       "id": "edge-scope-stop",

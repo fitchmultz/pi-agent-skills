@@ -28,13 +28,13 @@ These trade convenience for MITM exposure and should be treated as explicit risk
 
 If a host requires `ProxyJump`, `IdentityFile`, or keepalive tuning, prefer encoding that in SSH config. Use repeated `--ssh-option` flags only when the task needs command-local overrides.
 
-### 3) Stop on first-contact trust prompts
+### 3) Stop on first-contact trust failures
 
-If SSH reaches a host for the first time and presents a host key prompt, stop and surface:
+The helper runs with `BatchMode=yes` by default, so an unknown host key fails fast with a host-key verification error instead of showing an interactive prompt. If you explicitly enable interactive mode and see a first-contact prompt, or if the default noninteractive check fails, stop and surface:
 
 - the hostname/IP
-- the key fingerprint or exact prompt
-- that trust confirmation is required
+- the host key error, key fingerprint, or exact prompt
+- that trust confirmation or an explicit `known_hosts` update is required
 
 ### 4) Keep credentials out of command strings
 
@@ -46,10 +46,10 @@ Production, personal lab, and ephemeral throwaway hosts may justify different SS
 
 ## Practical use with this skill
 
-Pass explicit SSH policy like this:
+Run this from your project working directory, replacing `<skill-dir>` with the path to this skill's directory:
 
 ```bash
-python3 ./scripts/ssh-unix-ops.py \
+python3 <skill-dir>/scripts/ssh-unix-ops.py \
   exec \
   --host user@example-host \
   --ssh-option StrictHostKeyChecking=yes \

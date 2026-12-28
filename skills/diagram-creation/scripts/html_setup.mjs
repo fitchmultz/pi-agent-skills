@@ -19,15 +19,8 @@ function playwrightCacheDir() {
   return path.join(base, "ms-playwright");
 }
 
-/**
- * @param {string | undefined} explicit
- * @returns {Generator<string>}
- */
-function* candidates(explicit) {
-  if (explicit !== undefined && explicit.length > 0) {
-    yield explicit;
-    return;
-  }
+/** @returns {Generator<string>} */
+function* candidates() {
   const cache = playwrightCacheDir();
   for (const pattern of [
     "chromium_headless_shell-*/*/{chrome-headless-shell,headless_shell}{,.exe}",
@@ -58,6 +51,26 @@ function* candidates(explicit) {
 }
 
 /**
+ * @param {string} candidate
+ * @param {readonly string[]} dirs
+ * @returns {string | undefined}
+ */
+function resolveChromeCandidate(candidate, dirs) {
+  const paths = path.basename(candidate) === candidate ? dirs.map((dir) => path.join(dir, candidate)) : [candidate];
+  for (const file of paths) {
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) {
+        return path.resolve(file);
+      }
+    } catch {
+      /* Try the next installation. */
+    }
+  }
+  return;
+}
+
+/**
  * @param {string} [explicit]
  * @returns {string | undefined}
  */
@@ -67,17 +80,19 @@ export function findChrome(
     : process.env.CHROME_BIN,
 ) {
   const dirs = (process.env.PATH ?? "").split(path.delimiter);
-  for (const candidate of candidates(explicit)) {
-    const paths = path.basename(candidate) === candidate ? dirs.map((dir) => path.join(dir, candidate)) : [candidate];
-    for (const file of paths) {
-      try {
-        accessSync(file, constants.X_OK);
-        if (statSync(file).isFile()) {
-          return path.resolve(file);
-        }
-      } catch {
-        /* Try the next installation. */
-      }
+  if (explicit !== undefined && explicit.length > 0) {
+    const found = resolveChromeCandidate(explicit, dirs);
+    if (found !== undefined) {
+      return found;
+    }
+    throw new Error(
+      `Configured browser executable not found or not executable: ${explicit}. Set --chrome, DIAGRAM_CHROME or CHROME_BIN to a valid browser executable, or use render_svg.sh on browserless systems such as Termux.`,
+    );
+  }
+  for (const candidate of candidates()) {
+    const found = resolveChromeCandidate(candidate, dirs);
+    if (found !== undefined) {
+      return found;
     }
   }
   return;
@@ -94,10 +109,13 @@ function readBundledFontAsset(dir, filename, encoding) {
     return readFileSync(new URL(filename, dir), encoding);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new Error(
-        `Missing bundled font asset "${filename}" (for example in a text-only skill bundle). Remove the <link ... data-diagram-fonts> tag and render without --embed-fonts using installed system fonts, or switch to SVG-native.`,
-        { cause: error },
-      );
+      const hint =
+        filename === "fonts.css"
+          ? "--embed-fonts needs the complete assets/fonts directory (fonts.css, OFL.txt and .woff2 files); if fonts.css is missing from this skill bundle, remove the <link ... data-diagram-fonts> tag and render without --embed-fonts using installed system fonts, or switch to SVG-native."
+          : "Remove the <link ... data-diagram-fonts> tag and render without --embed-fonts using installed system fonts, or switch to SVG-native.";
+      throw new Error(`Missing bundled font asset "${filename}" (for example in a text-only skill bundle). ${hint}`, {
+        cause: error,
+      });
     }
     throw error;
   }

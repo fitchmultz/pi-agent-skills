@@ -1,6 +1,6 @@
 ---
 name: watch-pr
-description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
+description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or mark GitHub review threads resolved (no code edits), watch runs, or inspect failed CI via bundled scripts."
 ---
 
 # Watch a pull request
@@ -10,7 +10,7 @@ If the host stores skills outside the workspace filesystem (for example, standal
 Use the four helpers under `scripts/` instead of custom `gh` polling loops:
 
 - `scripts/watch-pr.mjs`: poll a PR until head-commit checks, configured reviewers, threads/comments, and GitHub merge state are ready (or blocked). Never merges, comments, reruns, or resolves.
-- `scripts/pr-threads.mjs`: list, reply to, or resolve inline review threads (`PRRT_...`) and PR comments (`IC_...`), or patch PR descriptions safely.
+- `scripts/pr-threads.mjs`: list inline review threads and PR comments, reply to inline threads (`PRRT_...`), resolve a thread with `pr-threads.mjs --resolve PRRT_...`, minimize a PR comment with `--resolve IC_...`, or patch PR descriptions safely.
 - `scripts/pr-logs.mjs`: inspect failed GitHub Actions or Depot CI checks/jobs on the head commit.
 - `scripts/watch-run.mjs`: poll a GitHub Actions or Depot CI run until completion or an approval gate.
 
@@ -41,8 +41,8 @@ Run one watcher per PR. From the pushed worktree use `--sha HEAD` (resolved once
 | ---- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0`  | `READY` or `MERGED`                  | All checks, configured reviewers, threads/comments, and merge state passed on the reported commit, or PR merged.                                                                                                                                                                                                                                           |
 | `2`  | `BLOCKED: merge conflicts ...`       | Rebase/merge base and resolve conflicts.                                                                                                                                                                                                                                                                                                                   |
-| `3`  | `BLOCKED: ... threads / PR comments` | Address and resolve open inline threads (`PRRT_...`), reply to `[resolved, new reply]` threads, and minimize (`IC_...`) or link/quote-reply to blocking PR comments via `pr-threads.mjs`.                                                                                                                                                                  |
-| `4`  | `BLOCKED: N checks failed`           | Inspect via `pr-logs.mjs`, fix, push, and restart watcher with `--sha`.                                                                                                                                                                                                                                                                                    |
+| `3`  | `BLOCKED: ... threads / PR comments` | Address and resolve open inline threads (`PRRT_...`), reply to `[resolved, new reply]` threads with `pr-threads.mjs`, and either minimize blocking PR comments (`IC_...`) with `pr-threads.mjs --resolve IC_...` or post quoted/linking replies with `gh pr comment`.                                                                                      |
+| `4`  | `BLOCKED: N checks failed`           | Inspect via `pr-logs.mjs`, fix, push, and restart watcher with `--sha HEAD` or the new commit SHA.                                                                                                                                                                                                                                                         |
 | `5`  | `BLOCKED: timed out / not ready`     | Check what remained pending (including rate-limit waits or a missing `--sha` commit).                                                                                                                                                                                                                                                                      |
 | `6`  | `BLOCKED: ...`                       | Draft, closed, changes requested, behind base branch, or missing required human approval.                                                                                                                                                                                                                                                                  |
 | `7`  | `BLOCKED: GitHub query failed`       | Check network/auth for the reported GitHub CLI.                                                                                                                                                                                                                                                                                                            |
@@ -69,6 +69,7 @@ node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/1
 ```
 
 - Before retrying an interrupted reply or batch, inspect live threads with `--list --all --json` and retry only missing operations. For inline threads, prefer `--batch` with `expectedLatestCommentId` (from `latestComment.id`); include it when resolving an existing multi-comment thread so concurrent replies are not buried.
+- `--reply` posts to inline review threads (`PRRT_...`); for PR comments (`IC_...`), either minimize with `--resolve IC_...` or post quoted/linking replies with `gh pr comment`.
 - Inspect batch JSON receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`); never re-post a `partial` item's reply when only resolution needs a retry.
 - Exit codes: `0` success, `7` GitHub error or incomplete batch item, `64` usage/patch/config error.
 
@@ -90,6 +91,6 @@ Prints failed jobs/steps, annotations, last N failure lines (default `20`), and 
 }
 ```
 
-Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (default `3600`, `0` = unlimited), `--until-job NAME` (repeatable), `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate), `--wait-for-approval`, and `--once`.
+Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (default `3600`, `0` = unlimited), `--until-job NAME` (repeatable), `--once`, and, for GitHub Actions only, `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate) and `--wait-for-approval`.
 
-Exit codes: `0` `PASSED` / `SETTLED`, `4` `FAILED` / `CANCELLED`, `6` `BLOCKED` (deployment approval gate on this run or concurrency holder), `7` `UNKNOWN`, `8` `TIMEOUT` / `PENDING` (`--once`), `64` usage/config error.
+Exit codes: `0` `PASSED` / `SETTLED`, `4` `FAILED` / `CANCELLED`, `6` `BLOCKED` (deployment approval gate on this run or concurrency holder), `7` `UNKNOWN` or query/Depot failure, `8` `TIMEOUT` / `PENDING` (`--once`), `64` usage/config error.

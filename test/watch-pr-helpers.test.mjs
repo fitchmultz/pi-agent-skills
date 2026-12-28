@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,9 @@ import {
   DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
   configPath,
   loadConfig,
+  parseSeconds,
   resolveGitHubCli,
+  resolveRepo,
   settingsFor,
 } from "../skills/watch-pr/scripts/repo-config.mjs";
 import {
@@ -33,7 +35,12 @@ import {
   parseSeverity,
   unaddressedIssueComments,
 } from "../skills/watch-pr/scripts/threads.mjs";
-import { matchesReviewerCheckName, partitionChecks, reviewerStates } from "../skills/watch-pr/scripts/verdict.mjs";
+import {
+  expectedChecks,
+  matchesReviewerCheckName,
+  partitionChecks,
+  reviewerStates,
+} from "../skills/watch-pr/scripts/verdict.mjs";
 
 /**
  * @typedef {import("../skills/watch-pr/scripts/gh-client.mjs").GhClient} GhClient
@@ -292,6 +299,36 @@ await test("repo-config resolves gh/approval precedence, merges reviewers/option
   }
 });
 
+await test("repo-config parses numeric seconds permissively and requires an anchored GitHub remote host", async (t) => {
+  class FlagError extends Error {}
+  for (const raw of ["", " ", "\t", "Infinity", "NaN", "-1", "-0.5", "1e999"]) {
+    assert.throws(() => parseSeconds("timeout", raw, { zero: true }, FlagError), /must be a number/);
+  }
+  assert.equal(parseSeconds("timeout", "0", { zero: true }, FlagError), 0);
+  assert.equal(parseSeconds("timeout", "0.5", { zero: false }, FlagError), 0.5);
+  assert.equal(parseSeconds("timeout", " 5. ", { zero: true }, FlagError), 5);
+  assert.equal(parseSeconds("timeout", "5.", { zero: true }, FlagError), 5);
+  assert.equal(parseSeconds("timeout", ".5", { zero: false }, FlagError), 0.5);
+  assert.equal(parseSeconds("timeout", "1e3", { zero: false }, FlagError), 1000);
+
+  const temp = mkdtempSync(join(tmpdir(), "repo-remote-test-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const repoDir = join(temp, "repo");
+  execFileSync("git", ["init", "--quiet", repoDir]);
+  /** @param {string} url */
+  const resolveRemote = async (url) => {
+    execFileSync("git", ["-C", repoDir, "config", "remote.origin.url", url]);
+    return resolveRepo({ cwd: repoDir });
+  };
+  assert.deepEqual(await resolveRemote("https://github.com/workos/tars.git"), { owner: "workos", repo: "tars" });
+  assert.deepEqual(await resolveRemote("ssh://git@github.com:22/workos/tars.git"), {
+    owner: "workos",
+    repo: "tars",
+  });
+  assert.equal(await resolveRemote("https://notgithub.com/workos/tars.git"), null);
+  assert.equal(await resolveRemote("git@evil-github.com:workos/tars.git"), null);
+});
+
 await test("ordinary polls slow down at three and ten minutes unless an interval is explicit", () => {
   /** @type {Array<[number, number]>} */
   const cases = [
@@ -321,14 +358,27 @@ await test("adaptive polling preserves primary reset waits and secondary backoff
 });
 
 await test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate-limit backoff", async () => {
-  const clean = sanitizedEnv({ PATH: "/usr/bin", GH_TOKEN: "a", GITHUB_TOKEN: "b", KEEP: "yes" });
+  const clean = sanitizedEnv({
+    PATH: "/usr/bin",
+    GH_TOKEN: "a",
+    GITHUB_TOKEN: "b",
+    GH_ENTERPRISE_TOKEN: "c",
+    GITHUB_ENTERPRISE_TOKEN: "d",
+    KEEP: "yes",
+  });
   assert.equal("GH_TOKEN" in clean, false);
   assert.equal("GITHUB_TOKEN" in clean, false);
+  assert.equal(clean.GH_ENTERPRISE_TOKEN, "c");
+  assert.equal(clean.GITHUB_ENTERPRISE_TOKEN, "d");
   assert.equal(clean.NO_COLOR, "1");
   assert.equal(clean.KEEP, "yes");
 
   // Secondary rate limit without Retry-After defaults to +60s and doubles on repeats before aborting at maxFailures.
   const now = 1_700_000_000_000;
+  assert.deepEqual(rateLimitOf({ status: 429, headers: new Map(), body: { message: "Too Many Requests" } }, [], now), {
+    kind: "secondary",
+    notBefore: now + 60_000,
+  });
   const secondary = rateLimitOf(
     {
       status: 403,
@@ -624,6 +674,10 @@ await test("threads.mjs parses TARS, Greptile, and Cursor severity tags without 
     ["### [next-action] Track follow-up in issue", "next-action"],
     ["**Severity:** Critical\nDetails here", "critical"],
     ["**Severity**: High", "high"],
+    ["**High Severity**\nUnchecked null dereference", "high"],
+    ["### **Critical Severity**\nAuth bypass", "critical"],
+    ["- **Medium Severity**\nLeaky handle", "medium"],
+    ["**Low Severity**: unused variable", "low"],
     ["<!-- CURSOR_AUTOMATION_ID: 123 -->\n**Medium: Rate-limit wait floors on interval**", "medium"],
     ["🟡 **Low:** unused helper", "low"],
     ["Nit: prefer const over let", "nit"],
@@ -648,6 +702,7 @@ await test("threads.mjs parses TARS, Greptile, and Cursor severity tags without 
     "High throughput paths should avoid allocation.",
     "Use the existing indexed predicate.",
     "We prioritize P1 incidents separately from P2 tasks.",
+    "High Severity handling requires review before release.",
     '<img alt="Greptile logo" src="https://greptile.com/logo.png" /> Looks good now, fixed!',
   ]) {
     assert.equal(parseSeverity(prose), null, prose);
@@ -774,6 +829,29 @@ await test("normalizeThread merges rootComment + comments(last:20) without dropp
 
   // Verdict formatting shows the latest reply instead of the stale root comment.
   const line = formatVerdictThread(longThread);
+  const staleThread = normalizeThread(
+    {
+      id: "PRRT_stale",
+      isResolved: false,
+      isOutdated: true,
+      path: "src/old.ts",
+      line: 5,
+      comments: {
+        nodes: [
+          {
+            id: "PRRC_stale",
+            commit: { oid: old },
+            originalCommit: { oid: old },
+            author: { login: "reviewer" },
+            body: "Outdated finding.",
+            outdated: true,
+          },
+        ],
+      },
+    },
+    head,
+  );
+  assert.match(formatVerdictThread(staleThread), /\[bbbbbbb older, outdated\]: Outdated finding\.$/);
   assert.match(
     line,
     /^  src\/auth\.ts:88 @tars-reviewer \[resolved, new reply\] \[aaaaaaa head, 2026-11-20T00:25:00Z, blocks\]: \*\*blocks · high\*\* Still missing tenant check/,
@@ -814,6 +892,34 @@ await test("normalizeThread merges rootComment + comments(last:20) without dropp
   assert.deepEqual(
     actionableThreads([longThread, shortThread], { prAuthor: "fitchmultz" }).resurfaced.map((t) => t.id),
     ["PRRT_long"],
+  );
+});
+
+await test("unaddressedIssueComments does not assume a human commenter is the PR author when prAuthor is null", () => {
+  const author = { __typename: "Bot", login: "tars-reviewer" };
+  const finding = normalizeIssueComment(
+    {
+      id: "IC_bot_finding",
+      author,
+      body: "**Severity:** high\nFix the unguarded lookup.",
+      url: "https://github.com/o/r/pull/1#issuecomment-1",
+      createdAt: "2026-11-21T01:00:00Z",
+    },
+    null,
+  );
+  const humanReply = normalizeIssueComment(
+    {
+      id: "IC_human_reply",
+      author: { __typename: "User", login: "teammate" },
+      body: "Looking into this.",
+      url: "https://github.com/o/r/pull/1#issuecomment-2",
+      createdAt: "2026-11-21T01:05:00Z",
+    },
+    null,
+  );
+  assert.deepEqual(
+    unaddressedIssueComments([finding, humanReply], { prAuthor: null }).map((comment) => comment.id),
+    ["IC_bot_finding"],
   );
 });
 
@@ -1083,6 +1189,130 @@ await test("reviewerStates preserves check run links on failed and skipped revie
       link: "https://github.com/workos/alto/runs/222",
     },
   ]);
+});
+
+await test("reviewer retargeting supersedes only cancelled/skipped/neutral checks and never a genuine failure", () => {
+  const head = "a".repeat(40);
+  const rule = { name: "TARS review", check: "TARS review" };
+  /** @param {CheckItem["state"]} state @param {string} detail */
+  const oldCheck = (state, detail) =>
+    makeCheck({ id: 10, name: "TARS review", workflow: null, app: "reviewer", state, detail });
+  const fresh = makeCheck({
+    id: 20,
+    name: "TARS review (feature)",
+    workflow: null,
+    app: "reviewer",
+    state: "passed",
+    detail: "success",
+  });
+  /** @type {readonly [("failed" | "skipped"), string][]} */
+  const staleDispositions = [
+    ["failed", "cancelled"],
+    ["skipped", "neutral"],
+    ["skipped", "skipped"],
+  ];
+  for (const [state, detail] of staleDispositions) {
+    const stale = oldCheck(state, detail);
+    const buckets = partitionChecks([stale, fresh], {
+      required: ["TARS review"],
+      reviewerChecks: ["TARS review"],
+      baseRef: "feature",
+    });
+    const activeBucket = state === "failed" ? buckets.failed : buckets.skipped;
+    assert.deepEqual(
+      activeBucket.map((check) => check.id),
+      [10],
+      `${state}/${detail} must stay required-protected`,
+    );
+    assert.deepEqual(buckets.ignored, []);
+    const ignored = partitionChecks([stale, fresh], {
+      required: [],
+      reviewerChecks: ["TARS review"],
+      baseRef: "feature",
+    });
+    assert.deepEqual(
+      ignored.ignored.map((check) => check.id),
+      [10],
+    );
+    const states = reviewerStates([rule], {
+      head,
+      baseRef: "feature",
+      checks: [stale, fresh],
+      texts: [],
+    });
+    assert.equal(states[0]?.state, "passed");
+    assert.equal(
+      reviewerStates([rule], {
+        head,
+        baseRef: "feature",
+        checks: [stale, fresh],
+        texts: [],
+        required: ["TARS review"],
+      })[0]?.state,
+      "rejected",
+    );
+  }
+  const genuine = oldCheck("failed", "failure");
+  const kept = partitionChecks([genuine, fresh], {
+    required: [],
+    reviewerChecks: ["TARS review"],
+    baseRef: "feature",
+  });
+  assert.deepEqual(
+    kept.failed.map((check) => check.id),
+    [10],
+  );
+  assert.equal(
+    reviewerStates([rule], { head, baseRef: "feature", checks: [genuine, fresh], texts: [] })[0]?.state,
+    "rejected",
+  );
+});
+
+await test("an unverified reviewer success cannot sign off or supersede this PR's skipped review", () => {
+  const rule = { name: "Review", check: "Review" };
+  const skipped = makeCheck({ id: 10, suite: 1, workflow: "CI", name: "Review", state: "skipped" });
+  const green = makeCheck({
+    id: 20,
+    suite: 2,
+    workflow: "CI",
+    name: "Review (main)",
+    state: "passed",
+    unverified: true,
+  });
+  const context = { head: "a".repeat(40), baseRef: "main", texts: [] };
+  assert.equal(reviewerStates([rule], { ...context, checks: [green] })[0]?.state, "pending");
+  const checks = [skipped, green];
+  assert.equal(reviewerStates([rule], { ...context, checks })[0]?.state, "rejected");
+  assert.deepEqual(partitionChecks(checks, { reviewerChecks: [rule.check], baseRef: "main" }).skipped, [skipped]);
+});
+
+await test("expectedChecks requests path proof for filtered workflows and matches workflow-qualified checks", () => {
+  const file = {
+    path: ".github/workflows/js.yml",
+    text: "on:\n  pull_request:\n    paths: ['**.js']\n",
+    event: "pull_request",
+    canInfer: true,
+  };
+  const expected = expectedChecks({
+    files: [file],
+    baseRef: "main",
+    prNumber: 1,
+    runs: [],
+    required: ["Review / build"],
+    checks: [makeCheck({ name: "build", workflow: "Review", state: "passed" })],
+  });
+  assert.equal(expected.needsPathProof, true);
+  assert.deepEqual(expected.undetermined, ["js.yml"]);
+  assert.deepEqual(expected.missingRequired, []);
+  const unverified = expectedChecks({
+    files: [file],
+    baseRef: "main",
+    prNumber: 1,
+    runs: [],
+    required: ["Review / build"],
+    checks: [makeCheck({ name: "build", workflow: "Review", state: "passed", unverified: true })],
+  });
+  assert.deepEqual(unverified.missingRequired, ["Review / build"]);
 });
 
 await test("partitionChecks protects required and reviewer checks under --required-checks-only and fails closed otherwise", () => {

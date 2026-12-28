@@ -17,7 +17,7 @@ A card has a call part (`renderCall`) and a result part (`renderResult`). Pi dra
 - Do not draw a frame, a background, a blank first or last row, or the image blocks of `result.content`. Do not use `renderShell: "self"`.
 - Remove control characters from text that you did not write (tool output, server names, file content) before you draw it.
 
-An HTML export renders each call part one time and keeps only that rendering. The exported page cannot expand a call. Official Pi renders that call collapsed, with `isPartial: true` and `executionStarted: true`. Result parts are exported collapsed and expanded.
+An HTML export renders each call part one time and keeps only that rendering. The exported page cannot expand a call. Official Pi calls `renderCall` with `expanded: false`, `isPartial: true`, `executionStarted: true`, no saved error or duration, and terminal key hints. Result parts are exported collapsed and expanded.
 
 ### Call part
 
@@ -27,7 +27,7 @@ An HTML export renders each call part one time and keeps only that rendering. Th
 - When the arguments are what the person reads (a script, JSON, a message body), give the call part two forms. Collapsed: row 1, at most 10 wrapped rows of arguments, then the hint row. Expanded: every argument.
 - A call part with two forms returns the expanded form when `context.lastComponent` is `undefined`. That is the one rendering an export keeps. The terminal renders a card a second time before it shows it.
 - Hold the previous rule with a test that calls Pi's real `exportToHtml` and finds every argument in the page.
-- On the fork, exports render the call part expanded and use the saved result's error state and duration when present. Keep the first-rendering rule because official Pi exports the collapsed form. Injected expand hints say `click` in a fork export and use the configured terminal key in the terminal. Fork HTML exports gzip `<script id="session-data">` (`data-encoding="gzip"`); tests inspecting exported session data should check `data-encoding` and gunzip base64 when `"gzip"`, whereas official Pi writes uncompressed base64.
+- On the fork, exports render the call part expanded and use the saved result's error state and duration when present. Keep the first-rendering rule because official Pi exports the first call rendering with `lastComponent === undefined` and `expanded: false`. Injected expand hints say `click` in a fork export and use the configured terminal key in the terminal. Fork HTML exports gzip `<script id="session-data">` (`data-encoding="gzip"`); tests inspecting exported session data should check `data-encoding` and gunzip base64 when `"gzip"`, whereas official Pi writes uncompressed base64.
 
 ### Result part
 
@@ -145,7 +145,7 @@ Pi puts all status segments on one line, sorted by key and joined by one space, 
 - Never write `~/.pi/agent` or `.pi` as a literal path.
 - Keys are camelCase. Group related keys in one object. No key repeats the package name.
 - Each key has a default, and the package works with no file.
-- For a filter, an allow-list, or a limit, an unset key means everything that the person's real permissions allow.
+- For a filter or an allow-list, an unset key means everything that the person's real permissions allow. For a limit, an unset key means the stated default, never zero.
 - A flag is `--<package>-<setting>`. An environment variable is `PI_<PACKAGE>_<SETTING>`.
 - An invalid file: one `warning` notice that names the file and the key, then run with the defaults. Do not throw while the extension loads, because Pi then does not load the extension.
 - Document each key in the settings table that [Documents](house-conventions-delivery.md#documents) describes.

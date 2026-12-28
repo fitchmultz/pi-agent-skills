@@ -18,6 +18,7 @@
   /**
    * @typedef {Window & typeof globalThis & {
    *   __QA_OBSERVER_INSTALLED__?: boolean,
+   *   __QA_OBSERVER_STOP__?: () => void,
    *   __VFR_OBSERVER_OPTIONS__?: Partial<ObserverOptions>,
    *   __QA_EVENTS__?: QaEvent[],
    * }} QaWindow
@@ -27,7 +28,6 @@
   if (qaWindow.__QA_OBSERVER_INSTALLED__ === true) {
     return;
   }
-  qaWindow.__QA_OBSERVER_INSTALLED__ = true;
 
   /** @type {ObserverOptions} */
   const options = {
@@ -40,6 +40,8 @@
   /** @type {QaEvent[]} */
   const events = [];
   const MAX_EVENTS = 5000;
+  /** @type {(() => void)[]} */
+  const teardown = [];
 
   /**
    * @param {unknown} value
@@ -72,10 +74,123 @@
   const safeUrl = (value = location.href) => {
     try {
       const raw = typeof value === "string" ? value : "";
+      if (raw.length === 0) {
+        return "";
+      }
       const url = new URL(raw, location.href);
-      return `${url.origin}${url.pathname}`;
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        return `${url.origin}${url.pathname}`;
+      }
+      if (url.protocol === "about:") {
+        return `about:${url.pathname}`;
+      }
+      if (url.protocol === "data:") {
+        return "data:";
+      }
+      if (url.protocol === "blob:") {
+        if (/^https?:\/\//i.test(url.pathname)) {
+          return `blob:${safeUrl(url.pathname)}`;
+        }
+        return "blob:";
+      }
+      if (url.protocol === "file:") {
+        return `file://${url.pathname}`;
+      }
+      return url.protocol;
     } catch {
       return "";
+    }
+  };
+
+  const urlSchemePattern = /^(?:https?:|file:|blob:|data:|about:)/i;
+
+  /**
+   * @param {object} value
+   * @returns {object | null}
+   */
+  const perfToJSONObject = (value) => {
+    const toJSON = /** @type {{ toJSON?: unknown }} */ (value).toJSON;
+    if (typeof toJSON !== "function") {
+      return null;
+    }
+    try {
+      /** @type {unknown} */
+      const serialized = toJSON.call(value);
+      if (serialized !== null && typeof serialized === "object" && serialized !== value) {
+        return serialized;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  /**
+   * @param {object} value
+   */
+  const perfKeys = (value) => {
+    const keys = Object.keys(value);
+    if (keys.length > 0) {
+      return keys;
+    }
+    // Some WebIDL objects expose their entire payload through prototype getters.
+    const proto = Reflect.getPrototypeOf(value);
+    return proto === null
+      ? []
+      : Object.getOwnPropertyNames(proto).filter(
+          (name) => name !== "__proto__" && Object.getOwnPropertyDescriptor(proto, name)?.get !== undefined,
+        );
+  };
+
+  /**
+   * @param {string} key
+   * @param {string} value
+   */
+  const sanitizePerfString = (key, value) => {
+    if (key === "url" || key === "sourceURL" || key === "containerSrc") {
+      return value.length > 0 ? safeUrl(value) : "";
+    }
+    return (key === "name" || key === "invoker") && urlSchemePattern.test(value) ? safeUrl(value) : value;
+  };
+
+  /**
+   * @param {string} key
+   * @param {unknown} value
+   * @param {WeakSet<object>} [ancestors]
+   * @returns {unknown}
+   */
+  const sanitizePerfValue = (key, value, ancestors = new WeakSet()) => {
+    if (typeof value === "string") {
+      return sanitizePerfString(key, value);
+    }
+    if (value === null || typeof value !== "object") {
+      return value;
+    }
+    if (ancestors.has(value)) {
+      return null;
+    }
+    if (key === "node") {
+      return value instanceof Element ? elementPayload(value) : null;
+    }
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => sanitizePerfValue("", item, ancestors));
+      }
+      const serialized = perfToJSONObject(value);
+      if (serialized !== null) {
+        return sanitizePerfValue(key, serialized, ancestors);
+      }
+      /** @type {Record<string, unknown>} */
+      const result = {};
+      for (const childKey of perfKeys(value)) {
+        if (childKey !== "serverTiming") {
+          result[childKey] = sanitizePerfValue(childKey, Reflect.get(value, childKey), ancestors);
+        }
+      }
+      return result;
+    } finally {
+      ancestors.delete(value);
     }
   };
 
@@ -84,22 +199,12 @@
    * @returns {Record<string, unknown>}
    */
   const safeEntry = (entry) => {
-    /** @type {unknown} */
-    const raw =
-      typeof entry.toJSON === "function"
-        ? entry.toJSON()
-        : {
-            name: entry.name,
-            startTime: entry.startTime,
-            duration: entry.duration,
-          };
-    /** @type {Record<string, unknown>} */
-    const json = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? { ...raw } : {};
-    if (typeof json.name === "string" && /^https?:/i.test(json.name)) {
-      json.name = safeUrl(json.name);
+    const raw = perfToJSONObject(entry) ?? { name: entry.name, startTime: entry.startTime, duration: entry.duration };
+    const sanitized = sanitizePerfValue("", raw);
+    if (sanitized === null || typeof sanitized !== "object" || Array.isArray(sanitized)) {
+      return {};
     }
-    delete json.serverTiming;
-    return json;
+    return { ...sanitized };
   };
 
   /**
@@ -110,6 +215,16 @@
   const attrOrUndefined = (el, name) => {
     const value = el?.getAttribute(name) ?? "";
     return value.length > 0 ? value : undefined;
+  };
+
+  /**
+   * @param {Event} event
+   * @returns {EventTarget | null}
+   */
+  const eventTarget = (event) => {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    const first = path[0];
+    return first === undefined ? event.target : first;
   };
 
   /**
@@ -154,6 +269,60 @@
     }
   };
 
+  /**
+   * @param {unknown} reason
+   * @returns {Record<string, unknown> | null}
+   */
+  const rejectionFields = (reason) => {
+    if (reason === null || typeof reason !== "object") {
+      return null;
+    }
+    /** @type {Record<string, unknown>} */
+    const payload = {};
+    try {
+      if ("name" in reason && typeof reason.name === "string") {
+        payload.name = safeText(reason.name, 80);
+      }
+      if ("message" in reason && typeof reason.message === "string") {
+        payload.message = safeText(reason.message, 240);
+      }
+      if ("code" in reason) {
+        const code = reason.code;
+        if (typeof code === "string") {
+          payload.code = safeText(code, 80);
+        } else if (typeof code === "number") {
+          payload.code = code;
+        }
+      }
+    } catch {
+      return null;
+    }
+    return Object.keys(payload).length > 0 ? payload : null;
+  };
+
+  /**
+   * @param {unknown} reason
+   * @returns {Record<string, unknown>}
+   */
+  const rejectionPayload = (reason) => {
+    const payload = rejectionFields(reason);
+    if (payload === null) {
+      return { reason: safeText(reason, 240) };
+    }
+    const message = payload.message;
+    const name = payload.name;
+    if (typeof message === "string" && message.length > 0) {
+      payload.reason = message;
+    } else if (typeof name === "string" && name.length > 0) {
+      payload.reason = name;
+    } else if (payload.code !== undefined) {
+      payload.reason = safeText(payload.code, 80);
+    } else {
+      payload.reason = safeText(reason, 240);
+    }
+    return payload;
+  };
+
   qaWindow.__QA_EVENTS__ = events;
   log("observer_ready", {
     viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
@@ -164,33 +333,73 @@
         : "default-safe",
   });
 
-  qaWindow.addEventListener("error", (e) => {
+  /** @param {ErrorEvent} e */
+  const handleWindowError = (e) => {
     log("window_error", {
       message: safeText(e.message, 240),
       source: safeUrl(e.filename),
       line: e.lineno,
       col: e.colno,
     });
-  });
+  };
+  qaWindow.addEventListener("error", handleWindowError);
+  teardown.push(() => qaWindow.removeEventListener("error", handleWindowError));
 
-  qaWindow.addEventListener("unhandledrejection", (e) => {
-    log("unhandled_rejection", { reason: safeText(e.reason, 240) });
-  });
+  /** @param {PromiseRejectionEvent} e */
+  const handleUnhandledRejection = (e) => {
+    log("unhandled_rejection", rejectionPayload(e.reason));
+  };
+  qaWindow.addEventListener("unhandledrejection", handleUnhandledRejection);
+  teardown.push(() => qaWindow.removeEventListener("unhandledrejection", handleUnhandledRejection));
 
   /**
    * @param {PerformanceEntry} entry
    */
   const handleResourcePerf = (entry) => {
-    if (options.captureResourceTimings || entry.duration < 1000) {
+    if (!options.captureResourceTimings && entry.duration < 1000) {
       return;
     }
     const initiatorType =
       "initiatorType" in entry && typeof entry.initiatorType === "string" ? entry.initiatorType : undefined;
-    log("perf_resource_slow", {
+    log(options.captureResourceTimings ? "perf_resource" : "perf_resource_slow", {
       name: safeUrl(entry.name),
       initiatorType,
       duration: entry.duration,
       startTime: entry.startTime,
+    });
+  };
+
+  /** @type {{ startTime: number, lastTime: number, value: number } | null} */
+  let clsSession = null;
+  let clsMaxSession = 0;
+
+  /**
+   * @param {PerformanceEntry} entry
+   * @param {Record<string, unknown>} json
+   */
+  const handleLayoutShift = (entry, json) => {
+    if ("hadRecentInput" in entry && entry.hadRecentInput === true) {
+      return;
+    }
+    const value = "value" in entry && typeof entry.value === "number" ? entry.value : 0;
+    if (!(value > 0)) {
+      return;
+    }
+    const startTime =
+      typeof entry.startTime === "number" && Number.isFinite(entry.startTime) ? entry.startTime : performance.now();
+    if (clsSession === null || startTime - clsSession.lastTime >= 1000 || startTime - clsSession.startTime >= 5000) {
+      clsSession = { startTime, lastTime: startTime, value: 0 };
+    }
+    clsSession.lastTime = startTime;
+    clsSession.value += value;
+    clsMaxSession = Math.max(clsMaxSession, clsSession.value);
+    log("perf_layout_shift", {
+      ...json,
+      value,
+      sessionValue: clsSession.value,
+      maxSessionValue: clsMaxSession,
+      sessionStartTime: clsSession.startTime,
+      sessionDuration: Math.max(0, startTime - clsSession.startTime),
     });
   };
 
@@ -199,17 +408,13 @@
    * @param {PerformanceEntry} entry
    */
   const handlePerfEntry = (type, entry) => {
-    const json = safeEntry(entry);
     if (type === "resource") {
       handleResourcePerf(entry);
       return;
     }
+    const json = safeEntry(entry);
     if (type === "layout-shift") {
-      const hadRecentInput = "hadRecentInput" in entry && entry.hadRecentInput === true;
-      const value = "value" in entry && typeof entry.value === "number" ? entry.value : 0;
-      if (!hadRecentInput && value > 0.01) {
-        log("perf_layout_shift", json);
-      }
+      handleLayoutShift(entry, json);
       return;
     }
     if (type === "longtask" || type === "long-animation-frame") {
@@ -233,11 +438,13 @@
    */
   const observePerf = (type, optionsForObserver = {}) => {
     try {
-      new PerformanceObserver((list) => {
+      const observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
           handlePerfEntry(type, entry);
         }
-      }).observe({ type, buffered: true, ...optionsForObserver });
+      });
+      observer.observe({ type, buffered: true, ...optionsForObserver });
+      teardown.push(() => observer.disconnect());
     } catch {
       /* Unsupported observer entry type on this browser. */
     }
@@ -257,24 +464,32 @@
   }
 
   let lastRaf = performance.now();
+  let rafResetPending = false;
+  let rafId = 0;
   /** @type {number[]} */
   const rafSamples = [];
   /** @param {number} now */
   const raf = (now) => {
-    const delta = now - lastRaf;
-    lastRaf = now;
-    rafSamples.push(delta);
-    if (rafSamples.length > 300) {
-      rafSamples.shift();
+    if (rafResetPending) {
+      rafResetPending = false;
+      lastRaf = now;
+    } else {
+      const delta = now - lastRaf;
+      lastRaf = now;
+      rafSamples.push(delta);
+      if (rafSamples.length > 300) {
+        rafSamples.shift();
+      }
+      if (delta > 25) {
+        log("raf_gap", { delta });
+      }
     }
-    if (delta > 25) {
-      log("raf_gap", { delta });
-    }
-    requestAnimationFrame(raf);
+    rafId = requestAnimationFrame(raf);
   };
-  requestAnimationFrame(raf);
+  rafId = requestAnimationFrame(raf);
+  teardown.push(() => cancelAnimationFrame(rafId));
 
-  setInterval(() => {
+  const rafSummaryTimer = setInterval(() => {
     if (rafSamples.length === 0) {
       return;
     }
@@ -289,60 +504,136 @@
       max: sorted[sorted.length - 1],
     });
   }, 5000);
+  teardown.push(() => clearInterval(rafSummaryTimer));
 
+  /** @type {WeakMap<Element, { x: number, y: number, time: number }>} */
+  const containerScrollState = new WeakMap();
+  /** @type {Set<Element>} */
+  const pendingContainerScrolls = new Set();
+  /** @param {Element} target */
+  const logContainerScroll = (target) => {
+    log("scroll_change", {
+      ...elementPayload(target),
+      container: true,
+      x: target.scrollLeft,
+      y: target.scrollTop,
+    });
+  };
   let lastScroll = { x: scrollX, y: scrollY };
-  setInterval(() => {
+  const scrollPollTimer = setInterval(() => {
     const dx = scrollX - lastScroll.x;
     const dy = scrollY - lastScroll.y;
     if (Math.abs(dx) > 20 || Math.abs(dy) > 20) {
       log("scroll_change", { x: scrollX, y: scrollY, dx, dy });
     }
     lastScroll = { x: scrollX, y: scrollY };
+    const pending = [...pendingContainerScrolls];
+    pendingContainerScrolls.clear();
+    for (const target of pending) {
+      const last = containerScrollState.get(target);
+      if (last && (target.scrollLeft !== last.x || target.scrollTop !== last.y)) {
+        containerScrollState.set(target, {
+          x: target.scrollLeft,
+          y: target.scrollTop,
+          time: performance.now(),
+        });
+        logContainerScroll(target);
+      }
+    }
   }, 100);
+  teardown.push(() => clearInterval(scrollPollTimer));
+  teardown.push(() => pendingContainerScrolls.clear());
 
-  document.addEventListener(
-    "focusin",
-    (e) => {
-      log("focusin", elementPayload(e.target));
-    },
-    true,
-  );
+  /** @param {FocusEvent} e */
+  const handleFocusIn = (e) => {
+    log("focusin", elementPayload(eventTarget(e)));
+  };
+  document.addEventListener("focusin", handleFocusIn, true);
+  teardown.push(() => document.removeEventListener("focusin", handleFocusIn, true));
 
-  document.addEventListener(
-    "click",
-    (e) => {
-      const rect = e.target instanceof Element ? e.target.getBoundingClientRect() : undefined;
-      log("click", {
-        ...elementPayload(e.target),
-        x: e.clientX,
-        y: e.clientY,
-        box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
-      });
-    },
-    true,
-  );
+  /** @param {MouseEvent} e */
+  const handleClick = (e) => {
+    const target = eventTarget(e);
+    const rect = target instanceof Element ? target.getBoundingClientRect() : undefined;
+    log("click", {
+      ...elementPayload(target),
+      x: e.clientX,
+      y: e.clientY,
+      box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : undefined,
+    });
+  };
+  document.addEventListener("click", handleClick, true);
+  teardown.push(() => document.removeEventListener("click", handleClick, true));
+
+  /** @param {Event} e */
+  const handleDocumentScroll = (e) => {
+    const target = eventTarget(e);
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const now = performance.now();
+    const last = containerScrollState.get(target);
+    const dx = last ? Math.abs(target.scrollLeft - last.x) : 0;
+    const dy = last ? Math.abs(target.scrollTop - last.y) : 0;
+    if (last && now - last.time < 100 && dx <= 20 && dy <= 20) {
+      pendingContainerScrolls.add(target);
+      return;
+    }
+    pendingContainerScrolls.delete(target);
+    containerScrollState.set(target, {
+      x: target.scrollLeft,
+      y: target.scrollTop,
+      time: now,
+    });
+    logContainerScroll(target);
+  };
+  document.addEventListener("scroll", handleDocumentScroll, true);
+  teardown.push(() => document.removeEventListener("scroll", handleDocumentScroll, true));
 
   let mutationCount = 0;
-  new MutationObserver((records) => {
+  const mutationObserver = new MutationObserver((records) => {
     mutationCount += records.length;
-  }).observe(document.documentElement, {
+  });
+  mutationObserver.observe(document, {
     subtree: true,
     childList: true,
     attributes: true,
     characterData: true,
   });
-  setInterval(() => {
+  teardown.push(() => mutationObserver.disconnect());
+
+  const mutationTimer = setInterval(() => {
     if (mutationCount > 50) {
       log("mutation_burst", { count: mutationCount });
     }
     mutationCount = 0;
   }, 250);
+  teardown.push(() => clearInterval(mutationTimer));
 
-  document.addEventListener("visibilitychange", () => {
+  const handleVisibilityChange = () => {
+    lastRaf = performance.now();
+    rafResetPending = true;
+    rafSamples.length = 0;
     log("visibility_change", { state: document.visibilityState });
-  });
+  };
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  teardown.push(() => document.removeEventListener("visibilitychange", handleVisibilityChange));
 
-  qaWindow.addEventListener("resize", () => {
+  const handleResize = () => {
     log("resize", { width: innerWidth, height: innerHeight, dpr: devicePixelRatio });
-  });
+  };
+  qaWindow.addEventListener("resize", handleResize);
+  teardown.push(() => qaWindow.removeEventListener("resize", handleResize));
+
+  qaWindow.__QA_OBSERVER_STOP__ = () => {
+    for (const cleanup of teardown.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        /* Ignore teardown errors from partially initialized host pages. */
+      }
+    }
+    qaWindow.__QA_OBSERVER_INSTALLED__ = false;
+  };
+  qaWindow.__QA_OBSERVER_INSTALLED__ = true;
 })();

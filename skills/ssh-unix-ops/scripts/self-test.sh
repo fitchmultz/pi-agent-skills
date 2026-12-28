@@ -19,10 +19,20 @@ WORKDIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host)
+      if [[ $# -lt 2 ]]; then
+        echo "missing value for --host" >&2
+        usage >&2
+        exit 2
+      fi
       HOST="$2"
       shift 2
       ;;
     --workdir)
+      if [[ $# -lt 2 ]]; then
+        echo "missing value for --workdir" >&2
+        usage >&2
+        exit 2
+      fi
       WORKDIR="$2"
       shift 2
       ;;
@@ -54,6 +64,15 @@ SETUP_LOG=""
 active_child_pid=""
 cleanup_done=0
 
+is_safe_workdir() {
+  local candidate=$1 scope=${2:-rooted}
+  [[ "$candidate" != *".."* && "$candidate" != *"//"* && "$candidate" != *"/./"* ]] || return 1
+  [[ "$candidate" =~ ^(/[A-Za-z0-9._/+-]+)/ssh-unix-ops-self-test-[A-Za-z0-9._-]+(/run\.[A-Za-z0-9]+)?$ ]] || return 1
+  [[ "$scope" == "any" ]] && return 0
+  local root="${BASH_REMATCH[1]}"
+  [[ "$root" == "/tmp" || "$root" == "$REMOTE_TMP_ROOT" ]]
+}
+
 reap_child() {
   if [[ -n "$active_child_pid" ]]; then
     kill "$active_child_pid" 2>/dev/null || true
@@ -64,10 +83,8 @@ reap_child() {
 
 run_owned() {
   local status=0
-  exec 3<&0
-  "$@" <&3 &
+  "$@" <&0 &
   active_child_pid=$!
-  exec 3<&-
   wait "$active_child_pid" || status=$?
   active_child_pid=""
   return "$status"
@@ -82,19 +99,19 @@ cleanup() {
   reap_child
   if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 0)) && [[ -n "$ALLOC_OUT" && -f "$ALLOC_OUT" ]]; then
     created_from_alloc="$(tr -d '\r' <"$ALLOC_OUT" | tail -n 1 || true)"
-    if [[ "$created_from_alloc" =~ ^/[A-Za-z0-9._/+-]+/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]]; then
+    if is_safe_workdir "$created_from_alloc" any; then
       WORKDIR="$created_from_alloc"
       REMOTE_WORKDIR_CREATED=1
     fi
   fi
   if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 0)) && [[ -n "$SETUP_LOG" && -f "$SETUP_LOG" ]]; then
     created_from_log="$(awk -F= '/^workdir=/{sub(/^workdir=/,""); print; exit}' "$SETUP_LOG" || true)"
-    if [[ -n "$created_from_log" ]]; then
+    if is_safe_workdir "$created_from_log" any; then
       WORKDIR="$created_from_log"
       REMOTE_WORKDIR_CREATED=1
     fi
   fi
-  if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 1)) && [[ -n "$WORKDIR" ]]; then
+  if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 1)) && [[ -n "$WORKDIR" ]] && is_safe_workdir "$WORKDIR" any; then
     python3 "$HELPER" exec --host "$HOST" --cwd / --command "rm -rf -- $(printf '%q' "$WORKDIR")" >/dev/null 2>&1 || true
     REMOTE_CLEANED=1
   fi
@@ -133,10 +150,14 @@ mktemp -d "${candidate}/ssh-unix-ops-self-test-XXXXXX"
 REMOTE
   run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$ALLOC_SCRIPT" >"$ALLOC_OUT"
   WORKDIR="$(tr -d '\r' <"$ALLOC_OUT" | tail -n 1)"
+  if ! is_safe_workdir "$WORKDIR" any; then
+    echo "refusing unsafe allocated workdir: $WORKDIR" >&2
+    exit 2
+  fi
   REMOTE_WORKDIR_CREATED=1
 fi
 if [[ ! "$WORKDIR" =~ ^/tmp/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]]; then
-  if [[ "$WORKDIR" =~ ^/[A-Za-z0-9._/+-]+/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ && "$WORKDIR" != *".."* && "$WORKDIR" != *"//"* ]]; then
+  if is_safe_workdir "$WORKDIR" any; then
     cat >"$PROBE_SCRIPT" <<'REMOTE'
 candidate="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
 candidate="${candidate%/}"
@@ -155,10 +176,7 @@ REMOTE
     fi
   fi
 fi
-if [[ ! "$WORKDIR" =~ ^/tmp/ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]] && {
-  [[ "$WORKDIR" != "$REMOTE_TMP_ROOT/"* ]] ||
-  [[ ! "${WORKDIR#"$REMOTE_TMP_ROOT/"}" =~ ^ssh-unix-ops-self-test-[A-Za-z0-9._-]+$ ]]
-}; then
+if ! is_safe_workdir "$WORKDIR"; then
   echo "refusing unsafe --workdir: $WORKDIR" >&2
   echo "expected an absolute remote scratch path like $REMOTE_TMP_ROOT/ssh-unix-ops-self-test-${USER:-user}" >&2
   exit 2
@@ -201,7 +219,7 @@ import json, sys
 payload = json.load(open(sys.argv[1]))
 assert payload["command"] == "doctor"
 assert payload["noninteractive"] is True
-assert payload["facts"]["bash"]
+assert payload["facts"]["bash"] != "missing"
 assert payload["platform"]["isUnixLike"] is True
 assert payload["platform"]["family"] in {"linux", "macos", "wsl2", "bsd"}
 PY
@@ -237,6 +255,10 @@ REMOTE
 run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$SETUP_SCRIPT" >"$SETUP_LOG"
 created_workdir="$(awk -F= '/^workdir=/{sub(/^workdir=/,""); print; exit}' "$SETUP_LOG" || true)"
 if [[ -n "$created_workdir" ]]; then
+  if ! is_safe_workdir "$created_workdir"; then
+    echo "refusing unsafe remote workdir: $created_workdir" >&2
+    exit 2
+  fi
   WORKDIR="$created_workdir"
   REMOTE_WORKDIR_CREATED=1
   QPATH="$WORKDIR/quote 'check'.txt"
@@ -455,6 +477,10 @@ set -e
 [[ "$TREE_DIFF_STATUS" -eq 1 ]]
 grep -Fq 'sha256' "$TREE_DIFF_OUTPUT"
 
+if ! is_safe_workdir "$WORKDIR"; then
+  echo "refusing unsafe --workdir: $WORKDIR" >&2
+  exit 2
+fi
 run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <<REMOTE
 rm -rf -- "$WORKDIR"
 REMOTE

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { RUNTIME_TESTS, allTestFiles, laneFiles } from "../test-support/run-lane.mjs";
-import { filesUnder, skillNames } from "../test-support/source-files.mjs";
+import { allTestFiles, laneFiles } from "../test-support/run-lane.mjs";
+import { compareStrings, filesUnder, isRecord, parseJson, skillNames } from "../test-support/source-files.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skillsDir = path.join(root, "skills");
@@ -26,35 +26,6 @@ const expectedSkills = [
   "visual-design",
   "watch-pr",
 ];
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {string} text
- * @returns {unknown}
- */
-function parseJson(text) {
-  /** @type {unknown} */
-  const value = JSON.parse(text);
-  return value;
-}
-
-/**
- * @param {string} a
- * @param {string} b
- */
-function compareStrings(a, b) {
-  if (a < b) {
-    return -1;
-  }
-  return a > b ? 1 : 0;
-}
 
 await test("skill inventory ignores Finder metadata but retains other hidden assets", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "skill-inventory-"));
@@ -94,7 +65,6 @@ await test("package exposes the source-managed skills and disjoint static/runtim
   const allTests = allTestFiles().map((name) => path.join("test", name));
   const staticLane = laneFiles("static");
   const runtimeLane = laneFiles("runtime");
-  assert.equal(runtimeLane.length, RUNTIME_TESTS.length);
   assert.ok(
     runtimeLane.every((file) => existsSync(path.join(root, file))),
     "every runtime lane test file must exist",
@@ -162,7 +132,7 @@ function validateTriggerEvalsFile(file, data) {
 }
 
 await test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
-  const markdownFiles = ["README.md", "AGENTS.md"];
+  const markdownFiles = ["README.md", "AGENTS.md", "CHANGELOG.md", "roam/README.md"];
 
   for (const skill of expectedSkills) {
     const dir = path.join(skillsDir, skill);

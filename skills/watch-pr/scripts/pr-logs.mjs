@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 import { Readable } from "node:stream";
 import { parseArgs } from "node:util";
-import { DepotError, depotJson, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
+import {
+  DepotError,
+  depotGitHubRepo,
+  depotJson,
+  depotStatus,
+  parseDepotUrl,
+  resolveDepotRun,
+  selectDepotTarget,
+} from "./depot.mjs";
 import { QueryError, createGhClient, formatRateLimit, rateLimitOf, readTogether, samlSsoOf } from "./gh-client.mjs";
 import { createGitHub } from "./github.mjs";
 import { ConfigError, configPath, loadConfig, parsePrTarget, resolveGitHubCli, settingsFor } from "./repo-config.mjs";
@@ -10,7 +18,6 @@ import { BLOCK_LINES, EXIT } from "./verdict.mjs";
 /**
  * @typedef {import("./depot.mjs").DepotRun} DepotRun
  * @typedef {import("./depot.mjs").DepotStatus} DepotStatus
- * @typedef {import("./depot.mjs").DepotTarget} DepotTarget
  * @typedef {import("./gh-client.mjs").GhClient} GhClient
  * @typedef {import("./github.mjs").CheckItem} CheckItem
  * @typedef {import("./github.mjs").RawCheckRun} RawCheckRun
@@ -65,7 +72,10 @@ import { BLOCK_LINES, EXIT } from "./verdict.mjs";
  *   failedSteps: string[],
  *   annotations: Annotation[],
  *   logTail: string[],
+ *   errorMessage?: string,
  *   omitted?: string,
+ *   stepsUnavailable?: boolean,
+ *   stepsTruncated?: boolean,
  * }} JobDetail
  * @typedef {{
  *   provider: string,
@@ -171,33 +181,22 @@ function createConcurrencyLimit(concurrency) {
       active--;
     }
   };
-  return (task) =>
-    new Promise((resolve, reject) => {
-      const start = () => {
-        Promise.resolve()
-          .then(task)
-          .then(
-            (value) => {
-              resolve(value);
-              release();
-            },
-            (/** @type {unknown} */ error) => {
-              reject(error instanceof Error ? error : new Error(String(error)));
-              release();
-            },
-          )
-          .catch((/** @type {unknown} */ error) => {
-            reject(error instanceof Error ? error : new Error(String(error)));
-            release();
-          });
-      };
-      if (active < concurrency) {
-        active++;
-        start();
-      } else {
-        queue.push(start);
-      }
-    });
+  return async (task) => {
+    if (active >= concurrency) {
+      /** @type {Promise<void>} */
+      const wait = new Promise((resolve) => {
+        queue.push(() => resolve());
+      });
+      await wait;
+    } else {
+      active++;
+    }
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
 }
 
 /**
@@ -284,7 +283,10 @@ async function parse(argv) {
   if (first === undefined) {
     throw new UsageError("name a pull request or a check, run, or job URL");
   }
-  if (/^(?:#?\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?(?:[?#].*)?)$/.test(first)) {
+  if (
+    /^(?:#?\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:[/?#].*)?)$/.test(first) &&
+    parseUrl(first)?.provider !== "check"
+  ) {
     if (positionals.length !== 1) {
       throw new UsageError("name one pull request or one or more CI URLs");
     }
@@ -403,7 +405,10 @@ async function collect(errors, read, fallback) {
     if (!isReadFailure(error)) {
       throw error;
     }
-    errors.push(formatReadFailure(error));
+    const message = formatReadFailure(error);
+    if (!errors.includes(message)) {
+      errors.push(message);
+    }
     return fallback;
   }
 }
@@ -447,13 +452,6 @@ function annotationsFor(context, client, repo, checkId) {
 /** @param {string} text */
 const scrubUrls = (text) => text.replace(/https?:\/\/\S+/gi, "");
 
-/**
- * @param {string} executable
- * @param {number} jobId
- * @param {number} code
- * @param {string} stderr
- * @returns {QueryError}
- */
 /**
  * @param {number | undefined} status
  * @param {string} diagnostic
@@ -803,53 +801,125 @@ function findAttemptDiagnosis(raw, attemptId) {
  * @returns {Promise<Annotation[]>}
  */
 async function readDepotAnnotations(target, run, workflow, job, report, context) {
-  const [owner, repo] = (run.repo ?? "").split("/");
+  const repo = depotGitHubRepo(run.repo);
   const sha = run.head_sha ?? run.sha;
-  if (
-    target.check !== undefined ||
-    owner === undefined ||
-    owner.length === 0 ||
-    repo === undefined ||
-    repo.length === 0 ||
-    sha === undefined ||
-    sha.length === 0
-  ) {
+  if (target.check !== undefined || repo === null || sha === undefined || sha.length === 0) {
     return [];
   }
-  const repoTarget = { owner, repo };
   return collect(
     report.errors,
     async () => {
-      const client = context.clientFor(repoTarget);
-      const key = `${run.repo ?? ""}@${sha}`;
-      const existing = context.checks.get(key) ?? createGitHub(client).commitCheckRuns(repoTarget, sha);
+      const client = context.clientFor(repo);
+      const key = `${repoPath(repo)}@${sha}`;
+      const existing = context.checks.get(key) ?? createGitHub(client).commitCheckRuns(repo, sha);
       context.checks.set(key, existing);
       const match = (await existing).find((check) => {
         const link = check.details_url !== null ? parseDepotUrl(check.details_url) : null;
         return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
       });
-      return match ? annotationsFor(context, client, repoTarget, match.id) : [];
+      return match ? annotationsFor(context, client, repo, match.id) : [];
     },
     [],
   );
 }
 
 /**
- * @param {DepotLogTarget} target
- * @param {DepotRun} run
- * @param {string} attemptId
- * @param {string} statusKey
- * @param {boolean} diagnoseRun
- * @param {TargetReport} report
- * @param {InspectContext} context
+ * Matches Depot CLI's truncation marker.
+ * @param {boolean} truncated
+ * @param {unknown} originalLength
+ * @returns {string}
+ */
+function truncatedSuffix(truncated, originalLength) {
+  if (!truncated) {
+    return "";
+  }
+  return typeof originalLength === "number" && originalLength > 0
+    ? ` (truncated from ${originalLength} chars)`
+    : " (truncated)";
+}
+
+/**
+ * @param {Record<string, unknown> | undefined} failure
+ * @returns {{ relevantLines: string, failureMessage: string }}
+ */
+function depotFailureText(failure) {
+  const relevantLines = Array.isArray(failure?.relevant_lines)
+    ? failure.relevant_lines
+        .filter(isRecord)
+        .map((line) => {
+          const content = typeof line.content === "string" ? line.content : "";
+          return `${content}${truncatedSuffix(line.content_truncated === true, line.content_original_length)}`;
+        })
+        .join("\n")
+    : "";
+  const failureMessage =
+    typeof failure?.error_message === "string"
+      ? `${failure.error_message}${truncatedSuffix(
+          failure.error_message_truncated === true,
+          failure.error_message_original_length,
+        )}`
+      : "";
+  return { relevantLines, failureMessage };
+}
+
+/**
+ * @param {JobDetail} detail
+ * @param {unknown} stepsPayload
+ */
+function applyDepotSteps(detail, stepsPayload) {
+  const stepsRecord = isRecord(stepsPayload) ? stepsPayload : null;
+  if (stepsRecord?.available === false) {
+    detail.stepsUnavailable = true;
+  }
+  if (stepsRecord?.truncated === true) {
+    detail.stepsTruncated = true;
+  }
+  const stepsList = stepsRecord !== null && Array.isArray(stepsRecord.steps) ? stepsRecord.steps : [];
+  detail.failedSteps = stepsList
+    .filter(isRecord)
+    .filter((step) =>
+      githubFailed({
+        status: typeof step.status === "string" ? step.status : undefined,
+        conclusion: typeof step.conclusion === "string" ? step.conclusion : null,
+      }),
+    )
+    .map((step) => (typeof step.name === "string" ? step.name : ""));
+}
+
+/**
+ * @param {{
+ *   target: DepotLogTarget,
+ *   run: DepotRun,
+ *   workflowId: string | null,
+ *   attemptId: string,
+ *   statusKey: string,
+ *   diagnoseRun: boolean,
+ *   report: TargetReport,
+ *   context: InspectContext,
+ * }} input
  * @returns {Promise<{ failure: Record<string, unknown> | undefined, omitted: boolean }>}
  */
-async function fetchDepotFailureDiagnosis(target, run, attemptId, statusKey, diagnoseRun, report, context) {
+async function fetchDepotFailureDiagnosis({
+  target,
+  run,
+  workflowId,
+  attemptId,
+  statusKey,
+  diagnoseRun,
+  report,
+  context,
+}) {
   /** @type {Record<string, unknown> | undefined} */
   let failure;
   if (diagnoseRun) {
-    const existingDiag = context.diagnoses.get(statusKey) ?? depotJson(target.org, ["diagnose", "--run", run.run_id]);
-    context.diagnoses.set(statusKey, existingDiag);
+    const diagnosisKey =
+      workflowId !== null && target.jobId === null ? `${statusKey}\0workflow\0${workflowId}` : statusKey;
+    const diagnosticArgs =
+      workflowId !== null && target.jobId === null
+        ? ["diagnose", "--workflow", workflowId]
+        : ["diagnose", "--run", run.run_id];
+    const existingDiag = context.diagnoses.get(diagnosisKey) ?? depotJson(target.org, diagnosticArgs);
+    context.diagnoses.set(diagnosisKey, existingDiag);
     const runDiagnosis = await collect(report.errors, () => existingDiag, null);
     failure = findAttemptDiagnosis(runDiagnosis, attemptId);
     if (!failure && hasOmittedDuplicates(runDiagnosis)) {
@@ -871,6 +941,7 @@ async function fetchDepotFailureDiagnosis(target, run, attemptId, statusKey, dia
  * @param {{
  *   target: DepotLogTarget,
  *   run: DepotRun,
+ *   workflowId: string | null,
  *   workflow: import("./depot.mjs").DepotWorkflow,
  *   job: import("./depot.mjs").DepotJob,
  *   jobAttempt: import("./depot.mjs").DepotAttempt | null,
@@ -881,7 +952,18 @@ async function fetchDepotFailureDiagnosis(target, run, attemptId, statusKey, dia
  * }} input
  * @returns {Promise<JobDetail>}
  */
-async function inspectDepotJob({ target, run, workflow, job, jobAttempt, statusKey, diagnoseRun, report, context }) {
+async function inspectDepotJob({
+  target,
+  run,
+  workflowId,
+  workflow,
+  job,
+  jobAttempt,
+  statusKey,
+  diagnoseRun,
+  report,
+  context,
+}) {
   /** @type {JobDetail} */
   const detail = {
     id: job.job_id,
@@ -896,38 +978,27 @@ async function inspectDepotJob({ target, run, workflow, job, jobAttempt, statusK
     return detail;
   }
   const { attempt_id: attemptId } = jobAttempt;
-  const { failure, omitted } = await fetchDepotFailureDiagnosis(
+  const { failure, omitted } = await fetchDepotFailureDiagnosis({
     target,
     run,
+    workflowId,
     attemptId,
     statusKey,
     diagnoseRun,
     report,
     context,
-  );
+  });
   if (omitted) {
     detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
     return detail;
   }
   const stepsPayload = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
-  const stepsList = isRecord(stepsPayload) && Array.isArray(stepsPayload.steps) ? stepsPayload.steps : [];
-  detail.failedSteps = stepsList
-    .filter(isRecord)
-    .filter((step) =>
-      githubFailed({
-        status: typeof step.status === "string" ? step.status : undefined,
-        conclusion: typeof step.conclusion === "string" ? step.conclusion : null,
-      }),
-    )
-    .map((step) => (typeof step.name === "string" ? step.name : ""));
-  const relevantLines = Array.isArray(failure?.relevant_lines)
-    ? failure.relevant_lines
-        .filter(isRecord)
-        .map((line) => (typeof line.content === "string" ? line.content : ""))
-        .join("\n")
-    : "";
-  const errorMsg = typeof failure?.error_message === "string" ? failure.error_message : "";
-  detail.logTail = tail(relevantLines.length > 0 ? relevantLines : errorMsg, context.maxLines);
+  applyDepotSteps(detail, stepsPayload);
+  const { relevantLines, failureMessage } = depotFailureText(failure);
+  if (relevantLines.length > 0 && failure?.error_message_truncated === true && failureMessage.length > 0) {
+    detail.errorMessage = failureMessage;
+  }
+  detail.logTail = tail(relevantLines.length > 0 ? relevantLines : failureMessage, context.maxLines);
   return detail;
 }
 
@@ -975,7 +1046,18 @@ async function inspectDepot(target, report, context) {
             latest === null || item.attempt > latest.attempt ? item : latest,
           null,
         );
-      return inspectDepotJob({ target, run, workflow, job, jobAttempt, statusKey, diagnoseRun, report, context });
+      return inspectDepotJob({
+        target,
+        run,
+        workflowId,
+        workflow,
+        job,
+        jobAttempt,
+        statusKey,
+        diagnoseRun,
+        report,
+        context,
+      });
     }),
   );
 }
@@ -1050,32 +1132,45 @@ const shellWord = (value) => (/^[\w./=-]+$/.test(value) ? value : `'${value.repl
 
 /**
  * @param {readonly Annotation[]} entries
+ * @param {string} [indent]
  */
-function printAnnotations(entries) {
+function printAnnotations(entries, indent = "  ") {
   for (const note of entries) {
     const level = typeof note.annotation_level === "string" ? note.annotation_level : "";
     const filePath = typeof note.path === "string" ? note.path : "";
     const line = typeof note.start_line === "number" ? String(note.start_line) : "";
     const message = typeof note.message === "string" ? note.message : "";
-    console.log(`  ${level}: ${filePath}:${line} ${message}`);
+    console.log(`${indent}${level}: ${filePath}:${line} ${message}`);
   }
 }
 
-/**
- * @param {TargetReport} report
- */
 /**
  * @param {JobDetail} job
  */
 function renderJob(job) {
   console.log(`  Job: ${job.name} (${job.status ?? ""})`);
+  if (job.id.length > 0) {
+    console.log(`    Job ID: ${job.id}`);
+  }
+  if (job.url !== undefined && job.url.length > 0) {
+    console.log(`    Job URL: ${job.url}`);
+  }
+  if (job.errorMessage !== undefined) {
+    console.log(`    Error: ${job.errorMessage}`);
+  }
   if (job.omitted !== undefined) {
     console.log(`    ${job.omitted}`);
+  }
+  if (job.stepsUnavailable === true) {
+    console.log("    Steps unavailable: Depot recorded no execution steps for this attempt.");
+  }
+  if (job.stepsTruncated === true) {
+    console.log("    Steps truncated: Depot returned a partial step list.");
   }
   for (const step of job.failedSteps) {
     console.log(`    Failed step: ${step}`);
   }
-  printAnnotations(job.annotations);
+  printAnnotations(job.annotations, "    ");
   for (const line of job.logTail) {
     console.log(`    ${line}`);
   }

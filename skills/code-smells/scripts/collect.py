@@ -23,10 +23,6 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-import lizard
-from lizard_languages import get_reader_for
-from pathspec import GitIgnoreSpec
-
 
 def git(directory: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
@@ -46,6 +42,35 @@ def git_root(directory: Path) -> Path | None:
     if b"not a git repository" in result.stderr:
         return None
     raise ValueError(os.fsdecode(result.stderr).strip())
+
+
+def canonical_case(path: Path, start: Path | None = None) -> Path:
+    absolute = Path(os.path.abspath(path))
+    if start is not None and (absolute == start or start in absolute.parents):
+        current = start
+        parts = absolute.relative_to(start).parts
+    else:
+        current = Path(absolute.anchor)
+        parts = absolute.parts[1:]
+    for index, part in enumerate(parts):
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            return current.joinpath(*parts[index:])
+        match = next((entry.name for entry in entries if entry.name == part), None)
+        if match is None:
+            if not os.path.lexists(current / part):
+                return current.joinpath(*parts[index:])
+            matches = [
+                entry.name
+                for entry in entries
+                if entry.name.casefold() == part.casefold()
+            ]
+            if len(matches) != 1:
+                return current.joinpath(*parts[index:])
+            match = matches[0]
+        current /= match
+    return current
 
 
 def within(path: Path, parent: Path) -> bool:
@@ -73,12 +98,23 @@ def git_inventory(
             raise ValueError(os.fsdecode(result.stderr).strip())
         return [os.fsdecode(p) for p in result.stdout.split(b"\0") if p]
 
+    skip_worktree = set()
+    for entry in listing("-t", "--cached", scoped=False):
+        tag, _, name = entry.partition(" ")
+        if tag == "S" and name:
+            skip_worktree.add(name)
     files = {}
     # A pathspec inside a gitlink omits the gitlink itself. Retain that boundary
     # so a scoped scan cannot mistake an unexpanded submodule for an empty area.
     for entry in listing("--cached", "--stage", scoped=False):
         details, name = entry.split("\t", 1)
-        origin = "submodule" if details.startswith("160000 ") else "tracked"
+        origin = (
+            "submodule"
+            if details.startswith("160000 ")
+            else "skip_worktree"
+            if name in skip_worktree
+            else "tracked"
+        )
         path = root / name
         if selected(path, scopes) or (
             origin == "submodule" and any(within(scope, path) for scope in scopes)
@@ -98,6 +134,8 @@ def git_inventory(
 def filesystem_inventory(
     root: Path, scopes: list[Path]
 ) -> tuple[dict[str, str], list[dict[str, str]], list[dict[str, str]]]:
+    from pathspec import GitIgnoreSpec
+
     files: dict[str, str] = {}
     exclusions: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
@@ -181,6 +219,9 @@ def decode_source(data: bytes, path: Path) -> tuple[str | None, str | None]:
 
 
 def collect_file(root: Path, name: str, origin: str) -> dict[str, Any]:
+    import lizard
+    from lizard_languages import get_reader_for
+
     path = root / name
     record: dict[str, Any] = {
         "path": name,
@@ -225,9 +266,13 @@ def collect_file(root: Path, name: str, origin: str) -> dict[str, Any]:
                 return record
             data = source.read()
     except FileNotFoundError as error:
-        record.update(
-            status="deleted" if origin == "tracked" else "unreadable", error=str(error)
-        )
+        if origin == "skip_worktree":
+            record["status"] = "skip_worktree"
+        else:
+            record.update(
+                status="deleted" if origin == "tracked" else "unreadable",
+                error=str(error),
+            )
         return record
     except OSError as error:
         record.update(status="unreadable", error=str(error))
@@ -289,7 +334,7 @@ def main() -> None:
     parser.add_argument(
         "--root",
         type=Path,
-        help="Project root (default: current Git root, otherwise cwd)",
+        help="Project root (default: Git root of the current directory, otherwise the current directory)",
     )
     parser.add_argument(
         "--scope",
@@ -310,13 +355,18 @@ def main() -> None:
         )
         if not root.is_dir():
             raise ValueError(f"Root is not a directory: {root}")
+        root = canonical_case(root)
         scopes = sorted(
-            {Path(os.path.abspath(root / scope)) for scope in (args.scope or [root])}
+            {
+                root if scope == root else canonical_case(root / scope, root)
+                for scope in (args.scope or [root])
+            }
         )
         for scope in scopes:
             if not within(scope, root):
                 raise ValueError(f"Scope is outside root: {scope}")
-            if ".git" in scope.relative_to(root).parts:
+            relative = scope.relative_to(root)
+            if ".git" in relative.parts:
                 raise ValueError(f"Scope is Git metadata: {scope}")
             if symlink_parent(scope, root):
                 raise ValueError(f"Scope traverses a symlink: {scope}")
@@ -326,7 +376,7 @@ def main() -> None:
             raise ValueError(
                 f"Output already exists; choose a new evidence path: {args.output}"
             )
-        output = args.output.resolve()
+        output = canonical_case(args.output.resolve(), root)
         if selected(output, scopes):
             raise ValueError("Output must be outside the source scopes")
         if within(output, root) and ".git" in output.relative_to(root).parts:
@@ -358,7 +408,11 @@ def main() -> None:
                 "inventory_complete": not errors
                 and not any(
                     counts.get(status)
-                    for status in ("unexpanded_directory", "submodule")
+                    for status in (
+                        "unexpanded_directory",
+                        "submodule",
+                        "skip_worktree",
+                    )
                 ),
                 "files": len(files),
                 "statuses": counts,
@@ -367,6 +421,7 @@ def main() -> None:
                     "Lizard extracts lexical metrics; it does not validate syntax or prove semantic correctness.",
                     "Only recognized Lizard languages receive function metrics; other text remains inventoried.",
                     "Symlinks, Git submodules, and nested repository directories are not traversed.",
+                    "Git skip-worktree files absent from the checkout are reported as skip_worktree.",
                     "Non-Git traversal uses nested .gitignore files, not Git global or info/exclude rules.",
                     "Non-BOM text must be UTF-8, except Python source with a declared encoding.",
                     "Files are read individually from the live working tree, not an atomic filesystem snapshot.",

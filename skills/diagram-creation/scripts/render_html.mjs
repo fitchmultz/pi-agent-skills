@@ -11,8 +11,6 @@ import { parseArgs } from "node:util";
 import { embedFonts, findChrome } from "./html_setup.mjs";
 import { verifyPng } from "./verify_png.mjs";
 
-export { embedFonts, findChrome };
-
 /**
  * @typedef {{
  *   input: string,
@@ -174,17 +172,84 @@ async function measure(selector) {
    * @param {DOMRect} bounds
    * @param {string[]} overflow
    */
-  const checkBoxOverflow = (a, bounds, overflow) => {
-    const r = a.rect;
-    if (r.left < bounds.left || r.top < bounds.top || r.right > bounds.right || r.bottom > bounds.bottom) {
-      overflow.push(`${a.name} outside canvas`);
+  const clippingOverflow = new Set(["hidden", "clip", "scroll", "auto"]);
+  /**
+   * @param {DOMRect} rect
+   * @param {DOMRect} bounds
+   * @returns {boolean}
+   */
+  const outsideCanvas = (rect, bounds) =>
+    rect.left < bounds.left || rect.top < bounds.top || rect.right > bounds.right || rect.bottom > bounds.bottom;
+  /**
+   * @param {Element} child
+   * @returns {boolean}
+   */
+  const isChildPainted = (child) => {
+    const childStyle = getComputedStyle(child);
+    if (
+      childStyle.display === "none" ||
+      childStyle.visibility === "hidden" ||
+      Number.parseFloat(childStyle.opacity) === 0
+    ) {
+      return false;
     }
-    if (a.node && a.el instanceof HTMLElement && a.el.clientWidth > 0 && a.el.clientHeight > 0) {
-      const { scrollWidth, scrollHeight, clientWidth, clientHeight } = a.el;
-      if (scrollWidth > clientWidth + 1 || scrollHeight > clientHeight + 1) {
-        overflow.push(`${a.name} (${scrollWidth}x${scrollHeight} content in ${clientWidth}x${clientHeight} box)`);
+    for (let ancestor = child.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+      if (Number.parseFloat(getComputedStyle(ancestor).opacity) === 0) {
+        return false;
       }
     }
+    return true;
+  };
+  /**
+   * @param {{ el: Element, rect: DOMRect, node: boolean, name: string }} a
+   * @param {string[]} overflow
+   */
+  const checkNodeChildrenClipping = (a, overflow) => {
+    if (!(a.el instanceof HTMLElement)) {
+      return;
+    }
+    const style = getComputedStyle(a.el);
+    if (style.display === "none" || Number.parseFloat(style.opacity) === 0) {
+      return;
+    }
+    const clipsLeft = clippingOverflow.has(style.overflowX);
+    const clipsTop = clippingOverflow.has(style.overflowY);
+    if (!clipsLeft && !clipsTop) {
+      return;
+    }
+    for (const child of a.el.querySelectorAll("*")) {
+      const childRect = child.getBoundingClientRect();
+      if (childRect.width === 0 && childRect.height === 0) {
+        continue;
+      }
+      if (!isChildPainted(child)) {
+        continue;
+      }
+      const clippedLeft = clipsLeft && childRect.left < a.rect.left - 1;
+      const clippedTop = clipsTop && childRect.top < a.rect.top - 1;
+      if (clippedLeft || clippedTop) {
+        overflow.push(`${a.name} clips content at its left or top edge`);
+        break;
+      }
+    }
+  };
+  /**
+   * @param {{ el: Element, rect: DOMRect, node: boolean, name: string }} a
+   * @param {DOMRect} bounds
+   * @param {string[]} overflow
+   */
+  const checkBoxOverflow = (a, bounds, overflow) => {
+    if (outsideCanvas(a.rect, bounds)) {
+      overflow.push(`${a.name} outside canvas`);
+    }
+    if (!(a.node && a.el instanceof HTMLElement)) {
+      return;
+    }
+    const { scrollWidth, scrollHeight, clientWidth, clientHeight } = a.el;
+    if (clientWidth > 0 && clientHeight > 0 && (scrollWidth > clientWidth + 1 || scrollHeight > clientHeight + 1)) {
+      overflow.push(`${a.name} (${scrollWidth}x${scrollHeight} content in ${clientWidth}x${clientHeight} box)`);
+    }
+    checkNodeChildrenClipping(a, overflow);
   };
   /**
    * @param {Element} canvas
@@ -245,7 +310,16 @@ async function measure(selector) {
       throw new Error(`Font failed to load: ${face.family} ${face.weight} ${face.style}`);
     }
   }
-  const canvas = document.querySelector(selector) || (selector === ".canvas" ? document.body : null);
+  /** @type {Element | null} */
+  let canvas;
+  try {
+    canvas = document.querySelector(selector) || (selector === ".canvas" ? document.body : null);
+  } catch (error) {
+    throw new Error(
+      `Invalid selector ${JSON.stringify(selector)}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
   if (!canvas) {
     throw new Error(`No element matches ${selector}`);
   }
@@ -316,6 +390,9 @@ function pageError(method, params) {
     if (entry?.level === "error") {
       const text = typeof entry.text === "string" ? entry.text : "";
       const url = typeof entry.url === "string" ? entry.url : "";
+      if (url.includes("/fonts/fonts.css")) {
+        return `${text} ${url} (run render_html.mjs --embed-fonts to inline the bundled fonts for standalone HTML)`;
+      }
       return `${text} ${url}`;
     }
   }
@@ -421,6 +498,7 @@ async function withPage({ chrome, timeout, input, scale }, renderFn) {
   const interrupt = () => abort("Interrupted");
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
+  process.once("SIGHUP", interrupt);
 
   /** @returns {Promise<T>} */
   async function run() {
@@ -516,6 +594,7 @@ async function withPage({ chrome, timeout, input, scale }, renderFn) {
     socket?.close();
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
+    process.off("SIGHUP", interrupt);
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 }
@@ -571,13 +650,13 @@ function parseMeasurement(value) {
  * @param {RenderOptions} opts
  * @param {{ x: number, y: number, width: number, height: number, pixelWidth: number, pixelHeight: number, png: Buffer }} full
  * @param {(file: string, clip: ClipRect) => Promise<{ width: number, height: number, png: Buffer }>} capture
- * @returns {Promise<void>}
+ * @returns {Promise<string[]>}
  */
 async function captureReviewImages(stage, opts, full, capture) {
   const { previewWidth, scale } = opts;
   const { x, y, width, height, pixelWidth, pixelHeight } = full;
   const review = path.join(stage, "review");
-  mkdirSync(review);
+  mkdirSync(review, { mode: 0o700 });
   const preview = await capture(path.join(review, "preview.png"), {
     x,
     y,
@@ -594,23 +673,29 @@ async function captureReviewImages(stage, opts, full, capture) {
   const index = (i) => String(i + 1).padStart(2, "0");
   const xs = positions(pixelWidth);
   const ys = positions(pixelHeight);
+  /** @type {string[]} */
+  const cropPaths = [];
   if (xs.length === 1 && ys.length === 1) {
     const file = path.join(review, `crop-r01-c01-x0-y0-${tileW}x${tileH}.png`);
     writeFileSync(file, full.png);
-    return;
+    cropPaths.push(file);
+    return cropPaths;
   }
   for (const [row, dy] of ys.entries()) {
     for (const [column, dx] of xs.entries()) {
       const name = `crop-r${index(row)}-c${index(column)}-x${dx}-y${dy}-${tileW}x${tileH}.png`;
-      await capture(path.join(review, name), {
+      const file = path.join(review, name);
+      await capture(file, {
         x: x + dx / scale,
         y: y + dy / scale,
         width: tileW / scale,
         height: tileH / scale,
         scale: 1,
       });
+      cropPaths.push(file);
     }
   }
+  return cropPaths;
 }
 
 /**
@@ -630,6 +715,11 @@ async function render(opts, stage, send) {
   }
   const resultObj = isRecord(response.result) ? response.result : undefined;
   const { x, y, width, height, overflow, overlaps } = parseMeasurement(resultObj?.value);
+  if (x < 0 || y < 0) {
+    throw new Error(
+      `Canvas starts at negative page coordinates (${x}, ${y}); remove negative offsets so capture is not clipped at the top or left`,
+    );
+  }
   if (overflow.length > 0) {
     const message = `Canvas overflow: ${overflow.join("; ")}`;
     if (!allowOverflow) {
@@ -641,11 +731,10 @@ async function render(opts, stage, send) {
     throw new Error(overlaps.join("; "));
   }
 
-  /** @type {string[]} */
-  const files = [];
   /**
    * @param {string} file
    * @param {ClipRect} clip
+   * @returns {Promise<{ width: number, height: number, png: Buffer }>}
    */
   async function capture(file, clip) {
     const screenshot = await send("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: true });
@@ -654,24 +743,24 @@ async function render(opts, stage, send) {
     }
     const png = Buffer.from(screenshot.data, "base64");
     writeFileSync(file, png);
-    files.push(file);
     return { width: png.readUInt32BE(16), height: png.readUInt32BE(20), png };
   }
-  const full = await capture(path.join(stage, "render.png"), { x, y, width, height, scale: 1 });
+  const renderFile = path.join(stage, "render.png");
+  const full = await capture(renderFile, { x, y, width, height, scale: 1 });
+  /** @type {string[]} */
+  const files = [renderFile];
   const { width: w, height: h } = full;
+  let cropPaths = [];
   if (opts.review !== null) {
-    await captureReviewImages(
+    cropPaths = await captureReviewImages(
       stage,
       opts,
       { x, y, width, height, pixelWidth: w, pixelHeight: h, png: full.png },
       capture,
     );
-    const singleCrop = path.join(stage, "review", `crop-r01-c01-x0-y0-${Math.min(w, 1900)}x${Math.min(h, 1900)}.png`);
-    if (files.length === 2 && lstatSync(singleCrop, { throwIfNoEntry: false })?.isFile() === true) {
-      files.push(singleCrop);
-    }
+    files.push(path.join(stage, "review", "preview.png"), ...cropPaths);
   }
-  return { w, h, files, crops: opts.review !== null ? files.length - 2 : 0 };
+  return { w, h, files, crops: cropPaths.length };
 }
 
 /**

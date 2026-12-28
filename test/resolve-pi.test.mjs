@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills", "pi-development", "scripts", "resolve_pi.py");
@@ -94,6 +104,14 @@ await test("resolver honors PI_PACKAGE_DIR without pi on PATH", () => {
   assert.equal(output.stampPiVersion, stamp.official);
   assert.equal(output.stampForkCommit, stamp.fork);
   assert.equal(output.forkCommit, null, "an npm install has no fork release receipt");
+});
+
+await test("resolver normalizes a file URL in PI_PACKAGE_DIR", () => {
+  const result = resolvePi([], { PI_PACKAGE_DIR: pathToFileURL(overridePackage).href }, systemPath);
+  assert.equal(result.status, 0, result.stderr);
+  const output = parseResolveOutput(result.stdout);
+  assert.equal(output.packageResolution, "PI_PACKAGE_DIR");
+  assert.equal(output.packageRoot, overridePackage);
 });
 
 // The layout that the fork installer writes: <release>/fork-release.json beside
@@ -198,4 +216,75 @@ await test("resolver ignores PI_PACKAGE_DIR for an explicit --pi", (t) => {
   const output = parseResolveOutput(result.stdout);
   assert.equal(output.piBin, explicit);
   assert.notEqual(output.packageResolution, "PI_PACKAGE_DIR");
+});
+
+await test("resolver finds the package in an official managed install", (t) => {
+  const agent = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-agent-")));
+  t.after(() => rmSync(agent, { recursive: true, force: true }));
+  const binDir = path.join(agent, "bin");
+  const release = path.join(agent, "install", "releases", "1.2.3");
+  const packageRoot = path.join(release, "node_modules", "@earendil-works", "pi-coding-agent");
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
+  const launcher = path.join(binDir, "pi");
+  writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    path.join(packageRoot, "package.json"),
+    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.2.3" }),
+  );
+  writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
+  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3]\n");
+  mkdirSync(path.join(agent, "install"), { recursive: true });
+  writeFileSync(path.join(agent, "install", "current-version"), "1.2.3\n");
+  const result = resolvePi(["--pi", launcher], { PI_PACKAGE_DIR: "" }, systemPath);
+  assert.equal(result.status, 0, result.stderr);
+  const output = parseResolveOutput(result.stdout);
+  assert.equal(output.packageResolution, "managed-install");
+  assert.equal(output.packageRoot, packageRoot);
+  assert.equal(output.piBin, launcher);
+  assert.equal(output.packageVersion, "1.2.3");
+});
+
+await test("resolver finds the package behind an npm-global symlink", (t) => {
+  const prefix = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-prefix-")));
+  t.after(() => rmSync(prefix, { recursive: true, force: true }));
+  const packageRoot = path.join(prefix, "lib", "node_modules", "@earendil-works", "pi-coding-agent");
+  const binDir = path.join(prefix, "bin");
+  mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
+  mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(
+    path.join(packageRoot, "package.json"),
+    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.2.3" }),
+  );
+  writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
+  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3]\n");
+  const target = path.join(packageRoot, "dist", "cli.js");
+  writeFileSync(target, "#!/usr/bin/env node\n");
+  chmodSync(target, 0o755);
+  const launcher = path.join(binDir, "pi");
+  symlinkSync(target, launcher);
+  const result = resolvePi([], { PI_PACKAGE_DIR: "" }, `${binDir}${path.delimiter}${systemPath}`);
+  assert.equal(result.status, 0, result.stderr);
+  const output = parseResolveOutput(result.stdout);
+  assert.equal(output.packageResolution, "executable-ancestor");
+  assert.equal(output.packageRoot, packageRoot);
+  assert.equal(output.piBin, launcher);
+  assert.equal(output.piExecutable, target);
+});
+
+await test("resolver rejects explicit --pi errors without PATH advice", () => {
+  const empty = resolvePi(["--pi", ""], { PI_PACKAGE_DIR: overridePackage }, systemPath);
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /--pi requires a non-empty/);
+
+  const missing = resolvePi(["--pi", "missing-pi-command-for-test"], { PI_PACKAGE_DIR: "" }, systemPath);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /does not exist/);
+  assert.doesNotMatch(missing.stderr, /pass --pi PATH/);
+
+  const missingPath = resolvePi(["--pi", "/missing/pi-for-test"], { PI_PACKAGE_DIR: "" }, systemPath);
+  assert.equal(missingPath.status, 1);
+  assert.match(missingPath.stderr, /does not exist/);
+  assert.doesNotMatch(missingPath.stderr, /pass --pi PATH/);
 });

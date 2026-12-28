@@ -3,9 +3,7 @@
 
 import { basename } from "node:path";
 import { QueryError, RULESETS_PLAN_LIMIT, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
-import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
-
-export { QueryError, login, readTogether };
+import { nestedRecord, normalizeIssueComment, normalizeThread } from "./threads.mjs";
 
 /**
  * @typedef {import("./gh-client.mjs").GhClient} GhClient
@@ -37,6 +35,7 @@ export { QueryError, login, readTogether };
  *   link: string,
  *   detailsUrl?: string | null | undefined,
  *   suite?: number | undefined,
+ *   unverified?: boolean | undefined,
  * }} CheckItem
  * @typedef {{
  *   id: string | null,
@@ -55,6 +54,9 @@ export { QueryError, login, readTogether };
  *   baseSnapshot: string | null,
  *   state: string,
  *   mergeable: string,
+ *   isDraft: boolean,
+ *   mergeState: string,
+ *   reviewDecision?: string | null | undefined,
  *   mergeHead?: string | null | undefined,
  *   staleMerge?: string | null | undefined,
  *   staleBase?: string | null | undefined,
@@ -163,7 +165,7 @@ const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
 /** @param {boolean} workflowRefs */
 const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} ${workflowRefs ? `state mergeable mergeStateStatus ${POTENTIAL_MERGE}` : ""}
+    ${DIFF} state mergeable isDraft mergeStateStatus reviewDecision ${workflowRefs ? POTENTIAL_MERGE : ""}
   }}
 }`;
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
@@ -228,23 +230,6 @@ function recordArray(value) {
     return [];
   }
   return value.filter(isRecord);
-}
-
-/**
- * @param {unknown} obj
- * @param {readonly string[]} keys
- * @returns {Record<string, unknown> | undefined}
- */
-function nestedRecord(obj, keys) {
-  /** @type {unknown} */
-  let current = obj;
-  for (const key of keys) {
-    if (!isRecord(current)) {
-      return;
-    }
-    current = current[key];
-  }
-  return isRecord(current) ? current : undefined;
 }
 
 /**
@@ -379,7 +364,7 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
         run.headRepository = strOrNull(nestedRecord(detail, ["head_repository"])?.full_name) ?? run.headRepository;
       }
     } catch (error) {
-      if (!isUnavailableRunError(error)) {
+      if (!isMissingRunError(error)) {
         throw error;
       }
     }
@@ -395,7 +380,7 @@ async function scopePrRuns(runs, checkRuns, target, readRun) {
 
 /**
  * Replay reruns in ID order, separately for each workflow and each job name.
- * Unverified greens cannot erase failures or confirmed PR cancellations.
+ * Unverified greens cannot erase failures, confirmed PR cancellations, or verified passes.
  * Fork runs with no associations on either side can still restart after cancellation.
  *
  * @template {{ id: number, status: string, conclusion: string | null }} T
@@ -413,18 +398,18 @@ function latestByKey(items, key, suite, unverified) {
     const chosen = ordered.reduce((previous, next) => {
       const nextSuite = suite(next);
       const prevSuite = suite(previous);
-      if (
-        nextSuite === undefined ||
-        unverified?.has(nextSuite) !== true ||
-        prevSuite === nextSuite ||
-        stateOf(previous) !== "failed"
-      ) {
+      if (nextSuite === undefined || unverified?.has(nextSuite) !== true || prevSuite === nextSuite) {
         return next;
+      }
+      const previousUnverified = prevSuite !== undefined && unverified.has(prevSuite);
+      const state = stateOf(previous);
+      if (state !== "failed") {
+        return state === "passed" && !previousUnverified && stateOf(next) === "passed" ? previous : next;
       }
       if (previous.conclusion !== "cancelled") {
         return previous;
       }
-      if (prevSuite !== undefined && unverified.has(prevSuite)) {
+      if (previousUnverified) {
         return next;
       }
       return stateOf(next) === "failed" && next.conclusion !== "cancelled" ? next : previous;
@@ -628,15 +613,13 @@ function testMergeBase(commit, head) {
  * @param {unknown} error
  * @returns {boolean}
  */
-function isUnavailableRunError(error) {
-  if (!(error instanceof QueryError) || error.authError || error.sso !== undefined || error.rateLimit !== undefined) {
-    return false;
-  }
+function isMissingRunError(error) {
   return (
-    error.status === 404 ||
-    error.status === 410 ||
-    (error.status !== undefined && error.status >= 500) ||
-    (error.status === undefined && error.retryable)
+    error instanceof QueryError &&
+    !error.authError &&
+    error.sso === undefined &&
+    error.rateLimit === undefined &&
+    (error.status === 404 || error.status === 410)
   );
 }
 
@@ -653,12 +636,6 @@ function pullRequestNode(page, pr) {
   return node;
 }
 
-/**
- * @param {unknown} page
- * @param {PrTarget} pr
- * @param {boolean} workflowRefs
- * @returns {DiffIdentity}
- */
 /**
  * @param {Record<string, unknown>} node
  * @param {string} baseHead
@@ -706,6 +683,9 @@ function extractRevisions(page, pr, workflowRefs) {
     baseSnapshot,
     state: strOrNull(node.state) ?? "",
     mergeable: strOrNull(node.mergeable) ?? "",
+    isDraft: node.isDraft === true,
+    mergeState: strOrNull(node.mergeStateStatus) ?? "",
+    ...("reviewDecision" in node ? { reviewDecision: strOrNull(node.reviewDecision) } : {}),
   };
   if (!workflowRefs) {
     return identity;
@@ -797,6 +777,9 @@ function buildCheckItems(jobs, runs, bySuite, latestRun, unverified) {
       };
       if (suiteId !== undefined) {
         item.suite = suiteId;
+        if (unverified?.has(suiteId) === true) {
+          item.unverified = true;
+        }
       }
       return item;
     });
@@ -813,6 +796,7 @@ function buildCheckItems(jobs, runs, bySuite, latestRun, unverified) {
       state,
       detail: run.status !== "completed" ? run.status : run.conclusion,
       link: run.link,
+      ...(unverified?.has(run.suite) === true ? { unverified: true } : {}),
     });
   }
   return checks;
@@ -930,27 +914,6 @@ export function createGitHub(executableOrClient, options) {
   /** @type {Map<string, { tip: string, tree: string, behind: number }>} */
   const verifiedWorkflowTips = new Map();
 
-  /**
-   * Equal endpoints alone miss a workflow edit followed by a revert. Follow
-   * the base's first parents, not commits on branches merged along the way.
-   * https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api
-   *
-   * @param {RepoRef} repoRef
-   * @param {DiffIdentity} facts
-   * @param {string} mergeBase
-   * @param {number} behind
-   * @returns {Promise<string | null>}
-   */
-  /**
-   * @param {readonly Record<string, unknown>[]} nodes
-   * @param {string} key
-   * @param {string} baseHead
-   * @param {number} behind
-   * @param {{ tip: string, tree: string, behind: number } | undefined} previous
-   * @param {Set<string>} missingBases
-   * @param {{ tip: string, tree: string | undefined, remaining: number, mergeBase: string }} cursor
-   * @returns {string | null | undefined}
-   */
   /**
    * @param {readonly Record<string, unknown>[]} nodes
    * @param {string} key
@@ -1101,6 +1064,7 @@ export function createGitHub(executableOrClient, options) {
         normalizeIssueComment(asRawIssueCommentNode(comment), head),
       );
       return {
+        ...extractRevisions(lastPage, pr, workflowRefs),
         url: strOrNull(last.url) ?? "",
         isDraft: last.isDraft === true,
         mergedAt: strOrNull(last.mergedAt),
@@ -1109,7 +1073,6 @@ export function createGitHub(executableOrClient, options) {
         mergeState: strOrNull(last.mergeStateStatus) ?? "",
         reviewDecision: strOrNull(last.reviewDecision) ?? null,
         author: prAuthor,
-        ...extractRevisions(lastPage, pr, workflowRefs),
         changedFilesCount: numOrNull(last.changedFiles),
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),

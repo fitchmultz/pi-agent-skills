@@ -89,6 +89,29 @@ await test("only direct, visible skill directories count; names, nested fields, 
   assert.throws(() => discoverBundledSkills({ skillsDir }), /description.*blank/);
 });
 
+await test("skill discovery requires an exact-case SKILL.md entry", (t) => {
+  const skillsDir = fixture(t);
+  const baseDir = join(skillsDir, "lowercase");
+  mkdirSync(baseDir);
+  writeFileSync(join(baseDir, "skill.md"), "---\nname: lowercase\ndescription: Wrong case\n---\n");
+  assert.deepEqual(discoverBundledSkills({ skillsDir }), []);
+});
+
+await test("frontmatter errors distinguish missing and unterminated blocks from missing descriptions", (t) => {
+  const skillsDir = fixture(t);
+  const baseDir = join(skillsDir, "invalid");
+  mkdirSync(baseDir);
+  const filePath = join(baseDir, "SKILL.md");
+  writeFileSync(filePath, "No frontmatter\n");
+  assert.throws(() => discoverBundledSkills({ skillsDir }), /Missing frontmatter in .*SKILL\.md/);
+  writeFileSync(filePath, "---\nname: invalid\n");
+  assert.throws(() => discoverBundledSkills({ skillsDir }), /Unterminated frontmatter in .*SKILL\.md/);
+  writeFileSync(filePath, "---\nname: invalid\n---\nBody\n");
+  assert.throws(() => discoverBundledSkills({ skillsDir }), /Missing skill description in .*SKILL\.md/);
+  writeFileSync(filePath, "---\n---\nBody\n");
+  assert.throws(() => discoverBundledSkills({ skillsDir }), /Missing skill description in .*SKILL\.md/);
+});
+
 await test("double-quoted YAML escapes decode without losing unknown escapes or consuming trailing comments", (t) => {
   const skillsDir = fixture(t);
   addSkill(skillsDir, "escaped", String.raw`description: "\x41\u0042\U0001F600\\\"\n\r\t\0\/\ \q" # comment`);
