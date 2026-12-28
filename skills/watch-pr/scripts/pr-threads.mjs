@@ -575,7 +575,7 @@ async function dispositionTarget(client, id, options, answer) {
   try {
     result = answer ? await summaryDisposition(client, answer) : await client.graphql(DISPOSITION_TARGET, { id });
   } catch (error) {
-    if (error instanceof QueryError && error.notFound) {
+    if (!answer && error instanceof QueryError && error.notFound) {
       throw new DispositionRefusal(`${id} was not found`);
     }
     throw error;
@@ -706,10 +706,21 @@ async function summarizeGroup(client, plan, items, index, first, receipts) {
     }
     answers.push(candidate);
   }
-  const group = receipts.slice(index, index + answers.length);
+  let group = receipts.slice(index, index + answers.length);
   let writing = false;
   try {
     const change = await prepareSummary(client, plan, answers);
+    group = group.filter((receipt, i) => {
+      if (answers[i]?.changed !== true) {
+        return true;
+      }
+      recordBatchError(
+        receipt,
+        null,
+        new DispositionRefusal(`${receipt.id} changed before summarizing; inspect the thread before retrying`),
+      );
+      return false;
+    });
     if (!change) {
       return;
     }
@@ -775,8 +786,11 @@ async function runBatch(client, github, options, bot) {
     try {
       const plan = await planFor(item);
       let answer = plan && summaryAnswer(plan, item);
-      if (plan && answer && !receipt.summary) {
+      if (plan && answer && receipt.status === "notAttempted") {
         answer = await summarizeGroup(client, plan, items, index, answer, receipts);
+      }
+      if (receipt.status === "blocked") {
+        continue;
       }
       await executeBatchItem(client, item, options, receipt, answer);
       receipt.status = "ok";

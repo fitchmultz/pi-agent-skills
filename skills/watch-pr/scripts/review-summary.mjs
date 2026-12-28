@@ -6,7 +6,7 @@ import { SUMMARY_MARKER, isReviewSummary, nestedRecord, normalizeIssueComment } 
  * @typedef {import("./gh-client.mjs").GhClient} GhClient
  * @typedef {import("./threads.mjs").IssueComment} IssueComment
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
- * @typedef {{id: string, thread: import("./threads.mjs").ReviewThread, body: string, plan: SummaryPlan}} Answer
+ * @typedef {{id: string, thread: import("./threads.mjs").ReviewThread, body: string, plan: SummaryPlan, changed?: boolean}} Answer
  * @typedef {ReturnType<typeof summaryPlan>} SummaryPlan
  */
 
@@ -221,6 +221,23 @@ function summaryPullRequest(page, plan, id) {
 }
 
 /**
+ * @param {unknown} page
+ * @param {Answer[]} answers
+ */
+function checkSummaryThreads(page, answers) {
+  for (const [i, answer] of answers.entries()) {
+    const target = nestedRecord(page, ["data", `thread${i}`]);
+    const head = nestedRecord(target, ["pullRequest"])?.headRefOid;
+    if (head !== undefined && head !== answer.plan.head) {
+      throw new QueryError("Pull request head changed while preparing the review summary");
+    }
+    if (!summaryThreadMatches(target, answer)) {
+      answer.changed = true;
+    }
+  }
+}
+
+/**
  * Read with the CLI that will perform the mutation. Never treat a missing or
  * truncated comment connection as evidence that we should create a new one.
  * @param {GhClient} client
@@ -236,12 +253,11 @@ async function readSummary(client, plan, answers = []) {
   const comments = [];
   for (const [index, page] of pages.entries()) {
     const pr = summaryPullRequest(page, plan, id);
-    for (const [i, answer] of answers.entries()) {
-      if (!summaryThreadMatches(nestedRecord(page, ["data", `thread${i}`]), answer)) {
-        throw new QueryError(`${answer.id} changed before summarizing; inspect the thread before retrying`);
-      }
-    }
     id = pr.id;
+    if (plan.viewer !== plan.author) {
+      continue;
+    }
+    checkSummaryThreads(page, answers);
     const { connection } = pr;
     const more = index + 1 < pages.length;
     if (!Array.isArray(connection?.nodes) || nestedRecord(connection, ["pageInfo"])?.hasNextPage !== more) {
@@ -256,6 +272,17 @@ async function readSummary(client, plan, answers = []) {
     }
   }
   return { id, summary: ownedSummary(comments, plan.author) };
+}
+
+/**
+ * A rebase may move the linked line. Require a complete link without
+ * requiring the old label to match the thread's current path and line.
+ * @param {string} body
+ * @param {string} entry
+ */
+function hasLinkedAnswer(body, entry) {
+  const end = body.indexOf(entry);
+  return end >= 0 && /^\[(?:\\.|[^[\]\\\r\n])+$/.test(body.slice(body.lastIndexOf("\n", end) + 1, end));
 }
 
 /**
@@ -274,7 +301,7 @@ function appendAnswers(previous, answers) {
     // Keep an unterminated fence or other block inside its own answer.
     const entry = `](${thread.url})\n\n> ${answer.body.replaceAll(/\r\n?|\n/g, "$&> ")}${marker}`;
     if (body.includes(marker)) {
-      if (!body.includes(entry)) {
+      if (!hasLinkedAnswer(body, entry)) {
         throw new QueryError(`Review summary already contains a different answer for ${answer.id}`);
       }
     } else {
@@ -295,16 +322,20 @@ function appendAnswers(previous, answers) {
  * @param {Answer[]} answers
  */
 export async function prepareSummary(client, plan, answers) {
-  const previous = ownedSummary(plan.comments, plan.author);
   const { id, summary } = await readSummary(client, plan, answers);
-  if (summary?.id !== previous?.id || summary?.body !== previous?.body) {
-    throw new QueryError("Review summary changed; inspect it before retrying");
-  }
   if (plan.viewer !== plan.author) {
     plan.roots.clear();
     return;
   }
-  const { body, added } = appendAnswers(previous?.body ?? `${SUMMARY_MARKER}\n## Review responses`, answers);
+  const previous = ownedSummary(plan.comments, plan.author);
+  if (summary?.id !== previous?.id || summary?.body !== previous?.body) {
+    throw new QueryError("Review summary changed; inspect it before retrying");
+  }
+  const fresh = answers.filter((answer) => answer.changed !== true);
+  if (fresh.length === 0) {
+    return;
+  }
+  const { body, added } = appendAnswers(previous?.body ?? `${SUMMARY_MARKER}\n## Review responses`, fresh);
   // GitHub rejects longer comments: https://github.com/peter-evans/create-or-update-comment/issues/181
   if (Array.from(body).length > 65_536) {
     for (const threadId of added) {
@@ -321,8 +352,11 @@ export async function prepareSummary(client, plan, answers) {
  * @param {NonNullable<Awaited<ReturnType<typeof prepareSummary>>>} change
  */
 export async function writeSummary(client, plan, { id, summary, body }) {
-  const mutation = summary ? UPDATE : CREATE;
-  const result = await client.graphql(mutation, { id: summary?.id ?? id, body }, { cliOnly: true });
+  const query = summary ? UPDATE : CREATE;
+  const result = await client.json(["api", "graphql", "--input", "-"], {
+    input: JSON.stringify({ query, variables: { id: summary?.id ?? id, body } }),
+    allowAuthRetry: false,
+  });
   const saved = nestedRecord(
     result,
     summary ? ["data", "updateIssueComment", "issueComment"] : ["data", "addComment", "commentEdge", "node"],
