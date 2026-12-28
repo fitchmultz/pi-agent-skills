@@ -18,7 +18,7 @@ This repository adopts the following pinned engineering standards (canonical lat
 
 ## Toolchain verified locally
 
-- Node.js `v26.15.1` (floor `>=24.22.3 <25 || >=26.13.1`)
+- Node.js `v26.15.1` (floor `>=24.22.3 <25 || >=26.13.1`; CI runs Node 26)
 - `oxlint` `1.99.0`, `oxfmt` `0.84.0`, `tsrs` `7.1.0`, `@typescript/native` (`npm:typescript@7.1.2` for `npm run typecheck`), `typescript` `6.0.3` (for `precinct`, `filing-cabinet`, and `ts-api-utils` JS compiler API compatibility), `@types/node` `24.19.5`
 - `ruff` `0.17.8`, `ty` `1.5.0`, `uv` `0.14.0`
 - `shellcheck` `0.12.0`, `actionlint` `1.7.12`
