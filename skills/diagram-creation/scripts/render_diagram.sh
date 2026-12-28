@@ -343,7 +343,8 @@ for output in "$svg_output" "$png_output"; do
   fi
 done
 
-review_reserved=0
+review_leaf_reserved=0
+review_ancestors_reserved=0
 review_cleanup_root=""
 keep_review=0
 tmp_dir=""
@@ -415,9 +416,19 @@ cleanup() {
     [[ -z "$publish_dir" ]] || rm -r "$publish_dir" 2>/dev/null || true
     [[ -z "$backup_dir" ]] || rm -r "$backup_dir" 2>/dev/null || true
   fi
-  if ((review_reserved == 1 && keep_review == 0)); then
-    review_cleanup_target=${review_cleanup_root:-$review_dir}
-    [[ -z "$review_cleanup_target" ]] || rm -r "$review_cleanup_target" 2>/dev/null || true
+  if ((review_leaf_reserved == 1 && keep_review == 0)); then
+    [[ -z "$review_dir" ]] || rm -r "$review_dir" 2>/dev/null || true
+  fi
+  if ((review_ancestors_reserved == 1 && keep_review == 0)) && [[ -n "$review_cleanup_root" && "$review_cleanup_root" != "$review_dir" ]]; then
+    local ancestor
+    ancestor=$(dirname "$review_dir")
+    while [[ -n "$ancestor" && "$ancestor" != "/" && "$ancestor" != "." ]]; do
+      if [[ -e "$ancestor" || -L "$ancestor" ]]; then
+        rmdir "$ancestor" 2>/dev/null || break
+      fi
+      [[ "$ancestor" != "$review_cleanup_root" ]] || break
+      ancestor=$(dirname "$ancestor")
+    done
   fi
   return "$exit_status"
 }
@@ -425,7 +436,7 @@ install_signal_traps
 
 if ((review_images == 1)); then
   if [[ -z "$review_dir" ]]; then
-    review_reserved=1
+    review_leaf_reserved=1
     reserve_temp_directory review_dir "${TMPDIR:-/tmp}/diagram-review.XXXXXX" || fail "cannot reserve a temporary review directory"
     review_cleanup_root=$review_dir
   else
@@ -439,10 +450,16 @@ if ((review_images == 1)); then
     allocation_status=0
     mask_allocation_signals
     if mkdir -m 0700 "$review_cleanup_root"; then
-      review_reserved=1
-      if [[ "$review_cleanup_root" != "$review_dir" ]]; then
+      review_ancestors_reserved=1
+      if [[ "$review_cleanup_root" == "$review_dir" ]]; then
+        review_leaf_reserved=1
+      else
         if mkdir -p "$(dirname "$review_dir")"; then
-          mkdir "$review_dir" || allocation_status=$?
+          if mkdir "$review_dir"; then
+            review_leaf_reserved=1
+          else
+            allocation_status=$?
+          fi
         else
           allocation_status=$?
         fi

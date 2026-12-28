@@ -378,3 +378,58 @@ exec "$REAL_MKDIR" "$@"
     }
   },
 );
+
+await test(
+  "SVG renderer failure cleans only its own review leaf and keeps concurrent sibling reviews in a shared parent",
+  { skip: !toolsAvailable },
+  () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "diagram-svg-sibling-review-test-"));
+    try {
+      const input = path.join(tmp, "flow.svg");
+      const output = path.join(tmp, "flow.png");
+      const sharedParent = path.join(tmp, "reviews");
+      const reviewA = path.join(sharedParent, "a");
+      const siblingDir = path.join(sharedParent, "b");
+      const siblingFile = path.join(siblingDir, "keep.png");
+      writeFileSync(
+        input,
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#111827"/></svg>',
+      );
+
+      const fakeBin = path.join(tmp, "bin");
+      mkdirSync(fakeBin);
+      const fakeInstall = path.join(fakeBin, "install");
+      writeFileSync(
+        fakeInstall,
+        `#!/usr/bin/env bash
+set -euo pipefail
+destination=\${!#}
+if [[ "$destination" == "$TEST_FAIL_REVIEW_DIR/"* ]]; then
+  mkdir -p "$TEST_SIBLING_DIR"
+  printf 'sibling-png\\n' > "$TEST_SIBLING_FILE"
+  exit 91
+fi
+exec "$REAL_INSTALL" "$@"
+`,
+      );
+      chmodSync(fakeInstall, 0o755);
+
+      const result = spawnSync("env", ["-u", "BASH_ENV", renderer, "--review-dir", reviewA, input, output], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          REAL_INSTALL: spawnSync("sh", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim(),
+          TEST_FAIL_REVIEW_DIR: reviewA,
+          TEST_SIBLING_DIR: siblingDir,
+          TEST_SIBLING_FILE: siblingFile,
+        },
+      });
+      assert.equal(result.status, 91, `${result.stdout}\n${result.stderr}`);
+      assert.equal(existsSync(reviewA), false);
+      assert.equal(readFileSync(siblingFile, "utf8"), "sibling-png\n");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
