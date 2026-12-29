@@ -23,6 +23,7 @@ import { format, promisify } from "node:util";
  * }} MockCliHandler
  * @typedef {{
  *   fastClock: boolean,
+ *   baseDateMs: number,
  *   offsetMs: number,
  *   sleeps: number[],
  *   cliHandler: MockCliHandler | null,
@@ -42,8 +43,14 @@ const origConsoleError = console.error.bind(console);
 /** @type {AsyncLocalStorage<HarnessStore>} */
 const harnessStorage = new AsyncLocalStorage();
 
-performance.now = () => origPerfNow() + (harnessStorage.getStore()?.offsetMs ?? 0);
-Date.now = () => origDateNow() + (harnessStorage.getStore()?.offsetMs ?? 0);
+performance.now = () => {
+  const store = harnessStorage.getStore();
+  return store?.fastClock === true ? store.offsetMs : origPerfNow();
+};
+Date.now = () => {
+  const store = harnessStorage.getStore();
+  return store?.fastClock === true ? store.baseDateMs + store.offsetMs : origDateNow();
+};
 
 /**
  * @param {string | Uint8Array} chunk
@@ -386,6 +393,7 @@ export async function runWithHarness(fn, { fastClock = true, cliHandler = null }
   /** @type {HarnessStore} */
   const store = {
     fastClock,
+    baseDateMs: origDateNow(),
     offsetMs: 0,
     sleeps: [],
     cliHandler,

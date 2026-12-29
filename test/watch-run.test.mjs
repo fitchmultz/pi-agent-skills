@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { realDelay, runWithHarness } from "../test-support/watch-pr-harness.mjs";
+const { nextPollAt, waitUntilElapsed } = await import("../skills/watch-pr/scripts/gh-client.mjs");
 const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs");
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-run.mjs", import.meta.url));
@@ -1537,4 +1538,71 @@ await test("watch-run adapts ordinary polls and respects explicit intervals down
     ...Array.from({ length: 14 }, () => 30_000),
     60_000,
   ]);
+});
+
+await test("virtual clocks stay frozen across real wall-clock pauses and only advance on virtual sleeps", async (t) => {
+  const ghClientHref = new URL("../skills/watch-pr/scripts/gh-client.mjs", import.meta.url).href;
+
+  // In-process harness: a real pause between nextPollAt(elapsed()) and waitUntilElapsed must not shrink sleeps.
+  const inProcess = await runWithHarness(
+    async () => {
+      const started = performance.now();
+      const dateBefore = Date.now();
+      const elapsed = () => (performance.now() - started) / 1000;
+      const deadline = nextPollAt(elapsed(), 10);
+      await realDelay(10);
+      assert.equal(performance.now(), started);
+      assert.equal(Date.now(), dateBefore);
+      await waitUntilElapsed(deadline, { elapsed, remaining: () => Infinity });
+      assert.equal(performance.now() - started, 10_000);
+      assert.equal(Date.now() - dateBefore, 10_000);
+      return 0;
+    },
+    { fastClock: true },
+  );
+  assert.deepEqual(inProcess.sleeps, [10_000]);
+
+  // fastClock: false keeps the live wall clock.
+  const liveClock = await runWithHarness(
+    async () => {
+      const before = performance.now();
+      await realDelay(10);
+      return performance.now() - before;
+    },
+    { fastClock: false },
+  );
+  assert.ok(liveClock.code > 0, `expected live performance.now() to advance, got ${liveClock.code}`);
+
+  // Subprocess preload (test/fixtures/fast-clock.mjs): a 5ms pause must not leak into virtual time or sleeps.
+  const temp = mkdtempSync(join(tmpdir(), "fast-clock-frozen-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const sleepLog = join(temp, "sleeps.txt");
+  writeFileSync(sleepLog, "");
+  const probe = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      fastClock,
+      "--input-type=module",
+      "-e",
+      `
+        import assert from "node:assert/strict";
+        import { nextPollAt, waitUntilElapsed } from ${JSON.stringify(ghClientHref)};
+        const started = performance.now();
+        const dateBefore = Date.now();
+        const elapsed = () => (performance.now() - started) / 1000;
+        const deadline = nextPollAt(elapsed(), 10);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        assert.equal(performance.now(), started);
+        assert.equal(Date.now(), dateBefore);
+        await waitUntilElapsed(deadline, { elapsed, remaining: () => Infinity });
+        assert.equal(performance.now() - started, 10_000);
+        assert.equal(Date.now() - dateBefore, 10_000);
+      `,
+    ],
+    { encoding: "utf8", env: { ...process.env, WATCH_PR_SLEEP_LOG: sleepLog } },
+  );
+  assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+  const sleeps = readFileSync(sleepLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
+  assert.deepEqual(sleeps, [10_000]);
 });

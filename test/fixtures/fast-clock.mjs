@@ -5,12 +5,11 @@ import { appendFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 
 let offset = 0;
-const origPerfNow = performance.now.bind(performance);
-const origDateNow = Date.now.bind(Date);
+const baseDateMs = Date.now();
 const logPath = process.env.WATCH_PR_SLEEP_LOG;
 
-performance.now = () => origPerfNow() + offset;
-Date.now = () => origDateNow() + offset;
+performance.now = () => offset;
+Date.now = () => baseDateMs + offset;
 
 /** @param {number | undefined} ms */
 const virtualSleep = (ms) => {
