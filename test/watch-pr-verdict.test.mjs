@@ -5057,11 +5057,7 @@ await test("check reviewers cap a missing or stuck check without waiving GitHub-
         `^UNKNOWN: TARS review: no review on abe04d4 after 45 s \\(timeout 45 s; ${pendingReason} on abe04d4\\)$`,
       ),
     );
-    assert.equal(watched.sleeps.length, 1);
-    assert.ok(
-      defined(watched.sleeps[0]) > 44_000 && defined(watched.sleeps[0]) <= 45_000,
-      JSON.stringify(watched.sleeps),
-    );
+    assert.deepEqual(watched.sleeps, [45_000]);
     if (pendingReason === "not started") {
       assert.ok(watched.lines.includes(`expected checks: not registered: 1 required check not reported (${name})`));
     }

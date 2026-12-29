@@ -1342,8 +1342,8 @@ async function main(argv, env) {
   let { timeout } = ctx;
   /** @type {{ run: DepotRun, workflowId: string | null } | undefined} */
   let depotRun;
-  const started = performance.now() / 1000;
-  const elapsed = () => performance.now() / 1000 - started;
+  const started = performance.now();
+  const elapsed = () => (performance.now() - started) / 1000;
   const remaining = () => (timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity);
   const timedOut = () => remaining() === 0;
   const sleep = () => waitUntilElapsed(nextPollAt(elapsed(), interval), { elapsed, remaining });

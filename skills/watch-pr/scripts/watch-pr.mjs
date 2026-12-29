@@ -466,8 +466,8 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
     headReached: sha === undefined,
     checkedMissingCommit: false,
   };
-  const started = performance.now() / 1000;
-  const elapsed = () => performance.now() / 1000 - started;
+  const started = performance.now();
+  const elapsed = () => (performance.now() - started) / 1000;
   const remaining = () => (timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity);
   const timedOut = () => remaining() === 0;
 
