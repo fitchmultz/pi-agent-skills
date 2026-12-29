@@ -20,7 +20,8 @@ When a request won’t fit inline on Google AI Studio or its Cloudflare gateway,
 
 On the fork, check `model.input.includes("audio")` before sending [recordings](runtime-tools-codemode.md#media-attachments). Add `"audio"` to `input` in a model definition or override only when the route supports it. Models without audio input get a text placeholder; the recording stays in session history. Official Pi supports text and image input only; send a transcript as text instead.
 
-- GPT-6.3 Astra via Responses accepts WAV, MP3, M4A, WebM and Ogg. The fork caps each inline audio data URL at 50 MiB including the prefix and base64. Audio-capable Chat Completions routes accept WAV or MP3.
+- **Astra:** `openai/gpt-6.3-astra` with an API key and `openai-codex/gpt-6.3-astra` both accept WAV, MP3, M4A, WebM and Ogg. On `openai`, [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) supports neither audio nor video, even if the model lists them in `input`.
+- The fork caps each inline Responses audio data URL at 50 MiB including the prefix and base64. Audio-capable Chat Completions routes accept WAV or MP3.
 - For supported Gemini models via Interactions or GenerateContent, supply a specific audio MIME type. File detection does not imply provider support.
 - CLI and `read` can reject oversized files before attachment. The request fitter can omit recordings to meet the request budget; it never resizes or transcodes audio. See `packages/ai/src/utils/media.ts` and `src/core/request-image-budget.ts`.
 
