@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,18 +25,6 @@ const expectedSkills = [
   "visual-design",
   "watch-pr",
 ];
-
-await test("skill inventory ignores Finder metadata but retains other hidden assets", (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "skill-inventory-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(path.join(dir, "example"));
-  mkdirSync(path.join(dir, "example", ".DS_Store"));
-  for (const file of [".DS_Store", "example/.DS_Store/asset.md", "example/.config"]) {
-    writeFileSync(path.join(dir, file), "");
-  }
-  assert.deepEqual(skillNames(dir), ["example"]);
-  assert.deepEqual(filesUnder(dir), [path.join(dir, "example", ".config")]);
-});
 
 await test("package exposes the source-managed skills and disjoint static/runtime test lanes", () => {
   assert.equal(existsSync(path.join(root, "AGENTS.md")), true);

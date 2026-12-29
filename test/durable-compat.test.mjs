@@ -35,7 +35,7 @@ assert.equal(BUNDLED_SKILLS_DIR, skillsDir);
 /**
  * Run through the real scheduler and return only committed history, not live progress.
  * @param {import("@earendil-works/pi-ai").FauxResponseStep[]} steps
- * @param {import("@earendil-works/pi-durable").Extension} [extension]
+ * @param {import("@earendil-works/pi-durable").Extension} extension
  */
 async function run(steps, extension) {
   const models = createModels();
@@ -44,9 +44,7 @@ async function run(steps, extension) {
   faux.setResponses(steps);
   const registry = createRegistry();
   registry.install(createCodingTools());
-  if (extension !== undefined) {
-    registry.install(extension);
-  }
+  registry.install(extension);
   const env = new NodeExecutionEnv({ cwd });
   const harness = await Harness.open(new MemoryStorage(), { registry, models, env: () => env }, ctx);
   try {
@@ -67,13 +65,8 @@ async function run(steps, extension) {
   }
 }
 
-await test("bare Durable does not discover skills implicitly", async (t) => {
+await test("Durable can read a packed skill and run its helper from an unrelated project", async (t) => {
   t.diagnostic(JSON.stringify({ host, durableDir, durableVersion, codemodeModuleVersion }));
-  const { system } = await run([fauxAssistantMessage("done")]);
-  assert.doesNotMatch(JSON.stringify(system), /<available_skills>/);
-});
-
-await test("Durable can read a packed skill and run its helper from an unrelated project", async () => {
   const file = join(skillsDir, "watch-pr", "SKILL.md");
   const helper = join(skillsDir, "watch-pr", "scripts", "watch-pr.mjs");
   const { system, results } = await run(

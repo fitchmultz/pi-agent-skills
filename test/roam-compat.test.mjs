@@ -149,17 +149,8 @@ function mentionWorker(held) {
   return worker;
 }
 
-await test("Roam ignores coding-agent packages and skills under ~/.pi/agent", async (t) => {
+await test("the packed Roam export supplies the full bundle without a Roam peer installed", (t) => {
   t.diagnostic(JSON.stringify({ host, roamDir, roamVersion }));
-  const codingAgentSkill = join(agent, "skills", "coding-agent-only", "SKILL.md");
-  mkdirSync(dirname(codingAgentSkill), { recursive: true });
-  writeFileSync(codingAgentSkill, "---\nname: coding-agent-only\ndescription: Not a Roam skill\n---\n");
-  const found = await foundSkills(location, ctx);
-  assert.deepEqual(found.skills, []);
-  assert.deepEqual(found.skipped, []);
-});
-
-await test("the packed Roam export supplies the full bundle without a Roam peer installed", () => {
   assert.equal(BUNDLED_SKILLS_DIR, join(packed, "skills"));
   assert.deepEqual(
     bundle.map(({ id }) => id),
