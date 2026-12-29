@@ -1592,8 +1592,7 @@ await test("virtual clocks stay frozen across real wall-clock pauses and only ad
         const dateBefore = Date.now();
         const elapsed = () => (performance.now() - started) / 1000;
         const deadline = nextPollAt(elapsed(), 10);
-        const waitUntil = process.hrtime.bigint() + 5_000_000n;
-        while (process.hrtime.bigint() < waitUntil) {}
+        await new Promise((resolve) => setTimeout(resolve, 5));
         assert.equal(performance.now(), started);
         assert.equal(Date.now(), dateBefore);
         await waitUntilElapsed(deadline, { elapsed, remaining: () => Infinity });
