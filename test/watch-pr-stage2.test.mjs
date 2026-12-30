@@ -1,0 +1,590 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
+import {
+  CI_SUITE,
+  HEAD,
+  OLD,
+  check,
+  ciRun,
+  defined,
+  merge,
+  object,
+  objects,
+  open,
+  parseObject,
+  thread,
+  verdict,
+  watch,
+} from "../test-support/watch-pr-verdict-fixtures.mjs";
+
+const { watchPullRequests } = await import("../skills/watch-pr/scripts/watch-pr-multi.mjs");
+
+const REVIEW = "Review bot";
+const NEXT_HEAD = "c123456789abcdef0123456789abcdef01234567";
+const MERGE_SHA = "d123456789abcdef0123456789abcdef01234567";
+const READY = { pullRequest: open(), checkRuns: [check("CI", "success")] };
+const MERGED_AT = "2026-12-30T16:08:00Z";
+const MERGED = { pullRequest: open({ state: "MERGED", mergedAt: MERGED_AT, mergeCommit: { oid: MERGE_SHA } }) };
+
+/** @param {string | null} commit @param {string} score @param {number} minute */
+function greptileScore(commit, score, minute) {
+  return greptileComment(`Confidence Score: ${score}${commit === null ? "" : `\n/commit/${commit}`}`, minute);
+}
+
+/** @param {string} body @param {number} minute */
+function greptileComment(body, minute) {
+  return {
+    user: { login: "greptile-apps[bot]" },
+    updated_at: `2026-12-30T12:${String(minute).padStart(2, "0")}:00Z`,
+    body,
+  };
+}
+
+/** @param {{ calls: readonly import("../test-support/watch-pr-verdict-fixtures.mjs").CliCall[] }} result */
+function priorReads(result) {
+  return result.calls.flatMap(({ argv }) => {
+    const sha = /\/commits\/([^/]+)\/check-runs/.exec(argv[1] ?? "")?.[1];
+    return sha !== undefined && sha !== HEAD ? [sha] : [];
+  });
+}
+
+/** @param {{ calls: readonly import("../test-support/watch-pr-verdict-fixtures.mjs").CliCall[] }} result */
+function prReads(result) {
+  return result.calls.flatMap(({ argv, at }) => {
+    const query = argv.find((value) => value.startsWith("query="));
+    const number = argv.find((value) => value.startsWith("number="))?.slice("number=".length);
+    return query?.includes("commits(last:10)") === true ? [{ number, at }] : [];
+  });
+}
+
+await test("text reviewers prefer the latest current-head review to a newer old or unspecified commit", async () => {
+  const state = { pullRequest: open(), checkRuns: [check(REVIEW, "success")] };
+  const current = greptileScore(HEAD, "5/5", 2);
+  const stale = greptileScore(OLD, "1/5", 3);
+  const missing = greptileScore(null, "2/5", 4);
+  const args = { repo: "acme/app", args: ["--once", "--json"] };
+  const passed = await watch([{ ...state, comments: [current, stale, missing, greptileScore(HEAD, "3/5", 1)] }], args);
+  assert.equal(passed.code, 0, passed.out);
+  assert.match(String(defined(objects(parseObject(passed.out)["reviewers"])[0])["text"]), /5\/5 on abe04d4/);
+
+  const rejection = greptileScore(HEAD, "3/5", 2);
+  const rejected = await watch([{ ...state, comments: [greptileScore(OLD, "5/5", 3), rejection, missing] }], args);
+  assert.equal(rejected.code, 8, rejected.out);
+
+  const status = greptileComment("<!-- greptile-status -->\nReview in progress.", 3);
+  const rereview = await watch([{ ...state, comments: [status, rejection, missing] }], args);
+  assert.equal(rereview.code, 5, rereview.out);
+  assert.match(String(parseObject(rereview.out)["reason"]), /review in progress/);
+
+  const notice = "<!-- greptile-status -->\nIn the excluded authors list.";
+  const olderNotice = await watch([{ ...state, comments: [greptileComment(notice, 1), rejection, missing] }], args);
+  assert.equal(olderNotice.code, 8, olderNotice.out);
+  const skipped = await watch([{ ...state, comments: [greptileComment(notice, 5), rejection, missing] }], args);
+  assert.equal(skipped.code, 0, skipped.out);
+  const blocked = await watch([{ ...state, comments: [current, stale], threads: [thread("a", 1, "Fix this")] }], args);
+  assert.equal(blocked.code, 3, blocked.out);
+});
+
+await test("a newer Greptile in-progress marker takes precedence over an older exclusion notice", async () => {
+  const result = await watch(
+    [
+      {
+        pullRequest: open(),
+        checkRuns: [check(REVIEW, "success")],
+        comments: [
+          greptileComment("<!-- greptile-status -->\nReview in progress.", 2),
+          greptileComment("<!-- greptile-status -->\nIn the excluded authors list.", 1),
+        ],
+      },
+    ],
+    { repo: "acme/app", args: ["--once", "--json"] },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(String(parseObject(result.out)["reason"]), /Greptile: review in progress/);
+});
+
+await test("a prior reviewer match uses the newest SHA, is read once, and caps the missing-review wait", async () => {
+  const snapshot = {
+    ...READY,
+    commits: [NEXT_HEAD, OLD, HEAD],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")], [NEXT_HEAD]: [check(REVIEW, "failure")] },
+  };
+  for (const [configured, capped] of /** @type {const} */ ([
+    [2400, 300],
+    [45, 45],
+  ])) {
+    const result = await watch([snapshot], {
+      config: { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: configured }] } },
+      args: ["--interval", "120", "--timeout", "1000"],
+    });
+    assert.equal(result.code, 9, result.out);
+    assert.match(result.out, /success on 11a9aa0, not on abe04d4/);
+    assert.match(
+      result.out,
+      new RegExp(`no review on abe04d4 after ${String(capped)} s \\(timeout ${String(capped)} s;`),
+    );
+    assert.deepEqual(priorReads(result), [OLD]);
+    assert.equal(
+      result.sleeps.reduce((sum, duration) => sum + duration, 0),
+      capped * 1000,
+    );
+  }
+  const once = await watch([snapshot], {
+    config: { "*": { reviewers: [{ name: REVIEW, check: REVIEW }] } },
+    args: ["--once", "--json"],
+    subprocess: true,
+  });
+  assert.equal(once.code, 5, once.out);
+  const reviewer = defined(objects(parseObject(once.out)["reviewers"])[0]);
+  assert.equal(reviewer["staleHead"], OLD);
+  assert.equal(reviewer["timeoutSeconds"], 300);
+  assert.deepEqual(priorReads(once), [OLD]);
+});
+
+await test("a transient historical check read is retried on the next poll", async () => {
+  const snapshot = {
+    ...READY,
+    commits: [OLD, HEAD],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const transient = {
+    ...snapshot,
+    fail: { endpoint: `/commits/${OLD}/check-runs`, status: 500, stderr: "gh: Server error (HTTP 500)" },
+  };
+  const checked = { ...snapshot, checkRuns: [check(REVIEW, "success")] };
+  const result = await watch([transient, snapshot, checked], { args: ["--check", REVIEW, "--timeout", "60"] });
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /retry 1\/5/);
+  assert.match(result.out, /Review bot: success on 11a9aa0, not on abe04d4/);
+  assert.deepEqual(priorReads(result), [OLD, OLD]);
+});
+
+await test("historical checks select the newest rerun across all pages", async () => {
+  const older = check(REVIEW, "failure");
+  const latest = check(REVIEW, "success");
+  const snapshot = {
+    ...READY,
+    commits: [OLD, HEAD],
+    checkRunPagesBySha: {
+      [OLD]: [
+        [older, ...Array.from({ length: 99 }, (_, index) => check(`Other ${String(index)}`, "success"))],
+        [latest],
+      ],
+    },
+  };
+  const paginated = await watch([snapshot], { args: ["--once", "--check", REVIEW], subprocess: true });
+  assert.equal(paginated.code, 5, paginated.out);
+  assert.match(paginated.out, /Review bot: success on 11a9aa0, not on abe04d4/);
+  assert.doesNotMatch(paginated.out, /Review bot: failure on 11a9aa0/);
+});
+
+await test("prior reads are lazy, deduplicated, bounded to five, and tolerate deleted commits", async () => {
+  const shas = [1, 2, 3, 4, 5, 6, 7].map((id) => id.toString().repeat(40));
+  const latest = defined(shas.at(-1));
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 900 }] } };
+  const snapshot = { ...READY, commits: [...shas, latest, HEAD] };
+  const current = await watch([{ ...snapshot, checkRuns: [...READY.checkRuns, check(REVIEW, null)] }], { config });
+  assert.equal(current.code, 5, current.out);
+  assert.match(current.out, /running on abe04d4/);
+  assert.deepEqual(priorReads(current), []);
+  for (const status of [404, 422]) {
+    const result = await watch(
+      [
+        {
+          ...snapshot,
+          fail: { endpoint: `/commits/${latest}/check-runs`, status, stderr: `gh: missing (HTTP ${status})` },
+        },
+      ],
+      { config, args: ["--once", "--json"] },
+    );
+    assert.equal(result.code, 5, result.out);
+    const reviewer = defined(objects(parseObject(result.out)["reviewers"])[0]);
+    assert.equal(reviewer["text"], "not started on abe04d4");
+    assert.equal(reviewer["timeoutSeconds"], 900);
+    assert.ok(!("staleHead" in reviewer));
+    assert.deepEqual(priorReads(result), shas.slice(-5).reverse());
+  }
+});
+
+await test("a force-pushed-away head is still checked when the requested check has not started on the new head", async () => {
+  const name = `CI / ${REVIEW}`;
+  const suite = { runs: [{ ...ciRun("push"), name: "CI" }] };
+  const before = { ...suite, pullRequest: open({ headRefOid: OLD }), checkRuns: [check(REVIEW, null, CI_SUITE)] };
+  const pushed = { ...READY, checkRunsBySha: { [OLD]: [check(REVIEW, "success", CI_SUITE)] } };
+  const running = { ...pushed, ...suite, checkRuns: [check(REVIEW, null, CI_SUITE)] };
+  const passed = { ...pushed, ...suite, checkRuns: [check(REVIEW, "success", CI_SUITE)] };
+  const result = await watch([before, pushed, running, passed], { args: ["--check", name, "--timeout", "100"] });
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /CI \/ Review bot: success on 11a9aa0, not on abe04d4/);
+  assert.match(result.out, /CI \/ Review bot: pending on abe04d4/);
+  assert.deepEqual(priorReads(result), [OLD, OLD]);
+  assert.equal(prReads(result).length, 4);
+});
+
+await test("--check only considers the requested verified checks, ignores PR gates, and confirms the head", async () => {
+  const snapshot = {
+    pullRequest: open({ isDraft: true, mergeStateStatus: "BEHIND", reviewDecision: "REVIEW_REQUIRED" }),
+    threads: [thread("a", 1, "Fix this")],
+    issueComments: [{ body: "Blocking issue", author: { login: "reviewer" } }],
+    checkRuns: [check("Gate", "success", CI_SUITE), check("Stacked (main)", "success"), check("Unrelated", "failure")],
+    runs: [{ ...ciRun("push"), name: "CI" }],
+  };
+  const args = ["--once", "--json", "--check", " CI / Gate ", "--check", "Stacked", "--check", "CI / Gate"];
+  const result = await watch([snapshot], { args });
+  assert.equal(result.code, 0, result.out);
+  const fields = parseObject(result.out);
+  assert.equal(fields["kind"], "ready");
+  assert.equal(fields["state"], "OPEN");
+  assert.equal(fields["verdict"], "READY");
+  assert.deepEqual(fields["selectedChecks"], ["CI / Gate", "Stacked"]);
+  const ghArgs = result.calls.flatMap(({ argv }) => argv);
+  assert.ok(!ghArgs.some((value) => /reviewThreads|potentialMergeCommit|\/reviews/.test(value)));
+  assert.equal(ghArgs.filter((value) => value.startsWith("query=")).length, 2);
+
+  const raced = await watch([{ ...snapshot, confirmHead: OLD }], { args });
+  assert.equal(raced.code, 5, raced.out);
+  assert.match(String(parseObject(raced.out)["reason"]), /head changed/);
+  assert.equal(parseObject(raced.out)["confirmedHead"], OLD);
+  const racedText = await watch([{ ...snapshot, confirmHead: OLD }], {
+    args: ["--once", "--check", "CI / Gate"],
+  });
+  assert.equal(racedText.code, 5, racedText.out);
+  assert.ok(racedText.out.includes(`commit: evaluated ${HEAD}; head moved to ${OLD}`));
+});
+
+await test("--check reports non-passing terminal dispositions and only ignores non-required superseded checks", async () => {
+  for (const conclusion of ["failure", "timed_out", "action_required", "cancelled", "skipped"]) {
+    const result = await watch([{ ...READY, checkRuns: [check("Gate", conclusion), check("Other", null)] }], {
+      args: ["--once", "--check", "Gate"],
+    });
+    assert.equal(result.code, 4, result.out);
+    assert.match(result.out, new RegExp(`Gate \\(${conclusion}\\) https://example.test/Gate`));
+  }
+  const snapshot = { ...READY, checkRuns: [check("Gate", "cancelled"), check("Gate (main)", "success")] };
+  const options = { args: ["--once", "--check", "Gate"] };
+  assert.equal((await watch([snapshot], options)).code, 0);
+  const required = { protection: { required_status_checks: { contexts: ["Gate"] } } };
+  assert.equal((await watch([{ ...snapshot, branch: required }], options)).code, 4);
+});
+
+await test("--check reports missing, pending and stale checks together and still settles merged/closed PRs", async () => {
+  const result = await watch(
+    [
+      {
+        ...READY,
+        commits: [OLD, HEAD],
+        checkRuns: [check("Pending", null)],
+        checkRunsBySha: { [OLD]: [check("Stale", "success")] },
+      },
+    ],
+    { args: ["--once", "--check", "Missing", "--check", "Pending", "--check", "Stale"] },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(
+    result.out,
+    /Missing: not started on abe04d4; Pending: pending on abe04d4; Stale: success on 11a9aa0, not on abe04d4/,
+  );
+
+  const merged = await watch([MERGED], { args: ["--once", "--json", "--check", "Gate"] });
+  assert.equal(merged.code, 0, merged.out);
+  assert.equal(parseObject(merged.out)["kind"], "merged");
+  assert.equal(parseObject(merged.out)["verdict"], "MERGED");
+  const closed = await watch([{ pullRequest: open({ state: "CLOSED" }) }], {
+    args: ["--once", "--json", "--check", "Gate"],
+  });
+  assert.equal(closed.code, 6, closed.out);
+  assert.equal(parseObject(closed.out)["state"], "CLOSED");
+});
+
+await test("new PR flags reject invalid combinations without contacting GitHub", async () => {
+  for (const args of [
+    ["--check", " "],
+    ["--check", "CI", "--required-checks-only"],
+    ["--check", "CI", "--until", "MERGED"],
+    ["--until", "closed"],
+    ["--json", "--until", "merged"],
+    ["419", "--sha", "HEAD"],
+  ]) {
+    const result = await watch([], { args });
+    assert.equal(result.code, 64, result.out + result.err);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
+await test("watch-pr help shows that several PRs can be watched without --once", async () => {
+  const help = await watch([], { args: ["--help"] });
+  assert.equal(help.code, 0, help.err);
+  assert.match(help.out, /^Usage: watch-pr\.mjs <number\|url> \[<number\|url> \.\.\.\]/);
+  assert.doesNotMatch(help.out, /^\s+watch-pr\.mjs --once/m);
+});
+
+await test("--until merged waits at readiness, preserves snapshots, and returns the actual merge metadata", async () => {
+  const once = await watch([READY], { config: null, args: ["--once", "--json", "--until", "MeRgEd"] });
+  assert.equal(once.code, 5, once.out);
+  assert.equal(parseObject(once.out)["until"], "merged");
+  assert.match(String(parseObject(once.out)["reason"]), /ready, waiting for merge/);
+
+  const result = await watch([READY, MERGED], { config: null, args: ["--until", "merged"] });
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /ready, waiting for merge/);
+  assert.equal(verdict(result)[0], "MERGED");
+  assert.equal(prReads(result).length, 2);
+  const receipt = await watch([MERGED], { config: null, args: ["--until", "merged", "--once", "--json"] });
+  const fields = parseObject(receipt.out);
+  assert.equal(fields["mergedAt"], MERGED_AT);
+  assert.equal(fields["mergeCommit"], MERGE_SHA);
+
+  const standard = await watch([READY], { config: null, args: ["--once", "--json"] });
+  const explicit = await watch([READY], { config: null, args: ["--once", "--json", "--until", "READY"] });
+  assert.deepEqual(parseObject(standard.out), parseObject(explicit.out));
+  assert.deepEqual(Object.keys(parseObject(standard.out)).sort(), [
+    "checks",
+    "exitCode",
+    "expected",
+    "head",
+    "kind",
+    "merge",
+    "pr",
+    "requiredChecksOnly",
+    "reviewers",
+    "startHead",
+    "state",
+    "threads",
+    "unaddressedComments",
+    "verdict",
+  ]);
+});
+
+await test("--until merged still stops at normal blockers, including blockers that appear after readiness", async () => {
+  const conflicts = { ...READY, pullRequest: open({ mergeable: "CONFLICTING" }) };
+  const stalled = await watch([READY, conflicts], { config: null, args: ["--until", "merged"] });
+  assert.equal(stalled.code, 2, stalled.out);
+  assert.equal(prReads(stalled).length, 2);
+  const blockedStates = [
+    { snapshot: { ...READY, threads: [thread("a", 1, "Fix this")] }, code: 3 },
+    { snapshot: { ...READY, checkRuns: [check("CI", "failure")] }, code: 4 },
+    { snapshot: { pullRequest: open({ state: "CLOSED" }) }, code: 6 },
+    { snapshot: { ...READY, pullRequest: open({ reviewDecision: "CHANGES_REQUESTED" }) }, code: 6 },
+  ];
+  for (const { snapshot, code } of blockedStates) {
+    const result = await watch([snapshot], { config: null, args: ["--until", "merged"] });
+    assert.equal(result.code, code, result.out);
+    assert.deepEqual(result.sleeps, []);
+  }
+  const unknown = await watch([{ ...READY, pullRequest: open({ mergeStateStatus: "BLOCKED" }) }], {
+    config: null,
+    args: ["--until", "merged", "--once", "--json"],
+  });
+  assert.equal(unknown.code, 9, unknown.out);
+  assert.equal(object(parseObject(unknown.out)["merge"])["mergeState"], "BLOCKED");
+});
+
+await test("--until merged waits for readiness gates to settle before reporting draft, behind, or approval", async () => {
+  for (const [pullRequest, reason] of /** @type {const} */ ([
+    [open({ isDraft: true }), /pull request is a draft/],
+    [open({ mergeStateStatus: "BEHIND" }), /head branch is behind/],
+    [open({ reviewDecision: "REVIEW_REQUIRED" }), /requires an approving review/],
+  ])) {
+    const settled = { ...READY, pullRequest };
+    const ci = { ...settled, checkRuns: [check("CI", null)] };
+    const queue = {
+      ...settled,
+      pullRequest: {
+        ...pullRequest,
+        headRefOid: OLD,
+        potentialMergeCommit: merge("merge", undefined, OLD),
+        mergeQueueEntry: { id: "MQ_1", state: "AWAITING_CHECKS", headCommit: { oid: MERGE_SHA } },
+      },
+    };
+    const unknown = { ...settled, pullRequest: { ...pullRequest, mergeable: "UNKNOWN" } };
+    for (const [pending, waiting] of /** @type {const} */ ([
+      [ci, /1 check pending/],
+      [queue, /merge queue/],
+      [unknown, /computing mergeability/],
+    ])) {
+      const result = await watch([pending, settled], { config: null, args: ["--until", "merged"] });
+      assert.equal(result.code, 6, result.out);
+      assert.match(result.out, waiting);
+      assert.match(verdict(result)[0], reason);
+      assert.deepEqual(result.sleeps, [15_000]);
+    }
+  }
+});
+
+await test("the multi-PR barrier keeps each settled result and waits for all remaining targets", async () => {
+  const pending = { ...READY, checkRuns: [check("CI", null)] };
+  const closed = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "CLOSED" }) };
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/420", state: "MERGED" }) };
+  const result = await watch([pending, closed, merged, READY], { config: null, args: ["419", "420"] });
+  assert.equal(result.code, 6, result.out);
+  assert.deepEqual(
+    prReads(result).map(({ number }) => number),
+    ["418", "419", "420", "418"],
+  );
+  assert.deepEqual(result.sleeps, [15_000]);
+  assert.deepEqual(verdict(result), [
+    "https://github.com/fitchmultz/pi/pull/418  READY (abe04d4)",
+    "https://github.com/fitchmultz/pi/pull/419  BLOCKED: pull request is closed without a merge (abe04d4)",
+    "https://github.com/fitchmultz/pi/pull/420  MERGED (abe04d4)",
+    "2/3 pull requests passed (exit 6)",
+  ]);
+});
+
+await test("an independent GitHub host polls and reaches its deadline while another host's poll is in flight", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-groups-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  /** @type {string[]} */
+  const events = [];
+  /** @type {PromiseWithResolvers<void>} */
+  const independentTimeout = Promise.withResolvers();
+  const prs = [
+    { owner: "acme", repo: "app", number: 1, host: "github.com" },
+    { owner: "acme", repo: "app", number: 2, host: "github.example.test" },
+    { owner: "acme", repo: "app", number: 3, host: "github.com" },
+  ];
+  const options = {
+    prs,
+    timeout: null,
+    interval: undefined,
+    sha: undefined,
+    requiredChecksOnly: false,
+    selectedChecks: [],
+    until: /** @type {const} */ ("ready"),
+    once: false,
+    json: false,
+  };
+  const result = await runWithHarness(() =>
+    watchPullRequests(
+      options,
+      { WATCH_PR_CONFIG: join(temp, "watch-pr.json") },
+      ({ owner, repo, host, number }, _options, { shared }) => {
+        const pr = `https://${host ?? "github.com"}/${owner}/${repo}/pull/${String(number)}`;
+        return {
+          shared,
+          deadline: number === 2 ? 1 : Infinity,
+          async poll() {
+            events.push(`poll ${String(number)}`);
+            if (number === 1) {
+              // Yield one event-loop turn so a broken serial barrier fails without hanging.
+              await Promise.race([independentTimeout.promise, nextTurn()]);
+              events.push("finish 1");
+            }
+            return number === 2
+              ? { done: false, wake: 30 }
+              : { done: true, result: { fields: { pr, exitCode: 0, verdict: "READY" }, text: "" } };
+          },
+          onTimeout() {
+            events.push(`timeout ${String(number)}`);
+            independentTimeout.resolve();
+            return { fields: { pr, exitCode: 5, verdict: "BLOCKED: timed out" }, text: "" };
+          },
+        };
+      },
+    ),
+  );
+  assert.deepEqual(events, ["poll 1", "poll 2", "timeout 2", "finish 1", "poll 3"]);
+  assert.equal(result.code, 5);
+  assert.deepEqual(result.sleeps, [1000]);
+  assert.match(result.stdout, /pull\/1 +READY\n.*pull\/2 +BLOCKED: timed out\n.*pull\/3 +READY/);
+});
+
+await test("the barrier honors a reviewer deadline without polling a different PR early", async () => {
+  const config = { "fitchmultz/pi": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 12 }] } };
+  const stillReviewing = { ...READY, checkRuns: [check("CI", "success"), check(REVIEW, null)] };
+  const other = open({ url: "https://github.com/acme/app/pull/419" });
+  const result = await watch(
+    [
+      stillReviewing,
+      { pullRequest: other, checkRuns: [check("CI", null)] },
+      stillReviewing,
+      { pullRequest: { ...other, state: "MERGED" } },
+    ],
+    {
+      config,
+      args: [defined(other.url)],
+    },
+  );
+  assert.equal(result.code, 9, result.out);
+  assert.deepEqual(
+    prReads(result).map(({ number }) => number),
+    ["418", "419", "418", "419"],
+  );
+  assert.deepEqual(result.sleeps, [12_000, 3000]);
+});
+
+await test("multi-PR timeout preserves a settled result and shared rate limits defer sibling reads", async () => {
+  const pending = { ...READY, checkRuns: [check("CI", null)] };
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
+  const timeout = await watch([MERGED, { ...pending, pullRequest: open({ url: merged.pullRequest.url }) }], {
+    config: null,
+    args: ["419", "--timeout", "5"],
+  });
+  assert.equal(timeout.code, 5, timeout.out);
+  assert.match(timeout.out, /419  BLOCKED: timed out after 5 s/);
+  assert.deepEqual(
+    prReads(timeout).map(({ number }) => number),
+    ["418", "419"],
+  );
+  assert.deepEqual(timeout.sleeps, [5000]);
+
+  const limited = {
+    pullRequest: READY.pullRequest,
+    fail: {
+      query: "commits(last:10)",
+      status: 403,
+      headers: { "Retry-After": "40" },
+      stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+      body: { message: "You have exceeded a secondary rate limit." },
+    },
+  };
+  const other = open({ url: "https://github.com/acme/app/pull/420", state: "CLOSED" });
+  const recovered = await watch(
+    { "gh-personal": [limited, MERGED, merged], "gh-work": [{ pullRequest: other }] },
+    {
+      config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
+      args: ["419", defined(other.url), "--timeout", "100"],
+    },
+  );
+  assert.equal(recovered.code, 6, recovered.out);
+  const calls = prReads(recovered);
+  assert.deepEqual(
+    calls.map(({ number }) => number),
+    ["418", "420", "418", "419"],
+  );
+  assert.equal(defined(calls[1]).at, defined(calls[0]).at);
+  assert.equal(defined(calls[3]).at - defined(calls[0]).at, 40_000);
+  assert.deepEqual(recovered.sleeps, [40_000]);
+});
+
+await test("a different PR resets the shared backoff when the rate-limited PR times out", async () => {
+  const b = open({ url: "https://github.com/acme/app/pull/419", state: "MERGED" });
+  const c = open({ url: "https://github.com/acme/app/pull/420", state: "MERGED" });
+  /** @param {string} seconds */
+  const failure = (seconds) => ({
+    query: "commits(last:10)",
+    status: 403,
+    headers: { "Retry-After": seconds },
+    stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+    body: { message: "You have exceeded a secondary rate limit." },
+  });
+  const result = await watch(
+    [
+      { pullRequest: READY.pullRequest, fail: failure("40") },
+      { pullRequest: b },
+      { pullRequest: c, fail: failure("1") },
+      { pullRequest: c },
+    ],
+    {
+      config: { "*": { timeoutSeconds: 60 }, "fitchmultz/pi": { timeoutSeconds: 5 } },
+      args: [defined(b.url), defined(c.url)],
+    },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.out, /2\/3 pull requests passed/);
+  assert.deepEqual(result.sleeps, [5000, 35_000, 1000]);
+});

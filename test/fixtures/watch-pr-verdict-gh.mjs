@@ -1,9 +1,10 @@
 // Offline GitHub CLI for the watch-pr verdict tests. It answers the watcher's
-// `gh api` reads from WATCH_PR_SCENARIO, a JSON file `{ polls: [state, ...] }`.
-// Each pull request query starts the next poll; the last state repeats.
+// `gh api` reads from WATCH_PR_SCENARIO, with polls shared or keyed by CLI name.
+// Each pull request query starts that client's next poll; the last state repeats.
 // `{ fail: { stderr, body?, status?, headers? } }` makes calls exit 1 as `gh api` does.
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 
 /** @typedef {Record<string, unknown>} JsonObject */
 
@@ -100,6 +101,7 @@ function withThreads(state, query) {
   const missing = Boolean(missingHeadRef) && query.includes("compare(");
   const response = pullRequest(state, {
     ...record(pr),
+    commits: { nodes: array(state["commits"] ?? []).map((oid) => ({ commit: { oid } })) },
     ...(missing ? { baseRef: { compare: null } } : {}),
     comments: {
       pageInfo: { hasPreviousPage: Boolean(issueCommentsHasPreviousPage) },
@@ -258,6 +260,12 @@ function threadResponse(state, query, field, input, log) {
  * @param {string} log
  */
 function graphqlResponse(state, query, field, input, log) {
+  if (query.includes("commits(last:10)") && !query.includes("reviewThreads")) {
+    return pullRequest(state, {
+      ...record(state["pullRequest"]),
+      commits: { nodes: array(state["commits"] ?? []).map((oid) => ({ commit: { oid } })) },
+    });
+  }
   if (query.includes("reviewThreads")) {
     return withThreads(state, query);
   } else if (query.includes("comments(first:100")) {
@@ -322,18 +330,15 @@ function restPages(state, path, paginate) {
   const pr = record(state["pullRequest"]);
   const base = baseHead(pr);
   const sha = shaText(pr["headRefOid"]);
-  if (path.endsWith(`/compare/${shaText(base)}...${sha}?per_page=1`)) {
-    assert.ok(!paginate, `Paginated comparison: ${path}`);
-    return [state["comparison"] ?? { base_commit: { sha: base }, behind_by: 0 }];
-  } else if (/\/actions\/runs\/\d+$/.test(path)) {
-    assert.ok(!paginate, `Paginated workflow run: ${path}`);
-    const id = Number(path.split("/").at(-1));
-    const detail = record(state["runDetails"] ?? {})[id];
-    const run = detail ?? array(state["runs"]).find((value) => record(value)["id"] === id);
-    return [run];
+  const { headCommit } = record(pr["mergeQueueEntry"] ?? {});
+  const queueSha = state["queueHead"] ?? record(headCommit ?? {})["oid"];
+  const prior = priorCheckPages(state, path, sha, queueSha);
+  if (prior !== null) {
+    return paginate ? prior : prior.slice(0, 1);
   }
-
-  assert.ok(paginate, `REST read without --paginate: ${path}`);
+  if (!paginate) {
+    return [nonPaginatedRest(state, path, base, sha)];
+  }
   if (path.includes(`/commits/${sha}/check-runs`)) {
     return [{ check_runs: state["checkRuns"] ?? [] }];
   } else if (path.includes(`/commits/${sha}/status`)) {
@@ -343,8 +348,29 @@ function restPages(state, path, paginate) {
   } else if (path.endsWith("/actions/workflows?per_page=100")) {
     return array(state["workflowPages"] ?? [[]]).map((workflows) => ({ workflows }));
   }
-  const { headCommit } = record(pr["mergeQueueEntry"] ?? {});
-  return [otherRestResponse(state, path, record(headCommit ?? {})["oid"])];
+  return [otherRestResponse(state, path, queueSha)];
+}
+
+/** @param {JsonObject} state @param {string} path @param {string} current @param {unknown} queueSha */
+function priorCheckPages(state, path, current, queueSha) {
+  const sha = /\/commits\/([^/]+)\/check-runs\?/.exec(path)?.[1];
+  if (sha === undefined || sha === current || sha === queueSha) {
+    return null;
+  }
+  const pages = record(state["checkRunPagesBySha"] ?? {})[sha];
+  return array(pages ?? [record(state["checkRunsBySha"] ?? {})[sha] ?? []]).map((check_runs) => ({ check_runs }));
+}
+
+/** @param {JsonObject} state @param {string} path @param {unknown} base @param {string} sha */
+function nonPaginatedRest(state, path, base, sha) {
+  if (path.endsWith(`/compare/${shaText(base)}...${sha}?per_page=1`)) {
+    return state["comparison"] ?? { base_commit: { sha: base }, behind_by: 0 };
+  }
+  if (/\/actions\/runs\/\d+$/.test(path)) {
+    const id = Number(path.split("/").at(-1));
+    return record(state["runDetails"] ?? {})[id] ?? array(state["runs"]).find((value) => record(value)["id"] === id);
+  }
+  assert.fail(`Unexpected REST read without --paginate: ${path}`);
 }
 
 const argv = process.argv.slice(2);
@@ -409,13 +435,15 @@ if (fail !== undefined) {
 /** @type {Field} */
 const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
 const query = string(input?.["query"] ?? field("query"));
-const counter = `${scenario}.poll`;
+const program = basename(string(process.argv[1]));
+const shared = Array.isArray(states);
+const counter = `${scenario}.poll${shared ? "" : `.${program}`}`;
 let poll = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : -1;
-if (query.includes("reviewThreads")) {
+if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
   poll += 1;
   writeFileSync(counter, String(poll));
 }
-const polls = array(states);
+const polls = shared ? array(states) : array(record(states)[program]);
 const state = record(polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {});
 const path = string(argv[1]);
 const pollFailure = state["fail"];

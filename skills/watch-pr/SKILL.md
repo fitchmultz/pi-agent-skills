@@ -22,7 +22,7 @@ All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and use one [configurat
 
 ## Watch a PR (`watch-pr.mjs`)
 
-Run one watcher per PR. From the pushed worktree use `--sha HEAD` (resolved once). When the shell is outside that checkout, as can happen on Durable or Roam, pass a PR URL or a number with `--repo OWNER/NAME` and an explicit `--sha` commit ID. Never manually expand a short SHA. Unlike `gh pr checks --watch`, this watcher reports failures and review threads while slower jobs are still running.
+From the pushed worktree use `--sha HEAD` (resolved once). Outside that checkout, pass a PR URL or a number with `--repo OWNER/NAME` and an explicit `--sha` commit ID. Never manually expand a short SHA. The watcher reports failures and review threads while slower jobs are still running.
 
 ```json
 {
@@ -32,8 +32,13 @@ Run one watcher per PR. From the pushed worktree use `--sha HEAD` (resolved once
 ```
 
 - **Sequencing rule:** always finish `pr-threads.mjs` replies/resolutions or `gh pr comment`/review mutations **before** starting `watch-pr.mjs`—never batch them together, or the first poll can race ahead and exit `3`.
-- **Key flags:** `--repo OWNER/NAME` (when passing a PR number without a matching `origin`), `--sha HEAD` or `--sha SHA` (wait for GitHub to reflect a fresh push; resolves `HEAD` once in the invoking worktree, follows newer pushes automatically, and accepts 7–40 hex digits for remote-only runs), `--timeout SECONDS` (default `3600` or config; `0` = no limit), `--required-checks-only` (ignore pending/cancelled non-required checks while still failing on explicit check failures; fails closed `9 UNKNOWN` if base branch has no required status checks), `--once [--json]` (evaluate current state and exit; accepts multiple PRs).
+- **Head and timing:** `--sha HEAD` or `--sha SHA` waits for a fresh push and follows newer pushes; remote-only runs accept 7–40 hex digits. `--timeout SECONDS` defaults to `3600` or config (`0` = no limit). `--once` takes a snapshot; add `--json` for structured output.
+- **Multiple PRs:** Pass multiple numbers or URLs to watch them together. Each PR stops polling once settled; the watcher waits for all PRs and returns the highest exit code. `--sha` applies to one PR only.
+- **Watch for merge:** `--until merged` keeps waiting after `READY` until GitHub reports `MERGED`; normal readiness blockers still stop the watch.
+- **Watch specific checks:** Repeat `--check NAME` to wait for just those checks on the PR head. Use the displayed check name or `Workflow / Check`. This ignores unrelated checks, reviewers, threads, and merge gates; it cannot be combined with `--until merged` or `--required-checks-only`.
+- **Required checks only:** `--required-checks-only` ignores pending/cancelled non-required checks but still reports explicit failures. Returns `9 UNKNOWN` if the base branch has no required status checks.
 - **Shared commits:** When PRs share a head commit, `watch-pr.mjs` and `pr-logs.mjs` automatically check which runs belong to the requested PR. A newer passing run can clear a known failure only if the scripts can tie it to that PR.
+- **Stale reviews:** A verdict for the current head takes precedence over text verdicts for old or unspecified commits. If a required check reviewer ran on a prior head but has not started on the current one, the watcher names both commits and caps that reviewer's wait at 300 seconds (or its shorter configured cap).
 - **Completion notice:** Only for jobs started with `background_command`, exit `0` (`READY` or `MERGED`) has no notice body; use `background_command` `status` to inspect the commit if needed. `READY` reflects GitHub gates on the reported commit, not user merge authority or holds.
 - **Merge queue:** if queued in GitHub's merge queue, the watcher stays active until `MERGED` (`0`), queue check failure (`4`), or queue ejection (`4`/`6`).
 
@@ -94,6 +99,12 @@ Prints failed jobs/steps, annotations, last N failure lines (default `20`), and 
 }
 ```
 
-Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (default `3600`, `0` = unlimited), `--until-job NAME` (repeatable), `--once`, and, for GitHub Actions only, `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate) and `--wait-for-approval`.
+Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (configured `timeoutSeconds` or `3600` by default; `0` = unlimited), `--until-job NAME` (repeatable), `--once`, and, for GitHub Actions only, `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate) and `--wait-for-approval`.
+
+If you do not have a run ID yet, use `--commit SHA|HEAD` or `--branch NAME` with `--repo OWNER/NAME` (or the checkout's `origin`). Narrow the search with `--workflow NAME-OR-FILE` and `--event EVENT` (such as `push`). With `--org ORG`, Depot CI accepts either `--commit` or `--branch`, not both, and resolves branch tips through GitHub (`gh`). Discovery waits for a match to register, then watches the newest matching run by ID.
+
+```bash
+node SKILL_DIRECTORY/scripts/watch-run.mjs --commit HEAD --workflow deploy.yml --event push
+```
 
 Exit codes: `0` `PASSED` / `SETTLED`, `4` `FAILED` / `CANCELLED`, `6` `BLOCKED` (deployment approval gate on this run or concurrency holder), `7` `UNKNOWN` or query/Depot failure, `8` `TIMEOUT` / `PENDING` (`--once`), `64` usage/config error.

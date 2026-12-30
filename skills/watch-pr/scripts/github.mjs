@@ -21,6 +21,7 @@ import {
   parseCombinedStatuses,
   parseComparisonResult,
   parseMergeQueue,
+  parseRecentCommits,
   parseWorkflowRuns,
   pullRequestNode,
   recordArray,
@@ -58,6 +59,7 @@ export { runMatchesPrEvent };
  *   reviewDecision: string | null,
  *   author: string | null,
  *   changedFilesCount: number | null,
+ *   recentCommits: readonly string[],
  *   threads: ReviewThread[],
  *   resurfacedThreads: ReviewThread[],
  *   allThreads: ReviewThread[],
@@ -89,6 +91,7 @@ const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$
     url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
+    commits(last:10){nodes{commit{oid}}}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
     comments(last:100){
       pageInfo{hasPreviousPage}
@@ -123,6 +126,12 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
         id fullDatabaseId author{__typename login} body url createdAt updatedAt isMinimized
       }
     }
+  }}
+}`;
+const CHECK_WATCH_PR = `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){
+    ${DIFF} url state mergedAt mergeCommit{oid}
+    commits(last:10){nodes{commit{oid}}}
   }}
 }`;
 const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
@@ -302,6 +311,18 @@ export function createGitHub(executableOrClient, options) {
     return parseCheckRuns(await client.rest(`repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`));
   }
 
+  /** @param {PrTarget} pr @param {Record<string, unknown>} node @param {string} head */
+  async function loadIssueComments(pr, node, head) {
+    const connection = nestedRecord(node, ["comments"]);
+    let comments = recordArray(connection?.["nodes"]);
+    if (nestedRecord(connection, ["pageInfo"])?.["hasPreviousPage"] === true) {
+      const raw = await client.graphql(ISSUE_COMMENTS, pr, { paginate: true });
+      const pages = Array.isArray(raw) ? raw : [];
+      comments = pages.flatMap((page) => recordArray(nestedRecord(pullRequestNode(page, pr), ["comments"])?.["nodes"]));
+    }
+    return comments.map((comment) => normalizeIssueComment(asRawIssueCommentNode(comment), head));
+  }
+
   return {
     commitCheckRuns,
     /**
@@ -313,12 +334,15 @@ export function createGitHub(executableOrClient, options) {
     /**
      * State of the pull request and its review threads, in one snapshot per page.
      * @param {PrTarget} pr
-     * @param {{ workflowRefs?: boolean | undefined }} [options]
+     * @param {{ workflowRefs?: boolean | undefined, checkOnly?: boolean }} [options]
      * @returns {Promise<PrFacts>}
      */
-    async pullRequest(pr, { workflowRefs = false } = {}) {
-      const rawPages = await client.graphql(pullRequestQuery(workflowRefs), pr, { paginate: true });
-      const pages = Array.isArray(rawPages) ? rawPages : [];
+    async pullRequest(pr, { workflowRefs = false, checkOnly = false } = {}) {
+      const rawPages = await client.graphql(checkOnly ? CHECK_WATCH_PR : pullRequestQuery(workflowRefs), pr, {
+        paginate: !checkOnly,
+      });
+      const paginated = Array.isArray(rawPages) ? rawPages : [];
+      const pages = checkOnly ? [rawPages] : paginated;
       const nodes = pages.map((page) => pullRequestNode(page, pr));
       const last = nodes.at(-1);
       /** @type {unknown} */
@@ -331,18 +355,7 @@ export function createGitHub(executableOrClient, options) {
       const allThreads = nodes
         .flatMap((node) => recordArray(nestedRecord(node, ["reviewThreads"])?.["nodes"]))
         .map((thread) => normalizeThread(asRawThreadNode(thread), head, { prAuthor }));
-      const commentsConn = nestedRecord(last, ["comments"]);
-      let rawIssueComments = recordArray(commentsConn?.["nodes"]);
-      if (nestedRecord(commentsConn, ["pageInfo"])?.["hasPreviousPage"] === true) {
-        const rawCommentPages = await client.graphql(ISSUE_COMMENTS, pr, { paginate: true });
-        const commentPages = Array.isArray(rawCommentPages) ? rawCommentPages : [];
-        rawIssueComments = commentPages.flatMap((page) =>
-          recordArray(nestedRecord(pullRequestNode(page, pr), ["comments"])?.["nodes"]),
-        );
-      }
-      const issueComments = rawIssueComments.map((comment) =>
-        normalizeIssueComment(asRawIssueCommentNode(comment), head),
-      );
+      const issueComments = checkOnly ? [] : await loadIssueComments(pr, last, head);
       return {
         ...extractRevisions(lastPage, pr, workflowRefs),
         url: strOrNull(last["url"]) ?? "",
@@ -354,6 +367,7 @@ export function createGitHub(executableOrClient, options) {
         reviewDecision: strOrNull(last["reviewDecision"]) ?? null,
         author: prAuthor,
         changedFilesCount: numOrNull(last["changedFiles"]),
+        recentCommits: parseRecentCommits(last["commits"], head),
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
         allThreads,

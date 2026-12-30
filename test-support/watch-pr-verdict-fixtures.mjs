@@ -49,10 +49,13 @@ export const BASE = "000000000000000000000000000000000000base";
  *   confirmBaseRef?: string, confirmBaseHead?: string, confirmDefaultHead?: string,
  *   replyComment?: unknown, resolveConfirmed?: boolean, comparison?: unknown,
  *   runs?: (JsonObject & {id: number})[], runDetails?: Record<number, unknown>, workflowPages?: unknown[][],
- *   checkRuns?: unknown[], statuses?: unknown[], queueHead?: string, queueCheckRuns?: unknown[],
+ *   commits?: string[], checkRuns?: unknown[], checkRunsBySha?: Record<string, unknown[]>,
+ *   checkRunPagesBySha?: Record<string, unknown[][]>,
+ *   statuses?: unknown[], queueHead?: string, queueCheckRuns?: unknown[],
  *   queueStatuses?: unknown[], queueRuns?: unknown[], rules?: unknown[], branch?: unknown,
  *   reviews?: unknown[], prFiles?: unknown[]
  * }} Poll
+ * @typedef {Poll[] | Record<string, Poll[]>} PollScenario
  * @typedef {{
  *   args?: string[], config?: JsonObject | string | null, env?: NodeJS.ProcessEnv,
  *   fail?: Failure, subprocess?: boolean
@@ -319,6 +322,41 @@ function pullRequestResponse(state, node, defaultHead = defaultBranchHead(state)
   return { data: { repository: { defaultBranchRef: { target: { oid: defaultHead } }, pullRequest: node } } };
 }
 
+/** @param {Poll} state @param {string} query */
+function threadedPullRequest(state, query) {
+  const missing = state.missingHeadRef === true && query.includes("compare(");
+  const response = pullRequestResponse(state, {
+    ...pullRequestWithCommits(state),
+    ...(missing ? { baseRef: { compare: null } } : {}),
+    comments: {
+      pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
+      nodes: issueCommentsFor(state),
+    },
+    reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
+  });
+  if (!missing) {
+    return response;
+  }
+  return {
+    ...response,
+    errors: [
+      {
+        type: "NOT_FOUND",
+        path: ["repository", "pullRequest", "baseRef", "compare"],
+        message: "GitHub could not find the requested resource",
+      },
+    ],
+  };
+}
+
+/** @param {Poll} state */
+function pullRequestWithCommits(state) {
+  return {
+    ...state.pullRequest,
+    commits: { nodes: (state.commits ?? []).map((oid) => ({ commit: { oid } })) },
+  };
+}
+
 /** @param {Poll} state */
 function confirmedPullRequest(state) {
   const pr = defined(state.pullRequest);
@@ -350,29 +388,9 @@ function graphqlResponse(state, query, field, calls, input) {
   if (/viewer\{login\}|addComment\(|updateIssueComment\(/.test(query)) {
     return summaryResponse(state, query, input);
   } else if (query.includes("reviewThreads")) {
-    const missing = state.missingHeadRef === true && query.includes("compare(");
-    const response = pullRequestResponse(state, {
-      ...state.pullRequest,
-      ...(missing ? { baseRef: { compare: null } } : {}),
-      comments: {
-        pageInfo: { hasPreviousPage: Boolean(state.issueCommentsHasPreviousPage) },
-        nodes: issueCommentsFor(state),
-      },
-      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads ?? [] },
-    });
-    if (!missing) {
-      return response;
-    }
-    return {
-      ...response,
-      errors: [
-        {
-          type: "NOT_FOUND",
-          path: ["repository", "pullRequest", "baseRef", "compare"],
-          message: "GitHub could not find the requested resource",
-        },
-      ],
-    };
+    return threadedPullRequest(state, query);
+  } else if (query.includes("commits(last:10)")) {
+    return pullRequestResponse(state, pullRequestWithCommits(state));
   } else if (query.includes("comments(first:100")) {
     return pullRequestResponse(state, {
       comments: {
@@ -523,23 +541,19 @@ function threadResponse(state, query, field, calls, input) {
  * @param {Print} print
  */
 function printRest(state, path, paginate, print) {
-  const pr = defined(state.pullRequest);
-  const base = pr.baseRef?.target.oid;
-  const sha = defined(pr.headRefOid);
-  if (path.endsWith(`/compare/${String(base)}...${sha}?per_page=1`)) {
-    if (paginate) {
-      throw new Error(`Paginated comparison: ${path}`);
+  const prior = priorCheckPages(state, path);
+  if (prior !== null) {
+    for (const checks of paginate ? prior : prior.slice(0, 1)) {
+      print({ check_runs: checks });
     }
-    print(state.comparison ?? { base_commit: { sha: base }, behind_by: 0 });
-  } else if (/\/actions\/runs\/\d+$/.test(path)) {
-    if (paginate) {
-      throw new Error(`Paginated workflow run: ${path}`);
-    }
-    const id = Number(path.split("/").at(-1));
-    print(state.runDetails?.[id] ?? defined(state.runs).find((run) => run.id === id));
-  } else if (!paginate) {
-    throw new Error(`REST read without --paginate: ${path}`);
-  } else if (path.includes(`/commits/${sha}/check-runs`)) {
+    return;
+  }
+  if (!paginate) {
+    print(nonPaginatedRest(state, path));
+    return;
+  }
+  const sha = defined(defined(state.pullRequest).headRefOid);
+  if (path.includes(`/commits/${sha}/check-runs`)) {
     print({ check_runs: state.checkRuns ?? [] });
   } else if (path.includes(`/commits/${sha}/status`)) {
     print({ statuses: state.statuses ?? [] });
@@ -552,6 +566,31 @@ function printRest(state, path, paginate, print) {
   } else {
     printOtherRest(state, path, print);
   }
+}
+
+/** @param {Poll} state @param {string} path @returns {unknown[][] | null} */
+function priorCheckPages(state, path) {
+  const sha = /\/commits\/([^/]+)\/check-runs\?/.exec(path)?.[1];
+  const queueSha = state.queueHead ?? state.pullRequest?.mergeQueueEntry?.headCommit?.oid;
+  if (sha === undefined || sha === state.pullRequest?.headRefOid || sha === queueSha) {
+    return null;
+  }
+  return state.checkRunPagesBySha?.[sha] ?? [state.checkRunsBySha?.[sha] ?? []];
+}
+
+/** @param {Poll} state @param {string} path */
+function nonPaginatedRest(state, path) {
+  const pr = defined(state.pullRequest);
+  const base = pr.baseRef?.target.oid;
+  const sha = defined(pr.headRefOid);
+  if (path.endsWith(`/compare/${String(base)}...${sha}?per_page=1`)) {
+    return state.comparison ?? { base_commit: { sha: base }, behind_by: 0 };
+  }
+  if (/\/actions\/runs\/\d+$/.test(path)) {
+    const id = Number(path.split("/").at(-1));
+    return state.runDetails?.[id] ?? defined(state.runs).find((run) => run.id === id);
+  }
+  throw new Error(`REST read without --paginate: ${path}`);
 }
 
 /** @param {Poll} state
@@ -602,7 +641,24 @@ function shouldFail(path, query, fail) {
   );
 }
 
-/** @param {Poll[]} polls
+/** @param {PollScenario} polls */
+function createPollReader(polls) {
+  /** @type {Map<string, number>} */
+  const pollByClient = new Map();
+  /** @param {string} program @param {string} query @returns {Poll} */
+  return (program, query) => {
+    const key = Array.isArray(polls) ? "" : program;
+    let poll = pollByClient.get(key) ?? -1;
+    if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
+      poll += 1;
+      pollByClient.set(key, poll);
+    }
+    const states = Array.isArray(polls) ? polls : (polls[program] ?? []);
+    return states[Math.max(0, Math.min(poll, states.length - 1))] ?? {};
+  };
+}
+
+/** @param {PollScenario} polls
  * @param {Failure} [fail]
  * @returns {{calls: CliCall[], handler: import("./watch-pr-harness.mjs").MockCliHandler}}
  */
@@ -610,7 +666,7 @@ function createVerdictCliHandler(polls = [], fail) {
   /** @type {CliCall[]} */
   const calls = [];
   const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-other"]);
-  let poll = -1;
+  const readPoll = createPollReader(polls);
   return {
     calls,
     handler: {
@@ -665,10 +721,7 @@ function createVerdictCliHandler(polls = [], fail) {
         /** @type {Field} */
         const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
         const query = input?.["query"] === undefined ? field("query") : stringValue(input["query"]);
-        if (query.includes("reviewThreads")) {
-          poll += 1;
-        }
-        const state = polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {};
+        const state = readPoll(program, query);
         const path = defined(argv[1]);
         if (state.fail && shouldFail(path, query, state.fail)) {
           if (state.fail.firstPage) {
@@ -691,7 +744,7 @@ function createVerdictCliHandler(polls = [], fail) {
 }
 
 /** Runs the watcher against a scenario. `gh` records which executable ran each read.
- * @param {Poll[]} polls
+ * @param {PollScenario} polls
  * @param {CliOptions & {repo?: string, fastClock?: boolean, cwd?: string}} [options]
  */
 export async function watch(

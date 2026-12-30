@@ -158,7 +158,7 @@ nodeTest("the packed Roam export supplies the full bundle without a Roam peer in
     skillNames(resolve(import.meta.dirname, "../skills")),
   );
   const files = bundle.flatMap((skill) => skill.files ?? []);
-  assert.equal(files.length, 113);
+  assert.equal(files.length, 118);
   assert.equal(files.filter(({ content }) => content instanceof Uint8Array).length, 8);
 });
 
