@@ -55,6 +55,7 @@ export const BASE = "000000000000000000000000000000000000base";
  *   queueStatuses?: unknown[], queueRuns?: unknown[], rules?: unknown[], branch?: unknown,
  *   reviews?: unknown[], prFiles?: unknown[]
  * }} Poll
+ * @typedef {Poll[] | Record<string, Poll[]>} PollScenario
  * @typedef {{
  *   args?: string[], config?: JsonObject | string | null, env?: NodeJS.ProcessEnv,
  *   fail?: Failure, subprocess?: boolean
@@ -640,7 +641,24 @@ function shouldFail(path, query, fail) {
   );
 }
 
-/** @param {Poll[]} polls
+/** @param {PollScenario} polls */
+function createPollReader(polls) {
+  /** @type {Map<string, number>} */
+  const pollByClient = new Map();
+  /** @param {string} program @param {string} query @returns {Poll} */
+  return (program, query) => {
+    const key = Array.isArray(polls) ? "" : program;
+    let poll = pollByClient.get(key) ?? -1;
+    if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
+      poll += 1;
+      pollByClient.set(key, poll);
+    }
+    const states = Array.isArray(polls) ? polls : (polls[program] ?? []);
+    return states[Math.max(0, Math.min(poll, states.length - 1))] ?? {};
+  };
+}
+
+/** @param {PollScenario} polls
  * @param {Failure} [fail]
  * @returns {{calls: CliCall[], handler: import("./watch-pr-harness.mjs").MockCliHandler}}
  */
@@ -648,7 +666,7 @@ function createVerdictCliHandler(polls = [], fail) {
   /** @type {CliCall[]} */
   const calls = [];
   const allowedClis = new Set(["gh", "gh-personal", "gh-work", "gh-other"]);
-  let poll = -1;
+  const readPoll = createPollReader(polls);
   return {
     calls,
     handler: {
@@ -703,10 +721,7 @@ function createVerdictCliHandler(polls = [], fail) {
         /** @type {Field} */
         const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
         const query = input?.["query"] === undefined ? field("query") : stringValue(input["query"]);
-        if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
-          poll += 1;
-        }
-        const state = polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {};
+        const state = readPoll(program, query);
         const path = defined(argv[1]);
         if (state.fail && shouldFail(path, query, state.fail)) {
           if (state.fail.firstPage) {
@@ -729,7 +744,7 @@ function createVerdictCliHandler(polls = [], fail) {
 }
 
 /** Runs the watcher against a scenario. `gh` records which executable ran each read.
- * @param {Poll[]} polls
+ * @param {PollScenario} polls
  * @param {CliOptions & {repo?: string, fastClock?: boolean, cwd?: string}} [options]
  */
 export async function watch(

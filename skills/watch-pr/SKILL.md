@@ -101,7 +101,7 @@ Prints failed jobs/steps, annotations, last N failure lines (default `20`), and 
 
 Accepts a GitHub Actions run URL (or numeric ID + `--repo OWNER/NAME`) or Depot CI URL (`workflows/ID`, optional `?job=`/`&attempt=`). Supports `--timeout` (configured `timeoutSeconds` or `3600` by default; `0` = unlimited), `--until-job NAME` (repeatable), `--once`, and, for GitHub Actions only, `--stop-at-waiting` (exit `0 SETTLED` at own deployment gate) and `--wait-for-approval`.
 
-If you do not have a run ID yet, use `--commit SHA|HEAD` or `--branch NAME` with `--repo OWNER/NAME` (or the checkout's `origin`). Narrow the search with `--workflow NAME-OR-FILE` and `--event EVENT` (such as `push`). Add `--org ORG` to search Depot CI instead of GitHub Actions; branch-only Depot discovery resolves the branch tip through GitHub (`gh`). Discovery waits for a match to register, then watches the newest matching run by ID.
+If you do not have a run ID yet, use `--commit SHA|HEAD` or `--branch NAME` with `--repo OWNER/NAME` (or the checkout's `origin`). Narrow the search with `--workflow NAME-OR-FILE` and `--event EVENT` (such as `push`). With `--org ORG`, Depot CI accepts either `--commit` or `--branch`, not both, and resolves branch tips through GitHub (`gh`). Discovery waits for a match to register, then watches the newest matching run by ID.
 
 ```bash
 node SKILL_DIRECTORY/scripts/watch-run.mjs --commit HEAD --workflow deploy.yml --event push

@@ -31,13 +31,14 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   const thirdUrl = "https://github.com/acme/app/pull/198";
   const third = { pullRequest: open({ url: thirdUrl, state: "CLOSED" }) };
   const targets = ["--once", secondUrl, thirdUrl];
-  const text = await watch([first, second, third], { args: targets, subprocess: true });
+  const polls = { "gh-personal": [first], "gh-work": [second, third] };
+  const text = await watch(polls, { args: targets, subprocess: true });
   assert.equal(text.code, 6);
-  assert.deepEqual(text.gh, ["gh-personal", "gh-work"]);
+  assert.deepEqual(text.gh.toSorted(), ["gh-personal", "gh-work"]);
   assert.equal(text.lines.length, 3);
   assert.match(text.lines[0], /\/pull\/418 +BLOCKED: 1 check failed/);
   assert.match(defined(text.lines[1]), /\/pull\/197 +MERGED/);
-  const json = await watch([first, second, third], { args: [...targets, "--json"] });
+  const json = await watch(polls, { args: [...targets, "--json"] });
   assert.equal(json.code, text.code, json.err);
   const [failed, merged, closed] = objects(JSON.parse(json.out));
   assert.ok(failed && merged && closed);
@@ -49,7 +50,10 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   assert.equal(closed["exitCode"], 6);
   const single = await watch([first], { args: ["--once", "--json"] });
   assert.equal(parseObject(single.out)["verdict"], (await watch([first])).lines[0]);
-  const bothMerged = await watch([{ pullRequest: open({ state: "MERGED" }) }, second], { args: ["--once", secondUrl] });
+  const bothMerged = await watch(
+    { "gh-personal": [{ pullRequest: open({ state: "MERGED" }) }], "gh-work": [second] },
+    { args: ["--once", secondUrl] },
+  );
   assert.equal(bothMerged.code, 0, bothMerged.err);
   assert.equal((await watch([], { args: [secondUrl, "--sha", HEAD] })).code, 64);
   assert.equal((await watch([], { args: ["--json"] })).code, 64);

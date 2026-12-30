@@ -50,6 +50,19 @@ export function rejectDiscoveryFlags(args, ErrorType) {
 
 /**
  * @param {DiscoveryArgs} args
+ * @param {new (message: string) => Error} ErrorType
+ */
+function validateDepotDiscovery(args, ErrorType) {
+  if (args.commit !== undefined && args.branch !== undefined) {
+    throw new ErrorType("Depot discovery supports either --commit or --branch, not both");
+  }
+  if (args["stop-at-waiting"] || args["wait-for-approval"]) {
+    throw new ErrorType("deployment approval options apply to GitHub Actions only");
+  }
+}
+
+/**
+ * @param {DiscoveryArgs} args
  * @param {NodeJS.ProcessEnv} env
  * @param {new (message: string) => Error} ErrorType
  * @returns {Promise<RunDiscovery>}
@@ -67,8 +80,8 @@ export async function parseRunDiscovery(args, env, ErrorType) {
   if (args.commit === undefined && branch === undefined) {
     throw new ErrorType("name a workflow run ID or URL, or pass --commit or --branch");
   }
-  if (org !== undefined && (args["stop-at-waiting"] || args["wait-for-approval"])) {
-    throw new ErrorType("deployment approval options apply to GitHub Actions only");
+  if (org !== undefined) {
+    validateDepotDiscovery(args, ErrorType);
   }
   const commit = await discoveryCommit(args.commit, env, ErrorType);
   const repository = await resolveRepo({ owner: args.owner, repo: args.repo });

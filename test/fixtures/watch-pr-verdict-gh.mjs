@@ -1,9 +1,10 @@
 // Offline GitHub CLI for the watch-pr verdict tests. It answers the watcher's
-// `gh api` reads from WATCH_PR_SCENARIO, a JSON file `{ polls: [state, ...] }`.
-// Each pull request query starts the next poll; the last state repeats.
+// `gh api` reads from WATCH_PR_SCENARIO, with polls shared or keyed by CLI name.
+// Each pull request query starts that client's next poll; the last state repeats.
 // `{ fail: { stderr, body?, status?, headers? } }` makes calls exit 1 as `gh api` does.
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 
 /** @typedef {Record<string, unknown>} JsonObject */
 
@@ -434,13 +435,15 @@ if (fail !== undefined) {
 /** @type {Field} */
 const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
 const query = string(input?.["query"] ?? field("query"));
-const counter = `${scenario}.poll`;
+const program = basename(string(process.argv[1]));
+const shared = Array.isArray(states);
+const counter = `${scenario}.poll${shared ? "" : `.${program}`}`;
 let poll = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : -1;
 if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
   poll += 1;
   writeFileSync(counter, String(poll));
 }
-const polls = array(states);
+const polls = shared ? array(states) : array(record(states)[program]);
 const state = record(polls[Math.max(0, Math.min(poll, polls.length - 1))] ?? {});
 const path = string(argv[1]);
 const pollFailure = state["fail"];

@@ -93,7 +93,7 @@ With --commit or --branch, waits for a matching run to register before watching 
   --branch           discover a run for this branch (Depot: resolve the branch tip)
   --workflow         narrow discovery to this workflow name or file
   --event            narrow discovery to this trigger, such as push
-  --org              discover Depot CI runs in this organization rather than GitHub Actions
+  --org              discover Depot CI runs; pass either --commit or --branch, not both
   --interval         ${POLL_INTERVAL_HELP}
   --timeout          give up after configured timeoutSeconds (${DEFAULT_WATCH_TIMEOUT_SECONDS}s default); 0 waits without limit
   --until-job        repeatable job name (or "Workflow / Job"); settles with exit 0 once all succeed, even while downstream runs

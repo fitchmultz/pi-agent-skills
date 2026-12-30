@@ -517,14 +517,11 @@ function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
     if (matched === null) {
       continue;
     }
-    if (matched.kind === "excluded") {
-      return matched.result;
+    if (matched.kind === "current" || matched.kind === "excluded") {
+      return status ?? matched.result;
     }
     if (matched.kind === "status") {
       status ??= matched.result;
-    }
-    if (matched.kind === "current") {
-      return status ?? matched.result;
     }
     fallback ??= matched.result;
   }

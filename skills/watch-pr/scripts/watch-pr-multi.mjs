@@ -32,6 +32,7 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
  *   onTimeout: () => WatchResult,
  * }} WatchSession
  * @typedef {{
+ *   clientKey: string,
  *   session: WatchSession,
  *   nextWake: number,
  *   result?: WatchResult,
@@ -41,9 +42,9 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
 /**
  * @param {readonly PendingWatch[]} entries
  * @param {() => number} elapsed
- * @returns {Promise<WatchResult[]>}
+ * @returns {Promise<void>}
  */
-async function pollBarrier(entries, elapsed) {
+async function pollClientGroup(entries, elapsed) {
   for (;;) {
     /** @type {PendingWatch[]} */
     const unsettled = [];
@@ -69,7 +70,7 @@ async function pollBarrier(entries, elapsed) {
       }
     }
     if (unsettled.length === 0) {
-      return entries.flatMap((entry) => (entry.result !== undefined ? [entry.result] : []));
+      return;
     }
     const nextDeadline = Math.min(
       ...unsettled.map(({ session, nextWake }) =>
@@ -127,8 +128,8 @@ export async function watchPullRequests(options, env, createSession) {
     const settings = settingsFor(config, pr.owner, pr.repo);
     const cli = resolveGitHubCli(settings, { env, settingsPath });
     const host = pr.host ?? env["GH_HOST"]?.trim() ?? "";
-    const key = `${cli.executable}\0${host.length > 0 ? host : "github.com"}`;
-    let shared = clients.get(key);
+    const clientKey = `${cli.executable}\0${host.length > 0 ? host : "github.com"}`;
+    let shared = clients.get(clientKey);
     if (shared === undefined) {
       shared = {
         client: createGhClient(cli.executable, { env, host: pr.host }),
@@ -138,12 +139,19 @@ export async function watchPullRequests(options, env, createSession) {
         limitDescription: undefined,
         priorChecks: new Map(),
       };
-      clients.set(key, shared);
+      clients.set(clientKey, shared);
     }
-    return { session: createSession(pr, options, { elapsed, settingsPath, settings, env, shared, cli }), nextWake: 0 };
+    return {
+      clientKey,
+      session: createSession(pr, options, { elapsed, settingsPath, settings, env, shared, cli }),
+      nextWake: 0,
+    };
   }
   try {
-    const results = await pollBarrier(options.prs.map(prepare), elapsed);
+    const entries = options.prs.map(prepare);
+    const groups = Map.groupBy(entries, ({ clientKey }) => clientKey);
+    await Promise.all(Array.from(groups.values(), (group) => pollClientGroup(group, elapsed)));
+    const results = entries.flatMap(({ result }) => (result !== undefined ? [result] : []));
     const exitCode = Math.max(...results.map(({ fields }) => fields.exitCode));
     renderResults(results, options, exitCode);
     return exitCode;

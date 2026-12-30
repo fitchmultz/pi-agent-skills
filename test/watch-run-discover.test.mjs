@@ -317,6 +317,13 @@ await test("Depot only sends --name for display names, leaving YAML selectors fo
   }
 });
 
+await test("Depot discovery rejects a commit and a branch together before making any query", async () => {
+  const result = await watch(["--org", "team", "--commit", HEAD, "--branch", "main", "--once"], () => json([]));
+  assert.equal(result.code, 64, result.stdout + result.stderr);
+  assert.match(result.stderr, /Depot discovery supports either --commit or --branch, not both/);
+  assert.deepEqual(result.calls, []);
+});
+
 await test("workflow discovery rejects mixed selectors, invalid commits, empty selectors and Depot approval flags", async () => {
   for (const args of [
     ["123", "--branch", "main"],

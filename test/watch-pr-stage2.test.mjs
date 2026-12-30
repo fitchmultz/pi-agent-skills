@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
 import {
   CI_SUITE,
   HEAD,
@@ -16,6 +21,8 @@ import {
   verdict,
   watch,
 } from "../test-support/watch-pr-verdict-fixtures.mjs";
+
+const { watchPullRequests } = await import("../skills/watch-pr/scripts/watch-pr-multi.mjs");
 
 const REVIEW = "Review bot";
 const NEXT_HEAD = "c123456789abcdef0123456789abcdef01234567";
@@ -81,6 +88,24 @@ await test("text reviewers prefer the latest current-head review to a newer old 
   assert.equal(skipped.code, 0, skipped.out);
   const blocked = await watch([{ ...state, comments: [current, stale], threads: [thread("a", 1, "Fix this")] }], args);
   assert.equal(blocked.code, 3, blocked.out);
+});
+
+await test("a newer Greptile in-progress marker takes precedence over an older exclusion notice", async () => {
+  const result = await watch(
+    [
+      {
+        pullRequest: open(),
+        checkRuns: [check(REVIEW, "success")],
+        comments: [
+          greptileComment("<!-- greptile-status -->\nReview in progress.", 2),
+          greptileComment("<!-- greptile-status -->\nIn the excluded authors list.", 1),
+        ],
+      },
+    ],
+    { repo: "acme/app", args: ["--once", "--json"] },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(String(parseObject(result.out)["reason"]), /Greptile: review in progress/);
 });
 
 await test("a prior reviewer match uses the newest SHA, is read once, and caps the missing-review wait", async () => {
@@ -410,6 +435,64 @@ await test("the multi-PR barrier keeps each settled result and waits for all rem
   ]);
 });
 
+await test("an independent GitHub host polls and reaches its deadline while another host's poll is in flight", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-groups-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  /** @type {string[]} */
+  const events = [];
+  /** @type {PromiseWithResolvers<void>} */
+  const independentTimeout = Promise.withResolvers();
+  const prs = [
+    { owner: "acme", repo: "app", number: 1, host: "github.com" },
+    { owner: "acme", repo: "app", number: 2, host: "github.example.test" },
+    { owner: "acme", repo: "app", number: 3, host: "github.com" },
+  ];
+  const options = {
+    prs,
+    timeout: null,
+    interval: undefined,
+    sha: undefined,
+    requiredChecksOnly: false,
+    selectedChecks: [],
+    until: /** @type {const} */ ("ready"),
+    once: false,
+    json: false,
+  };
+  const result = await runWithHarness(() =>
+    watchPullRequests(
+      options,
+      { WATCH_PR_CONFIG: join(temp, "watch-pr.json") },
+      ({ owner, repo, host, number }, _options, { shared }) => {
+        const pr = `https://${host ?? "github.com"}/${owner}/${repo}/pull/${String(number)}`;
+        return {
+          shared,
+          deadline: number === 2 ? 1 : Infinity,
+          async poll() {
+            events.push(`poll ${String(number)}`);
+            if (number === 1) {
+              // Yield one event-loop turn so a broken serial barrier fails without hanging.
+              await Promise.race([independentTimeout.promise, nextTurn()]);
+              events.push("finish 1");
+            }
+            return number === 2
+              ? { done: false, wake: 30 }
+              : { done: true, result: { fields: { pr, exitCode: 0, verdict: "READY" }, text: "" } };
+          },
+          onTimeout() {
+            events.push(`timeout ${String(number)}`);
+            independentTimeout.resolve();
+            return { fields: { pr, exitCode: 5, verdict: "BLOCKED: timed out" }, text: "" };
+          },
+        };
+      },
+    ),
+  );
+  assert.deepEqual(events, ["poll 1", "poll 2", "timeout 2", "finish 1", "poll 3"]);
+  assert.equal(result.code, 5);
+  assert.deepEqual(result.sleeps, [1000]);
+  assert.match(result.stdout, /pull\/1 +READY\n.*pull\/2 +BLOCKED: timed out\n.*pull\/3 +READY/);
+});
+
 await test("the barrier honors a reviewer deadline without polling a different PR early", async () => {
   const config = { "fitchmultz/pi": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 12 }] } };
   const stillReviewing = { ...READY, checkRuns: [check("CI", "success"), check(REVIEW, null)] };
@@ -460,10 +543,13 @@ await test("multi-PR timeout preserves a settled result and shared rate limits d
     },
   };
   const other = open({ url: "https://github.com/acme/app/pull/420", state: "CLOSED" });
-  const recovered = await watch([limited, { pullRequest: other }, MERGED, merged], {
-    config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
-    args: ["419", defined(other.url), "--timeout", "100"],
-  });
+  const recovered = await watch(
+    { "gh-personal": [limited, MERGED, merged], "gh-work": [{ pullRequest: other }] },
+    {
+      config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
+      args: ["419", defined(other.url), "--timeout", "100"],
+    },
+  );
   assert.equal(recovered.code, 6, recovered.out);
   const calls = prReads(recovered);
   assert.deepEqual(
