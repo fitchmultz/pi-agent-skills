@@ -2,24 +2,23 @@
 set -euo pipefail
 
 usage() {
-  cat <<'EOF'
-Usage: render_svg.sh [options] INPUT.svg [OUTPUT.png]
-
-Validate an editable SVG source, render its PNG, fully decode every raster, and
-create temporary review images. OUTPUT defaults to INPUT with a .png suffix.
-
-Options:
-  --zoom FACTOR         PNG zoom factor (default: 2)
-  --preview-width PX    Review preview width (default: 980)
-  --crop-size PX        Maximum native crop width/height (default: 1900)
-  --crop-overlap PX     Native crop overlap (default: 200)
-  --review-dir DIR      Review output directory (default: a new temp directory)
-  --no-review-images    Do not create a preview or native crops
-  -h, --help            Show this help
-
-The input SVG remains the canonical editable source. The review directory must
-not already exist or contain the source or final PNG. Remove it after inspection.
-EOF
+  printf '%s\n' \
+    'Usage: render_svg.sh [options] INPUT.svg [OUTPUT.png]' \
+    '' \
+    'Validate an editable SVG source, render its PNG, fully decode every raster, and' \
+    'create temporary review images. OUTPUT defaults to INPUT with a .png suffix.' \
+    '' \
+    'Options:' \
+    '  --zoom FACTOR         PNG zoom factor (default: 2)' \
+    '  --preview-width PX    Review preview width (default: 980)' \
+    '  --crop-size PX        Maximum native crop width/height (default: 1900)' \
+    '  --crop-overlap PX     Native crop overlap (default: 200)' \
+    '  --review-dir DIR      Review output directory (default: a new temp directory)' \
+    '  --no-review-images    Do not create a preview or native crops' \
+    '  -h, --help            Show this help' \
+    '' \
+    'The input SVG remains the canonical editable source. The review directory must' \
+    'not already exist or contain the source or final PNG. Remove it after inspection.'
 }
 
 fail() {
@@ -248,6 +247,7 @@ cleanup() {
     return "$exit_status"
   fi
   cleanup_done=1
+  trap - EXIT INT TERM HUP
   reap_child
   [[ -z "$tmp_dir" ]] || rm -r "$tmp_dir" 2>/dev/null || true
   [[ -z "$publish_tmp" ]] || rm -f "$publish_tmp" 2>/dev/null || true

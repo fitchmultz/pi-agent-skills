@@ -53,3 +53,4 @@ if [[ -z ${workflows[*]:-} ]]; then
   exit 1
 fi
 run_owned "$actionlint_bin" -shellcheck "$shellcheck_bin" "${workflows[@]}"
+run_owned node test-support/check-workflow-pins.mjs "${workflows[@]}"

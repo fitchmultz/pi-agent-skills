@@ -344,12 +344,12 @@ async function measure(selector) {
  */
 function formatExceptionDetails(detailsValue) {
   const details = isRecord(detailsValue) ? detailsValue : undefined;
-  const exception = details && isRecord(details.exception) ? details.exception : undefined;
-  if (typeof exception?.description === "string") {
-    return exception.description;
+  const exception = details && isRecord(details["exception"]) ? details["exception"] : undefined;
+  if (typeof exception?.["description"] === "string") {
+    return exception["description"];
   }
-  if (typeof details?.text === "string") {
-    return details.text;
+  if (typeof details?.["text"] === "string") {
+    return details["text"];
   }
   return "Runtime exception";
 }
@@ -362,10 +362,10 @@ function formatConsoleArg(arg) {
   if (!isRecord(arg)) {
     return String(arg);
   }
-  if (typeof arg.description === "string") {
-    return arg.description;
+  if (typeof arg["description"] === "string") {
+    return arg["description"];
   }
-  const value = arg.value;
+  const value = arg["value"];
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
@@ -378,26 +378,26 @@ function formatConsoleArg(arg) {
  * @returns {string | undefined}
  */
 function pageError(method, params) {
-  if (method === "Network.loadingFailed" && params.blockedReason === "inspector") {
-    const requestType = typeof params.type === "string" ? params.type : "resource";
+  if (method === "Network.loadingFailed" && params["blockedReason"] === "inspector") {
+    const requestType = typeof params["type"] === "string" ? params["type"] : "resource";
     return `Blocked external ${requestType} request: diagrams must work offline`;
   }
   if (method === "Runtime.exceptionThrown") {
-    return formatExceptionDetails(params.exceptionDetails);
+    return formatExceptionDetails(params["exceptionDetails"]);
   }
   if (method === "Log.entryAdded") {
-    const entry = isRecord(params.entry) ? params.entry : undefined;
-    if (entry?.level === "error") {
-      const text = typeof entry.text === "string" ? entry.text : "";
-      const url = typeof entry.url === "string" ? entry.url : "";
+    const entry = isRecord(params["entry"]) ? params["entry"] : undefined;
+    if (entry?.["level"] === "error") {
+      const text = typeof entry["text"] === "string" ? entry["text"] : "";
+      const url = typeof entry["url"] === "string" ? entry["url"] : "";
       if (url.includes("/fonts/fonts.css")) {
         return `${text} ${url} (run render_html.mjs --embed-fonts to inline the bundled fonts for standalone HTML)`;
       }
       return `${text} ${url}`;
     }
   }
-  if (method === "Runtime.consoleAPICalled" && params.type === "error") {
-    const args = Array.isArray(params.args) ? params.args : [];
+  if (method === "Runtime.consoleAPICalled" && params["type"] === "error") {
+    const args = Array.isArray(params["args"]) ? params["args"] : [];
     return `console.error: ${args.map(formatConsoleArg).join(" ")}`;
   }
   return;
@@ -423,20 +423,20 @@ function parseCdpMessage(text) {
   }
   /** @type {CdpMessage} */
   const message = {};
-  if (typeof raw.id === "number") {
-    message.id = raw.id;
+  if (typeof raw["id"] === "number") {
+    message.id = raw["id"];
   }
-  if (isRecord(raw.result)) {
-    message.result = raw.result;
+  if (isRecord(raw["result"])) {
+    message.result = raw["result"];
   }
-  if (isRecord(raw.error)) {
-    message.error = typeof raw.error.message === "string" ? { message: raw.error.message } : {};
+  if (isRecord(raw["error"])) {
+    message.error = typeof raw["error"]["message"] === "string" ? { message: raw["error"]["message"] } : {};
   }
-  if (typeof raw.method === "string") {
-    message.method = raw.method;
+  if (typeof raw["method"] === "string") {
+    message.method = raw["method"];
   }
-  if (isRecord(raw.params)) {
-    message.params = raw.params;
+  if (isRecord(raw["params"])) {
+    message.params = raw["params"];
   }
   return message;
 }
@@ -507,11 +507,11 @@ async function withPage({ chrome, timeout, input, scale }, renderFn) {
     const rawTargets = await (await fetch(`http://${targetHost}/json/list`)).json();
     const targets = Array.isArray(rawTargets) ? rawTargets : [];
     /** @type {unknown} */
-    const page = targets.find((target) => isRecord(target) && target.type === "page");
-    if (!isRecord(page) || typeof page.webSocketDebuggerUrl !== "string") {
+    const page = targets.find((target) => isRecord(target) && target["type"] === "page");
+    if (!isRecord(page) || typeof page["webSocketDebuggerUrl"] !== "string") {
       throw new Error("Browser did not open a page target");
     }
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    const ws = new WebSocket(page["webSocketDebuggerUrl"]);
     socket = ws;
     ws.addEventListener("error", () => {
       abort("Browser connection failed");
@@ -571,8 +571,8 @@ async function withPage({ chrome, timeout, input, scale }, renderFn) {
     const loaded = Promise.withResolvers();
     loadWaiter.current = loaded;
     const navigation = await send("Page.navigate", { url: pathToFileURL(input).href });
-    if (typeof navigation.errorText === "string" && navigation.errorText.length > 0) {
-      throw new Error(navigation.errorText);
+    if (typeof navigation["errorText"] === "string" && navigation["errorText"].length > 0) {
+      throw new Error(navigation["errorText"]);
     }
     await loaded.promise;
     return renderFn(send);
@@ -710,11 +710,11 @@ async function render(opts, stage, send) {
     awaitPromise: true,
     returnByValue: true,
   });
-  if (isRecord(response.exceptionDetails)) {
-    throw new Error(formatExceptionDetails(response.exceptionDetails));
+  if (isRecord(response["exceptionDetails"])) {
+    throw new Error(formatExceptionDetails(response["exceptionDetails"]));
   }
-  const resultObj = isRecord(response.result) ? response.result : undefined;
-  const { x, y, width, height, overflow, overlaps } = parseMeasurement(resultObj?.value);
+  const resultObj = isRecord(response["result"]) ? response["result"] : undefined;
+  const { x, y, width, height, overflow, overlaps } = parseMeasurement(resultObj?.["value"]);
   if (x < 0 || y < 0) {
     throw new Error(
       `Canvas starts at negative page coordinates (${x}, ${y}); remove negative offsets so capture is not clipped at the top or left`,
@@ -738,10 +738,10 @@ async function render(opts, stage, send) {
    */
   async function capture(file, clip) {
     const screenshot = await send("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: true });
-    if (typeof screenshot.data !== "string") {
+    if (typeof screenshot["data"] !== "string") {
       throw new Error("Browser returned no screenshot data");
     }
-    const png = Buffer.from(screenshot.data, "base64");
+    const png = Buffer.from(screenshot["data"], "base64");
     writeFileSync(file, png);
     return { width: png.readUInt32BE(16), height: png.readUInt32BE(20), png };
   }

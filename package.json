@@ -23,15 +23,17 @@
     "test": "node --test \"test/*.test.mjs\"",
     "smoke": "node --test test/discovery.test.mjs",
     "lint": "oxlint --type-aware --deny-warnings .",
-    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.browser.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/diagram-creation/scripts/tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p roam/tsconfig.json",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.browser.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/diagram-creation/scripts/tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/dogfood/assets/tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p roam/tsconfig.json",
     "lint:shell": "bash test-support/lint-shell.sh",
     "lint:python": "bash test-support/lint-python.sh",
     "lint:workflows": "bash test-support/lint-workflows.sh",
     "format:check": "oxfmt --check .",
-    "check:static": "npm run lint && npm run typecheck && npm run format:check && npm run lint:shell && npm run lint:python && npm run lint:workflows && node test-support/run-lane.mjs static",
+    "check:size": "sh test-support/check-size.sh",
+    "check:waivers": "node test-support/check-waivers.mjs --probe",
+    "check:static": "npm run lint && npm run typecheck && npm run format:check && npm run lint:shell && npm run lint:python && npm run lint:workflows && npm run check:size && npm run check:waivers && node test-support/run-lane.mjs static",
     "check:runtime": "node test-support/run-lane.mjs runtime",
     "check:compat": "npm test",
-    "pack:check": "npm pack --dry-run",
+    "pack:check": "npm pack --dry-run --ignore-scripts",
     "eval:model": "node evals/run.mjs"
   },
   "devDependencies": {
@@ -39,19 +41,21 @@
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@earendil-works/pi-durable": "1.12.0",
     "@earendil-works/pi-roam": "1.12.0",
-    "@types/node": "24.19.5",
+    "@types/node": "26.6.12",
     "@typescript/native": "npm:typescript@7.1.2",
     "fast-xml-parser": "5.12.1",
     "filing-cabinet": "6.0.0",
     "iconv-lite": "0.7.3",
     "node-source-walk": "8.0.0",
-    "oxfmt": "0.84.0",
-    "oxlint": "1.99.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
     "precinct": "13.0.1",
     "remark-cli": "12.0.1",
     "remark-validate-links": "13.1.0",
+    "semver": "7.8.6",
     "tsrs": "7.1.0",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "yaml": "2.9.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.12.0"
@@ -62,8 +66,9 @@
     }
   },
   "overrides": {
-    "glob@>=10.0.0 <=14.0.5": "^14.0.6",
-    "minimatch@9": "^11.0.10"
+    "glob@>=10.0.0 <=14.0.5": "^14.0.9",
+    "minimatch@9": "^11.0.25",
+    "minimatch@>=11.0.0 <=11.0.24": "^11.0.25"
   },
   "engines": {
     "node": ">=24.22.3 <25 || >=26.13.1"

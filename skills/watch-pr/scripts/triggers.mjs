@@ -85,7 +85,7 @@ function branchMatches(filters, baseRef) {
     return true;
   }
   const include = "branches" in filters;
-  const patterns = strings(include ? filters.branches : filters["branches-ignore"], []);
+  const patterns = strings(include ? filters["branches"] : filters["branches-ignore"], []);
   if (patterns.length === 0 || patterns.some((pattern) => pattern.startsWith("!"))) {
     return null;
   }
@@ -142,7 +142,7 @@ function classifyPathsIgnore(filters, branch, { changedFiles, renamedFrom, pathL
  * @returns {WorkflowTriggerResult}
  */
 function classifyEvent(filters, baseRef, diff) {
-  if (!strings(filters.types, DEFAULT_TYPES).includes("synchronize")) {
+  if (!strings(filters["types"], DEFAULT_TYPES).includes("synchronize")) {
     return "never";
   }
   const branch = branchMatches(filters, baseRef);
@@ -165,7 +165,7 @@ function classifyEvent(filters, baseRef, diff) {
  * @returns {WorkflowTriggerResult}
  */
 function classifyPaths(filters, branch, { changedFiles, renamedFrom, pathLimit = DEFAULT_PATH_LIMIT }) {
-  const patterns = strings(filters.paths, []);
+  const patterns = strings(filters["paths"], []);
   if (changedFiles === undefined || patterns.length === 0) {
     return "filtered";
   }

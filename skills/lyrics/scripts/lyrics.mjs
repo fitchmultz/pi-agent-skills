@@ -44,29 +44,29 @@ function toRecord(value) {
   }
   /** @type {LyricRecord} */
   const record = {};
-  if (typeof value.id === "number" || typeof value.id === "string") {
-    record.id = value.id;
+  if (typeof value["id"] === "number" || typeof value["id"] === "string") {
+    record.id = value["id"];
   }
-  if (typeof value.trackName === "string") {
-    record.trackName = cleanTrackName(value.trackName);
+  if (typeof value["trackName"] === "string") {
+    record.trackName = cleanTrackName(value["trackName"]);
   }
-  if (typeof value.artistName === "string") {
-    record.artistName = value.artistName;
+  if (typeof value["artistName"] === "string") {
+    record.artistName = value["artistName"];
   }
-  if (typeof value.albumName === "string" || value.albumName === null) {
-    record.albumName = value.albumName;
+  if (typeof value["albumName"] === "string" || value["albumName"] === null) {
+    record.albumName = value["albumName"];
   }
-  if (typeof value.duration === "number" || value.duration === null) {
-    record.duration = value.duration;
+  if (typeof value["duration"] === "number" || value["duration"] === null) {
+    record.duration = value["duration"];
   }
-  if (typeof value.instrumental === "boolean") {
-    record.instrumental = value.instrumental;
+  if (typeof value["instrumental"] === "boolean") {
+    record.instrumental = value["instrumental"];
   }
-  if (typeof value.plainLyrics === "string" || value.plainLyrics === null) {
-    record.plainLyrics = value.plainLyrics;
+  if (typeof value["plainLyrics"] === "string" || value["plainLyrics"] === null) {
+    record.plainLyrics = value["plainLyrics"];
   }
-  if (typeof value.syncedLyrics === "string" || value.syncedLyrics === null) {
-    record.syncedLyrics = value.syncedLyrics;
+  if (typeof value["syncedLyrics"] === "string" || value["syncedLyrics"] === null) {
+    record.syncedLyrics = value["syncedLyrics"];
   }
   return record;
 }

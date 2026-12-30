@@ -81,11 +81,11 @@ function errorMessage(error) {
  * @returns {string}
  */
 export function configPath(env = process.env) {
-  if (env.WATCH_PR_CONFIG !== undefined && env.WATCH_PR_CONFIG.length > 0) {
-    return env.WATCH_PR_CONFIG;
+  if (env["WATCH_PR_CONFIG"] !== undefined && env["WATCH_PR_CONFIG"].length > 0) {
+    return env["WATCH_PR_CONFIG"];
   }
-  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
-  const agent = env.PI_CODING_AGENT_DIR;
+  const home = (process.platform === "win32" ? env["USERPROFILE"] : env["HOME"]) ?? homedir();
+  const agent = env["PI_CODING_AGENT_DIR"];
   if (agent !== undefined && agent.length > 0) {
     if (agent === "~" || agent.startsWith("~/")) {
       return join(home, agent.slice(2), "watch-pr.json");
@@ -96,7 +96,7 @@ export function configPath(env = process.env) {
   if (existsSync(standard)) {
     return standard;
   }
-  const xdg = env.XDG_CONFIG_HOME;
+  const xdg = env["XDG_CONFIG_HOME"];
   const roam = join(xdg !== undefined && xdg.length > 0 ? xdg : join(home, ".config"), "pi", "watch-pr.json");
   return existsSync(roam) ? roam : standard;
 }
@@ -120,7 +120,7 @@ function parseTimeout(path, where, value) {
   if (!("timeoutSeconds" in value)) {
     return;
   }
-  const raw = value.timeoutSeconds;
+  const raw = value["timeoutSeconds"];
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) {
     fail(path, `${where}.timeoutSeconds must be a positive integer`);
   }
@@ -216,7 +216,7 @@ function parseOptionalChecks(path, scope, value) {
   if (!("optionalChecks" in value)) {
     return [];
   }
-  const rawOptional = value.optionalChecks;
+  const rawOptional = value["optionalChecks"];
   if (!Array.isArray(rawOptional) || rawOptional.some((item) => typeof item !== "string" || item.length === 0)) {
     fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
   }
@@ -253,21 +253,22 @@ function parseScopeSettings(path, scope, value) {
       fail(path, `"${scope}" has the unknown key "${key}"`);
     }
   }
-  if ("gh" in value && (typeof value.gh !== "string" || value.gh.length === 0)) {
+  if ("gh" in value && (typeof value["gh"] !== "string" || value["gh"].length === 0)) {
     fail(path, `"${scope}".gh must be a non-empty string`);
   }
-  if ("reviewers" in value && !Array.isArray(value.reviewers)) {
+  if ("reviewers" in value && !Array.isArray(value["reviewers"])) {
     fail(path, `"${scope}".reviewers must be a list`);
   }
-  if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
+  if ("mergeWithoutApproval" in value && typeof value["mergeWithoutApproval"] !== "boolean") {
     fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
   }
   const optionalChecks = parseOptionalChecks(path, scope, value);
-  const rawReviewers = Array.isArray(value.reviewers) ? value.reviewers : [];
+  const rawReviewers = Array.isArray(value["reviewers"]) ? value["reviewers"] : [];
   return {
-    gh: typeof value.gh === "string" ? value.gh : undefined,
-    summaryBot: parseSummaryBot(path, scope, value.summaryBot),
-    mergeWithoutApproval: typeof value.mergeWithoutApproval === "boolean" ? value.mergeWithoutApproval : undefined,
+    gh: typeof value["gh"] === "string" ? value["gh"] : undefined,
+    summaryBot: parseSummaryBot(path, scope, value["summaryBot"]),
+    mergeWithoutApproval:
+      typeof value["mergeWithoutApproval"] === "boolean" ? value["mergeWithoutApproval"] : undefined,
     timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
     optionalChecks,
     reviewers: rawReviewers.map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
@@ -291,7 +292,7 @@ export function loadConfig(path) {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    if (isRecord(error) && error.code === "ENOENT") {
+    if (isRecord(error) && error["code"] === "ENOENT") {
       return new Map();
     }
     throw new ConfigError(`${path}: ${errorMessage(error)}`);
@@ -348,7 +349,7 @@ export function settingsFor(scopes, owner, repo) {
  * @returns {{ executable: string, source: string }}
  */
 export function resolveGitHubCli(settings, { env = process.env, settingsPath = configPath(env) } = {}) {
-  const envGh = env.WATCH_PR_GH;
+  const envGh = env["WATCH_PR_GH"];
   const hasEnvGh = envGh !== undefined && envGh.length > 0;
   const hasSettingsGh = settings.gh !== null && settings.gh.length > 0;
   let executable = "gh";

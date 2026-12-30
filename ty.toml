@@ -1,10 +1,20 @@
 [analysis]
 respect-type-ignore-comments = false
 
+[environment]
+python-version = "3.12"
+
 [rules]
 blanket-ignore-comment = "error"
-unused-ignore-comment = "error"
-missing-type-argument = "error"
+division-by-zero = "error"
 disjoint-cast = "error"
+missing-type-argument = "error"
+non-exhaustive-match = "error"
+possibly-unresolved-reference = "error"
+redundant-cast = "warn"
+renamed-rule-in-ignore-comment = "warn"
 unsound-return = "error"
 unsound-yield = "error"
+unused-coroutine = "error"
+unused-ignore-comment = "error"
+unsound-assignment = "ignore"

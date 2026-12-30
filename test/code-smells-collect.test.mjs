@@ -175,13 +175,13 @@ function expectBoolean(value, label) {
 function parseCollectFunction(value) {
   const row = expectRecord(value, "function");
   return {
-    name: expectString(row.name, "function.name"),
-    start_line: expectNumber(row.start_line, "function.start_line"),
-    end_line: expectNumber(row.end_line, "function.end_line"),
-    cyclomatic_complexity: expectNumber(row.cyclomatic_complexity, "function.cyclomatic_complexity"),
-    parameters: expectArray(row.parameters, "function.parameters").map((item) => expectString(item, "parameter")),
-    parameter_count: expectNumber(row.parameter_count, "function.parameter_count"),
-    nloc: expectNumber(row.nloc, "function.nloc"),
+    name: expectString(row["name"], "function.name"),
+    start_line: expectNumber(row["start_line"], "function.start_line"),
+    end_line: expectNumber(row["end_line"], "function.end_line"),
+    cyclomatic_complexity: expectNumber(row["cyclomatic_complexity"], "function.cyclomatic_complexity"),
+    parameters: expectArray(row["parameters"], "function.parameters").map((item) => expectString(item, "parameter")),
+    parameter_count: expectNumber(row["parameter_count"], "function.parameter_count"),
+    nloc: expectNumber(row["nloc"], "function.nloc"),
   };
 }
 
@@ -193,17 +193,17 @@ function parseCollectFile(value) {
   const row = expectRecord(value, "file");
   /** @type {CollectFile} */
   const file = {
-    path: expectString(row.path, "file.path"),
-    status: expectString(row.status, "file.status"),
-    sha256: expectNullableString(row.sha256, "file.sha256"),
-    parser: expectNullableString(row.parser, "file.parser"),
-    bytes: expectNullableNumber(row.bytes, "file.bytes"),
-    lines: expectNullableNumber(row.lines, "file.lines"),
-    nloc: expectNullableNumber(row.nloc, "file.nloc"),
-    functions: expectArray(row.functions, "file.functions").map(parseCollectFunction),
+    path: expectString(row["path"], "file.path"),
+    status: expectString(row["status"], "file.status"),
+    sha256: expectNullableString(row["sha256"], "file.sha256"),
+    parser: expectNullableString(row["parser"], "file.parser"),
+    bytes: expectNullableNumber(row["bytes"], "file.bytes"),
+    lines: expectNullableNumber(row["lines"], "file.lines"),
+    nloc: expectNullableNumber(row["nloc"], "file.nloc"),
+    functions: expectArray(row["functions"], "file.functions").map(parseCollectFunction),
   };
-  if (row.error !== undefined) {
-    file.error = expectString(row.error, "file.error");
+  if (row["error"] !== undefined) {
+    file.error = expectString(row["error"], "file.error");
   }
   return file;
 }
@@ -214,35 +214,35 @@ function parseCollectFile(value) {
  */
 function parseEvidence(raw) {
   const record = expectRecord(raw, "evidence");
-  const coverage = expectRecord(record.coverage, "evidence.coverage");
-  const rawStatuses = expectRecord(coverage.statuses, "evidence.coverage.statuses");
+  const coverage = expectRecord(record["coverage"], "evidence.coverage");
+  const rawStatuses = expectRecord(coverage["statuses"], "evidence.coverage.statuses");
   /** @type {Record<string, number>} */
   const statuses = {};
   for (const [key, value] of Object.entries(rawStatuses)) {
     statuses[key] = expectNumber(value, `evidence.coverage.statuses.${key}`);
   }
   return {
-    root: expectString(record.root, "evidence.root"),
-    scopes: expectArray(record.scopes, "evidence.scopes").map((item) => expectString(item, "scope")),
-    inventory: expectString(record.inventory, "evidence.inventory"),
-    files: expectArray(record.files, "evidence.files").map(parseCollectFile),
-    exclusions: expectArray(record.exclusions, "evidence.exclusions").map((item) => {
+    root: expectString(record["root"], "evidence.root"),
+    scopes: expectArray(record["scopes"], "evidence.scopes").map((item) => expectString(item, "scope")),
+    inventory: expectString(record["inventory"], "evidence.inventory"),
+    files: expectArray(record["files"], "evidence.files").map(parseCollectFile),
+    exclusions: expectArray(record["exclusions"], "evidence.exclusions").map((item) => {
       const entry = expectRecord(item, "exclusion");
       return {
-        path: expectString(entry.path, "exclusion.path"),
-        reason: expectString(entry.reason, "exclusion.reason"),
+        path: expectString(entry["path"], "exclusion.path"),
+        reason: expectString(entry["reason"], "exclusion.reason"),
       };
     }),
-    inventory_errors: expectArray(record.inventory_errors, "evidence.inventory_errors").map((item) => {
+    inventory_errors: expectArray(record["inventory_errors"], "evidence.inventory_errors").map((item) => {
       const entry = expectRecord(item, "inventory_error");
       return {
-        path: expectString(entry.path, "inventory_error.path"),
-        error: expectString(entry.error, "inventory_error.error"),
+        path: expectString(entry["path"], "inventory_error.path"),
+        error: expectString(entry["error"], "inventory_error.error"),
       };
     }),
     coverage: {
-      inventory_complete: expectBoolean(coverage.inventory_complete, "evidence.coverage.inventory_complete"),
-      functions: expectNumber(coverage.functions, "evidence.coverage.functions"),
+      inventory_complete: expectBoolean(coverage["inventory_complete"], "evidence.coverage.inventory_complete"),
+      functions: expectNumber(coverage["functions"], "evidence.coverage.functions"),
       statuses,
     },
   };
@@ -386,7 +386,7 @@ await test("Git inventory uses current bytes, retains ignored tracked files and 
   assert.ok(evidence.exclusions.some(({ path: name, reason }) => name === ".git" && reason === "git_metadata"));
   assert.equal(evidence.coverage.inventory_complete, true);
   assert.equal(evidence.coverage.functions, 5);
-  assert.equal(evidence.coverage.statuses.analyzed, 4);
+  assert.equal(evidence.coverage.statuses["analyzed"], 4);
   assert.equal(readFileSync(path.join(f.root, "src/current.py"), "utf8"), current);
 });
 
@@ -490,7 +490,7 @@ await test("collection retains all simple functions and files, including a large
   );
   assert.ok(source.functions.every(({ cyclomatic_complexity: ccn }) => ccn === 1));
   assert.equal(evidence.coverage.functions, 1352);
-  assert.equal(evidence.coverage.statuses.analyzed, 152);
+  assert.equal(evidence.coverage.statuses["analyzed"], 152);
 });
 
 await test("invalid scopes and unsafe evidence paths fail without replacing existing data", (t) => {
@@ -616,7 +616,7 @@ await test(
       assert.equal(failure.status, "unreadable");
       assert.match(expectString(failure.error, "failure.error"), /Permission denied/);
       assert.equal(failure.sha256, null);
-      assert.equal(evidence.coverage.statuses.unreadable, 1);
+      assert.equal(evidence.coverage.statuses["unreadable"], 1);
       assert.equal(evidence.coverage.functions, 1);
       assert.equal(evidence.coverage.inventory_complete, false);
       assert.equal(evidence.inventory_errors.length, 1);

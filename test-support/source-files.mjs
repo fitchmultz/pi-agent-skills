@@ -44,7 +44,7 @@ export function compareStrings(a, b) {
 export function packAndExtract(temp) {
   // Real consumer-shaped pack, no host devDependencies inside it.
   // npm 11 returns an array; npm 12 keys the same records by package name.
-  const npmCli = process.env.npm_execpath;
+  const npmCli = process.env["npm_execpath"];
   const hasNpmCli = npmCli !== undefined && npmCli.length > 0;
   if (process.platform === "win32" && !hasNpmCli) {
     throw new Error("Run discovery tests through npm (for example, npm test) on Windows so npm_execpath is set.");
@@ -60,14 +60,14 @@ export function packAndExtract(temp) {
     packed = Object.values(rawPack)[0];
   }
   assert.ok(
-    isRecord(packed) && typeof packed.filename === "string" && Array.isArray(packed.files),
+    isRecord(packed) && typeof packed["filename"] === "string" && Array.isArray(packed["files"]),
     "npm pack --json entry must include filename and files",
   );
-  execFileSync("tar", ["-xzf", join(temp, packed.filename), "-C", temp]);
+  execFileSync("tar", ["-xzf", join(temp, packed["filename"]), "-C", temp]);
   return new Set(
-    packed.files.map((entry) => {
-      assert.ok(isRecord(entry) && typeof entry.path === "string", "packed file entry must include string path");
-      return entry.path;
+    packed["files"].map((entry) => {
+      assert.ok(isRecord(entry) && typeof entry["path"] === "string", "packed file entry must include string path");
+      return entry["path"];
     }),
   );
 }
@@ -104,13 +104,16 @@ export function assertSkillsCatalog(text, skillsDir) {
   assert.ok(xml !== undefined, "Expected a model-visible skills catalog");
   /** @type {unknown} */
   const catalog = new XMLParser().parse(xml);
-  assert.ok(isRecord(catalog) && isRecord(catalog.available_skills) && Array.isArray(catalog.available_skills.skill));
+  assert.ok(
+    isRecord(catalog) && isRecord(catalog["available_skills"]) && Array.isArray(catalog["available_skills"]["skill"]),
+  );
   const names = skillNames(join(root, "skills")).filter((name) => !MANUAL_ONLY_SKILLS.includes(name));
-  const listed = catalog.available_skills.skill.map((entry) => {
-    assert.ok(isRecord(entry) && typeof entry.name === "string");
-    const expected = typeof skillsDir === "string" ? join(skillsDir, entry.name, "SKILL.md") : skillsDir(entry.name);
-    assert.equal(entry.location, expected);
-    return entry.name;
+  const listed = catalog["available_skills"]["skill"].map((entry) => {
+    assert.ok(isRecord(entry) && typeof entry["name"] === "string");
+    const expected =
+      typeof skillsDir === "string" ? join(skillsDir, entry["name"], "SKILL.md") : skillsDir(entry["name"]);
+    assert.equal(entry["location"], expected);
+    return entry["name"];
   });
   assert.deepEqual(
     listed.sort((a, b) => a.localeCompare(b)),

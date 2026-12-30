@@ -337,11 +337,11 @@ function validateParseFlags(values, positionals) {
   if (positionals.length > 1) {
     throw new UsageError("name at most one pull request");
   }
-  if (positionals.length > 0 && values.pr !== undefined) {
+  if (positionals.length > 0 && values["pr"] !== undefined) {
     throw new UsageError("name the pull request once");
   }
-  const replyId = validateOptionalId(values.reply, "--reply");
-  const resolveId = validateOptionalId(values.resolve, "--resolve");
+  const replyId = validateOptionalId(values["reply"], "--reply");
+  const resolveId = validateOptionalId(values["resolve"], "--resolve");
   const bodyFile = values["body-file"];
   if (replyId !== null && (typeof bodyFile !== "string" || bodyFile.length === 0)) {
     throw new UsageError("--reply requires --body-file <path>");
@@ -403,13 +403,13 @@ function assertValidGroupFlags(groupCount, singleCount, hasPatch, hasTarget) {
  * @returns {boolean}
  */
 function validateActionCombo(values, replyId, resolveId, target) {
-  const hasBatch = values.batch !== undefined;
+  const hasBatch = values["batch"] !== undefined;
   const hasPatch = values["patch-body"] !== undefined;
   const hasGroup = hasBatch || hasPatch;
-  const hasSingle = replyId !== null || resolveId !== null || values.list === true || values.all === true;
+  const hasSingle = replyId !== null || resolveId !== null || values["list"] === true || values["all"] === true;
   assertValidGroupFlags(Number(hasBatch) + Number(hasPatch), Number(hasSingle), hasPatch, target !== undefined);
   const hasMutation = replyId !== null || resolveId !== null || hasGroup;
-  const doList = values.list === true || (!hasMutation && target !== undefined);
+  const doList = values["list"] === true || (!hasMutation && target !== undefined);
   if (!doList && !hasMutation) {
     throw new UsageError("specify a pull request or an action: --reply, --resolve, --batch, or --patch-body");
   }
@@ -469,8 +469,8 @@ async function replyToThread(client, threadId, body) {
     throw new QueryError(`GitHub returned no comment when replying to thread ${threadId}`);
   }
   return {
-    id: typeof comment.id === "string" ? comment.id : null,
-    url: typeof comment.url === "string" ? comment.url : null,
+    id: typeof comment["id"] === "string" ? comment["id"] : null,
+    url: typeof comment["url"] === "string" ? comment["url"] : null,
   };
 }
 
@@ -485,14 +485,14 @@ async function resolveThread(client, targetId, inline) {
   if (!inline) {
     const result = await client.graphql(MINIMIZE_MUTATION, { subjectId: targetId }, { cliOnly: true });
     const comment = nestedRecord(result, ["data", "minimizeComment", "minimizedComment"]);
-    if (comment?.isMinimized !== true) {
+    if (comment?.["isMinimized"] !== true) {
       throw new QueryError(`GitHub did not confirm minimizing comment ${targetId}`);
     }
     return comment;
   }
   const result = await client.graphql(RESOLVE_MUTATION, { threadId: targetId }, { cliOnly: true });
   const thread = nestedRecord(result, ["data", "resolveReviewThread", "thread"]);
-  if (thread?.id !== targetId || thread.isResolved !== true) {
+  if (thread?.["id"] !== targetId || thread["isResolved"] !== true) {
     throw new QueryError(`GitHub did not confirm resolution of thread ${targetId}`);
   }
   return thread;
@@ -530,23 +530,23 @@ async function patchBody(client, pr, edits) {
   const result = await client.graphql(PR_BODY, pr);
   const current = nestedRecord(result, ["data", "repository", "pullRequest"]);
   if (
-    typeof current?.id !== "string" ||
-    current.id.length === 0 ||
-    (current.body !== null && typeof current.body !== "string")
+    typeof current?.["id"] !== "string" ||
+    current["id"].length === 0 ||
+    (current["body"] !== null && typeof current["body"] !== "string")
   ) {
     throw new QueryError("GitHub returned no pull request description");
   }
-  const url = typeof current.url === "string" && current.url.length > 0 ? current.url : null;
-  const original = current.body ?? "";
+  const url = typeof current["url"] === "string" && current["url"].length > 0 ? current["url"] : null;
+  const original = current["body"] ?? "";
   const body = applyBodyEdits(original, edits);
   if (body === original) {
     return { changed: false, url };
   }
   const updated = await client.json(["api", "graphql", "--input", "-"], {
-    input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
+    input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current["id"], body } }),
     allowAuthRetry: false,
   });
-  if (nestedRecord(updated, ["data", "updatePullRequest", "pullRequest"])?.body !== body) {
+  if (nestedRecord(updated, ["data", "updatePullRequest", "pullRequest"])?.["body"] !== body) {
     throw new QueryError("GitHub did not confirm the new PR description; inspect it before retrying");
   }
   return { changed: true, url };
@@ -560,7 +560,7 @@ function nodeIdList(raw) {
   if (!Array.isArray(raw)) {
     return [];
   }
-  return raw.filter(isRecord).map((entry) => (typeof entry.id === "string" ? { id: entry.id } : {}));
+  return raw.filter(isRecord).map((entry) => (typeof entry["id"] === "string" ? { id: entry["id"] } : {}));
 }
 
 /**
@@ -582,12 +582,12 @@ async function dispositionTarget(client, id, options, answer) {
   }
   const target = nestedRecord(result, ["data", "node"]);
   const pullRequest = nestedRecord(target, ["pullRequest"]);
-  const nameWithOwner = nestedRecord(pullRequest, ["repository"])?.nameWithOwner;
+  const nameWithOwner = nestedRecord(pullRequest, ["repository"])?.["nameWithOwner"];
   const repo = `${options.repo.owner}/${options.repo.repo}`.toLowerCase();
   if (
     typeof nameWithOwner !== "string" ||
     nameWithOwner.toLowerCase() !== repo ||
-    (options.pr !== null && pullRequest?.number !== options.pr.number) ||
+    (options.pr !== null && pullRequest?.["number"] !== options.pr.number) ||
     !target
   ) {
     throw new DispositionRefusal(`${id} is not on the selected ${options.pr !== null ? "pull request" : "repository"}`);
@@ -606,8 +606,8 @@ async function checkBatchPrecondition(client, item, options, answer) {
   const { id, expectedLatestCommentId, inline } = item;
   const resolvingThread = inline && item.resolve === true;
   const target = await dispositionTarget(client, id, options, answer);
-  const latestId = nodeIdList(nestedRecord(target, ["latest"])?.nodes).at(-1)?.id;
-  const rootId = nodeIdList(nestedRecord(target, ["root"])?.nodes)[0]?.id;
+  const latestId = nodeIdList(nestedRecord(target, ["latest"])?.["nodes"]).at(-1)?.id;
+  const rootId = nodeIdList(nestedRecord(target, ["root"])?.["nodes"])[0]?.id;
   if (answer && !summaryThreadMatches(target, answer)) {
     throw new DispositionRefusal("PR head or thread changed while summarizing; inspect it before resolving");
   }
@@ -683,7 +683,7 @@ async function executeBatchItem(client, item, options, receipt, answer) {
  * @param {string | null} reply
  */
 function checkReply(target, previous, reply) {
-  const nodes = nodeIdList(nestedRecord(target, ["latest"])?.nodes);
+  const nodes = nodeIdList(nestedRecord(target, ["latest"])?.["nodes"]);
   if (reply === null || nodes.at(-2)?.id !== previous || nodes.at(-1)?.id !== reply) {
     throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
   }
@@ -900,12 +900,12 @@ async function applyThreadActions(client, options, body, confirmation) {
   let resolveInline = false;
   for (const id of new Set([options.replyId, options.resolveId].filter((value) => value !== null))) {
     const target = await dispositionTarget(client, id, options);
-    const inline = target.__typename === "PullRequestReviewThread";
+    const inline = target["__typename"] === "PullRequestReviewThread";
     if (id === options.replyId && !inline) {
       throw new DispositionRefusal(`${id} is not a review thread`);
     }
     if (id === options.resolveId) {
-      if (!inline && target.__typename !== "IssueComment") {
+      if (!inline && target["__typename"] !== "IssueComment") {
         throw new DispositionRefusal(`${id} is not a review thread or PR comment`);
       }
       resolveInline = inline;

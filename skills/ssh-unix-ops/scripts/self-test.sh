@@ -55,6 +55,7 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$SCRIPT_DIR/ssh-unix-ops.py"
+SETUP_TEMPLATE="$(cd -- "$SCRIPT_DIR/.." && pwd)/tests/remote-fixture-setup.sh"
 REMOTE_TMP_ROOT="/tmp"
 REMOTE_WORKDIR_CREATED=0
 REMOTE_CLEANED=0
@@ -96,6 +97,7 @@ cleanup() {
     return "$exit_status"
   fi
   cleanup_done=1
+  trap - EXIT INT TERM
   reap_child
   if ((REMOTE_CLEANED == 0)) && ((REMOTE_WORKDIR_CREATED == 0)) && [[ -n "$ALLOC_OUT" && -f "$ALLOC_OUT" ]]; then
     created_from_alloc="$(tr -d '\r' <"$ALLOC_OUT" | tail -n 1 || true)"
@@ -229,28 +231,7 @@ grep -Fq 'BatchMode=yes' "$DOCTOR_VERBOSE_ERR"
 {
   printf 'target=%q\n' "$WORKDIR"
   printf 'precreated=%d\n' "$REMOTE_WORKDIR_CREATED"
-  cat <<'REMOTE'
-if [ "$precreated" -eq 0 ]; then
-  mkdir -p "$(dirname "$target")"
-  if ! mkdir "$target" 2>/dev/null; then
-    if [ ! -d "$target" ]; then
-      exit 1
-    fi
-    target="$(mktemp -d "$target/run.XXXXXX")"
-  fi
-elif [ ! -d "$target" ]; then
-  exit 1
-fi
-printf 'workdir=%s\n' "$target"
-cat > "$target/config.env" <<'EOF'
-PORT=3000
-LOG_LEVEL=info
-EOF
-printf 'remote-real\n' > "$target/real.txt"
-rm -f -- "$target/real-link.txt" "$target/pipe.fifo" "$target/payload-link.bin"
-ln -s "real.txt" "$target/real-link.txt"
-mkfifo "$target/pipe.fifo"
-REMOTE
+  cat "$SETUP_TEMPLATE"
 } >"$SETUP_SCRIPT"
 run_owned python3 "$HELPER" exec --host "$HOST" --cwd / <"$SETUP_SCRIPT" >"$SETUP_LOG"
 created_workdir="$(awk -F= '/^workdir=/{sub(/^workdir=/,""); print; exit}' "$SETUP_LOG" || true)"

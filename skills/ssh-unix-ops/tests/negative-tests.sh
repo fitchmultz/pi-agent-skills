@@ -60,6 +60,7 @@ cleanup() {
     return "$exit_status"
   fi
   cleanup_done=1
+  trap - EXIT INT TERM
   reap_child
   if [[ -n "$TMPDIR_LOCAL" ]]; then
     rm -rf -- "$TMPDIR_LOCAL"

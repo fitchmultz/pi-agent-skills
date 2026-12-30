@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 
 let offset = 0;
 const baseDateMs = Date.now();
-const logPath = process.env.WATCH_PR_SLEEP_LOG;
+const logPath = process.env["WATCH_PR_SLEEP_LOG"];
 
 performance.now = () => offset;
 Date.now = () => baseDateMs + offset;

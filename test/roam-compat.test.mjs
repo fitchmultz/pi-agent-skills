@@ -13,7 +13,7 @@ import {
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import test from "node:test";
+import { after, test as nodeTest } from "node:test";
 import { pathToFileURL } from "node:url";
 import { discoverBundledSkills } from "../durable/index.mjs";
 import {
@@ -25,7 +25,7 @@ import {
 } from "../test-support/source-files.mjs";
 import { hostImports, identifyHost, packageDir } from "../test-support/verify-6cell-matrix.mjs";
 
-const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? packageDir("@earendil-works/pi-roam"));
+const roamDir = realpathSync(process.env["PI_ROAM_PACKAGE_DIR"] ?? packageDir("@earendil-works/pi-roam"));
 const { host, version: roamVersion } = identifyHost(roamDir, "roam");
 const roamPkgUrl = pathToFileURL(join(roamDir, "package.json")).href;
 const chordPrefix = `${pathToFileURL(packageDir("@earendil-works/chord", join(roamDir, "package.json"))).href}/`;
@@ -39,7 +39,7 @@ const chordWsHook = registerHooks({
         specifier === "ws" &&
         context.parentURL?.startsWith(chordPrefix) === true &&
         isRecord(error) &&
-        error.code === "ERR_MODULE_NOT_FOUND"
+        error["code"] === "ERR_MODULE_NOT_FOUND"
       ) {
         return next(specifier, { ...context, parentURL: roamPkgUrl });
       }
@@ -47,7 +47,7 @@ const chordWsHook = registerHooks({
     }
   },
 });
-test.after(() => chordWsHook.deregister());
+after(() => chordWsHook.deregister());
 const hook = hostImports(roamDir, import.meta.url);
 await import("@earendil-works/pi-roam/v1/testing/register");
 const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
@@ -66,7 +66,8 @@ if (host === "fork") {
   assert.equal(hasPluginSkills, true, "Fitch Pi Roam must provide PluginSkills");
 }
 
-using workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
+const workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
+after(() => workspace.remove());
 const home = join(workspace.path, "home");
 const folder = join(workspace.path, "project");
 const target = join(home, ".config", "pi", "skills");
@@ -149,7 +150,7 @@ function mentionWorker(held) {
   return worker;
 }
 
-await test("the packed Roam export supplies the full bundle without a Roam peer installed", (t) => {
+nodeTest("the packed Roam export supplies the full bundle without a Roam peer installed", (t) => {
   t.diagnostic(JSON.stringify({ host, roamDir, roamVersion }));
   assert.equal(BUNDLED_SKILLS_DIR, join(packed, "skills"));
   assert.deepEqual(
@@ -157,13 +158,13 @@ await test("the packed Roam export supplies the full bundle without a Roam peer 
     skillNames(resolve(import.meta.dirname, "../skills")),
   );
   const files = bundle.flatMap((skill) => skill.files ?? []);
-  assert.equal(files.length, 94);
+  assert.equal(files.length, 113);
   assert.equal(files.filter(({ content }) => content instanceof Uint8Array).length, 8);
 });
 
 if (!hasPluginSkills) {
   for (const kind of /** @type {const} */ (["server", "worker"])) {
-    await test(`Roam without PluginSkills loads the packed ${kind} facet as a no-op`, async () => {
+    nodeTest(`Roam without PluginSkills loads the packed ${kind} facet as a no-op`, async () => {
       // testPlugin runs Chord's discoverPlugins, buildFacet, evaluateFacet, and
       // host.load with Roam's actual API, platform, and per-process modules.
       const facet = kind === "server" ? { kind } : { kind, session: ids.session("compat") };
@@ -178,7 +179,7 @@ if (!hasPluginSkills) {
     });
   }
 } else {
-  await test("Roam serves the packed plugin to the picker, prompt, and mentions without installing skills", async (t) => {
+  nodeTest("Roam serves the packed plugin to the picker, prompt, and mentions without installing skills", async (t) => {
     await exercisePlugin(t);
   });
 }
@@ -197,11 +198,11 @@ if (!hasPluginSkills) {
  * @returns {asserts api is PluginApi}
  */
 function checkPluginExports(api) {
-  assert.equal(typeof api.checkPluginRepository, "function");
-  assert.equal(typeof api.harnessBuiltIns, "function");
+  assert.equal(typeof api["checkPluginRepository"], "function");
+  assert.equal(typeof api["harnessBuiltIns"], "function");
   for (const key of ["SkillsList", "BundledSkills", "SkillMention"]) {
     const value = api[key];
-    assert.ok(isRecord(value) && typeof value.name === "string", `Missing Roam export: ${key}`);
+    assert.ok(isRecord(value) && typeof value["name"] === "string", `Missing Roam export: ${key}`);
   }
 }
 
@@ -291,10 +292,10 @@ async function exercisePlugin(t) {
   /** @param {unknown} member */
   function assertHints(member) {
     assert.ok(isRecord(member));
-    assert.deepEqual(member.value, hints);
+    assert.deepEqual(member["value"], hints);
   }
-  assertHints(list.bundled);
-  assertHints(worker.skills);
+  assertHints(list["bundled"]);
+  assertHints(worker["skills"]);
 
   const active = await harness.host.get(SkillsKind.contract, { workspace: harness.workspace, thing }, context);
   cleanup.defer(() => active.release());
@@ -394,7 +395,7 @@ function checkMaterialized(uploads) {
   return paths;
 }
 
-await test("the packaged installer's default target makes all skills available on Roam's execution machine", async () => {
+nodeTest("the packaged installer's default target makes all skills available on Roam's execution machine", async () => {
   const codingAgentSkill = join(agent, "skills", "coding-agent-only", "SKILL.md");
   mkdirSync(dirname(codingAgentSkill), { recursive: true });
   writeFileSync(codingAgentSkill, "---\nname: coding-agent-only\ndescription: Not a Roam skill\n---\n");

@@ -17,12 +17,12 @@ await test("the Roam plugin manifest matches the package that ships it", () => {
   const pkg = parseJson(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const plugin = parseJson(readFileSync(new URL("../roam/plugin.json", import.meta.url), "utf8"));
   assert.ok(isRecord(pkg));
-  assert.deepEqual(pkg.chord, { plugins: ["roam"] });
+  assert.deepEqual(pkg["chord"], { plugins: ["roam"] });
   assert.deepEqual(plugin, {
     name: "fitchmultz.skills",
     title: "Pi Agent Skills",
-    version: pkg.version,
-    description: pkg.description,
+    version: pkg["version"],
+    description: pkg["description"],
   });
 });
 
@@ -59,7 +59,7 @@ await test("the public Roam bundle preserves every skill, text companion, and bi
       companions++;
     }
   }
-  assert.equal(companions, 94);
+  assert.equal(companions, 113);
   assert.equal(fonts, 8);
 });
 

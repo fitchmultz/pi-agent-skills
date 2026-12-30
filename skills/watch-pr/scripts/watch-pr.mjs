@@ -201,16 +201,16 @@ async function resolveShaOption(rawSha, env) {
  * @returns {string[]}
  */
 function parseWatchTargets(values, positionals) {
-  if (positionals.length > 1 && values.once !== true) {
+  if (positionals.length > 1 && values["once"] !== true) {
     throw new UsageError("name one pull request when polling; multiple PRs require --once");
   }
-  if (values.json === true && values.once !== true) {
+  if (values["json"] === true && values["once"] !== true) {
     throw new UsageError("--json requires --once");
   }
-  if (positionals.length > 0 && values.pr !== undefined) {
+  if (positionals.length > 0 && values["pr"] !== undefined) {
     throw new UsageError("name the pull request once");
   }
-  const targets = typeof values.pr === "string" ? [values.pr] : [...positionals];
+  const targets = typeof values["pr"] === "string" ? [values["pr"]] : [...positionals];
   if (targets.length === 0) {
     throw new UsageError("name the pull request: a number or a URL");
   }
@@ -667,7 +667,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
    * @returns {WatchResult}
    */
   function queryBlocked(exitCode, reason) {
-    const envHost = (env.GH_HOST ?? "").trim();
+    const envHost = (env["GH_HOST"] ?? "").trim();
     const host = pr.host ?? (envHost.length > 0 ? envHost : "github.com");
     const url = `https://${host}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
     const verdict = `BLOCKED: ${reason}`;

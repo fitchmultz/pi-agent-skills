@@ -2,27 +2,26 @@
 set -euo pipefail
 
 usage() {
-  cat <<'EOF'
-Usage: render_diagram.sh [options] INPUT.d2 [OUTPUT_BASE]
-
-Validate D2 source, render SVG and PNG, then create temporary review images.
-OUTPUT_BASE defaults to INPUT without its .d2 suffix.
-
-Options:
-  --theme ID            D2 theme ID (default: 200, Dark Mauve)
-  --layout NAME         D2 layout engine (default: elk)
-  --pad PIXELS          D2 canvas padding (default: 40)
-  --zoom FACTOR         PNG zoom factor (default: 2)
-  --preview-width PX    Review preview width (default: 980)
-  --crop-size PX        Maximum native crop width/height (default: 1900)
-  --crop-overlap PX     Native crop overlap (default: 200)
-  --review-dir DIR      Review output directory (default: a new temp directory)
-  --no-review-images    Do not create a preview or native crops
-  -h, --help            Show this help
-
-The review directory must not already exist or overlap either final artifact path.
-Remove it after visual inspection. Interrupted publication reports retained recovery dirs.
-EOF
+  printf '%s\n' \
+    'Usage: render_diagram.sh [options] INPUT.d2 [OUTPUT_BASE]' \
+    '' \
+    'Validate D2 source, render SVG and PNG, then create temporary review images.' \
+    'OUTPUT_BASE defaults to INPUT without its .d2 suffix.' \
+    '' \
+    'Options:' \
+    '  --theme ID            D2 theme ID (default: 200, Dark Mauve)' \
+    '  --layout NAME         D2 layout engine (default: elk)' \
+    '  --pad PIXELS          D2 canvas padding (default: 40)' \
+    '  --zoom FACTOR         PNG zoom factor (default: 2)' \
+    '  --preview-width PX    Review preview width (default: 980)' \
+    '  --crop-size PX        Maximum native crop width/height (default: 1900)' \
+    '  --crop-overlap PX     Native crop overlap (default: 200)' \
+    '  --review-dir DIR      Review output directory (default: a new temp directory)' \
+    '  --no-review-images    Do not create a preview or native crops' \
+    '  -h, --help            Show this help' \
+    '' \
+    'The review directory must not already exist or overlap either final artifact path.' \
+    'Remove it after visual inspection. Interrupted publication reports retained recovery dirs.'
 }
 
 fail() {
@@ -222,68 +221,19 @@ positionals=()
 
 while (($#)); do
   case "$1" in
-    --theme)
-      (($# >= 2)) || fail_usage "--theme requires a value"
-      theme=$2
-      shift 2
-      ;;
-    --layout)
-      (($# >= 2)) || fail_usage "--layout requires a value"
-      layout=$2
-      shift 2
-      ;;
-    --pad)
-      (($# >= 2)) || fail_usage "--pad requires a value"
-      pad=$2
-      shift 2
-      ;;
-    --zoom)
-      (($# >= 2)) || fail_usage "--zoom requires a value"
-      zoom=$2
-      shift 2
-      ;;
-    --preview-width)
-      (($# >= 2)) || fail_usage "--preview-width requires a value"
-      preview_width=$2
-      shift 2
-      ;;
-    --crop-size)
-      (($# >= 2)) || fail_usage "--crop-size requires a value"
-      crop_size=$2
-      shift 2
-      ;;
-    --crop-overlap)
-      (($# >= 2)) || fail_usage "--crop-overlap requires a value"
-      crop_overlap=$2
-      shift 2
-      ;;
-    --review-dir)
-      (($# >= 2)) || fail_usage "--review-dir requires a value"
-      review_dir=$2
-      shift 2
-      ;;
-    --no-review-images)
-      review_images=0
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    --)
-      shift
-      while (($#)); do
-        positionals+=("$1")
-        shift
-      done
-      ;;
-    -*)
-      fail_usage "unknown option: $1"
-      ;;
-    *)
-      positionals+=("$1")
-      shift
-      ;;
+    --theme) (($# >= 2)) || fail_usage "--theme requires a value"; theme=$2; shift 2 ;;
+    --layout) (($# >= 2)) || fail_usage "--layout requires a value"; layout=$2; shift 2 ;;
+    --pad) (($# >= 2)) || fail_usage "--pad requires a value"; pad=$2; shift 2 ;;
+    --zoom) (($# >= 2)) || fail_usage "--zoom requires a value"; zoom=$2; shift 2 ;;
+    --preview-width) (($# >= 2)) || fail_usage "--preview-width requires a value"; preview_width=$2; shift 2 ;;
+    --crop-size) (($# >= 2)) || fail_usage "--crop-size requires a value"; crop_size=$2; shift 2 ;;
+    --crop-overlap) (($# >= 2)) || fail_usage "--crop-overlap requires a value"; crop_overlap=$2; shift 2 ;;
+    --review-dir) (($# >= 2)) || fail_usage "--review-dir requires a value"; review_dir=$2; shift 2 ;;
+    --no-review-images) review_images=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; while (($#)); do positionals+=("$1"); shift; done ;;
+    -*) fail_usage "unknown option: $1" ;;
+    *) positionals+=("$1"); shift ;;
   esac
 done
 
@@ -407,6 +357,7 @@ cleanup() {
     return "$exit_status"
   fi
   cleanup_done=1
+  trap - EXIT INT TERM
   reap_child
   if ((transaction_active == 1)); then
     recover_outputs

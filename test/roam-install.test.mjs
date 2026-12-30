@@ -119,7 +119,7 @@ await test("copy mode includes runtime files, removes stale managed files, and o
     writeFileSync(path, name);
   }
   const args = ["--source", source, "--target", target, "--mode", "copy"];
-  assert.deepEqual(json(...args).installed, [dest]);
+  assert.deepEqual(json(...args)["installed"], [dest]);
   assert.deepEqual(parseJson(readFileSync(join(dest, marker), "utf8")), {
     managedBy: "@fitchmultz/pi-agent-skills",
     skill: "demo",
@@ -132,7 +132,7 @@ await test("copy mode includes runtime files, removes stale managed files, and o
   assert.ok(existsSync(join(dest, "assets/page.html")));
   rmSync(join(dir, "assets/page.html"));
   skill(source, "demo", "new");
-  assert.deepEqual(json(...args).updated, [dest]);
+  assert.deepEqual(json(...args)["updated"], [dest]);
   assert.equal(existsSync(join(dest, "assets/page.html")), false);
   assert.match(readFileSync(join(dest, "SKILL.md"), "utf8"), /new$/);
 });
@@ -160,17 +160,17 @@ await test("conflicts are preserved on partial install; only selected replacemen
   }
   const args = ["--source", source, "--target", target];
   const initial = json(...args);
-  assert.deepEqual(initial.installed, [join(target, "e")]);
+  assert.deepEqual(initial["installed"], [join(target, "e")]);
   assert.deepEqual(
-    initial.conflicts,
+    initial["conflicts"],
     ["a", "b", "c", "d"].map((name) => join(target, name)),
   );
   assert.match(cli(...args), /Conflicting skills were preserved.*--replace a,b,c,d/);
   const replace = [...args, "--replace", "a,b", "--replace", "c"];
   const result = json(...replace);
-  assert.deepEqual(result.conflicts, [join(target, "d")]);
+  assert.deepEqual(result["conflicts"], [join(target, "d")]);
   assert.deepEqual(
-    result.updated,
+    result["updated"],
     ["a", "b", "c"].map((name) => join(target, name)),
   );
   const backups = readdirSync(target)
@@ -178,7 +178,7 @@ await test("conflicts are preserved on partial install; only selected replacemen
     .sort((a, b) => a.localeCompare(b));
   assert.equal(backups.length, 3);
   assert.deepEqual(
-    result.backups,
+    result["backups"],
     backups.map((name) => join(target, name)),
   );
   for (const name of backups) {
@@ -194,14 +194,14 @@ await test("dry runs predict installs, replacements, and removals without mutati
   const { source, target } = fixture(t);
   skill(source, "demo");
   const args = ["--source", source, "--target", target, "--dry-run"];
-  assert.deepEqual(json(...args).installed, [join(target, "demo")]);
+  assert.deepEqual(json(...args)["installed"], [join(target, "demo")]);
   assert.equal(existsSync(target), false);
   const file = skill(target, "demo", "mine");
-  assert.deepEqual(json(...args, "--replace", "demo").updated, [join(target, "demo")]);
+  assert.deepEqual(json(...args, "--replace", "demo")["updated"], [join(target, "demo")]);
   assert.deepEqual(readdirSync(target), ["demo"]);
   assert.match(readFileSync(file, "utf8"), /mine$/);
   installRoamSkills({ source, target, replace: ["demo"] });
-  assert.deepEqual(json(...args, "--uninstall").removed, [join(target, "demo")]);
+  assert.deepEqual(json(...args, "--uninstall")["removed"], [join(target, "demo")]);
   assert.ok(existsSync(file));
 });
 
@@ -294,8 +294,8 @@ await test("the manifest tracks copies and links across installs, even after the
   symlinkSync(join(source, "mine"), join(target, "mine"), linkType);
   rmSync(source, { recursive: true });
   const result = json("--target", target, "--source", source, "--uninstall");
-  assert.deepEqual(result.removed, [join(target, "copy"), join(target, "link")]);
-  assert.deepEqual(result.skipped, [join(target, "mine")]);
+  assert.deepEqual(result["removed"], [join(target, "copy"), join(target, "link")]);
+  assert.deepEqual(result["skipped"], [join(target, "mine")]);
   assert.deepEqual(readdirSync(target), ["mine"]);
 });
 
@@ -357,9 +357,9 @@ await test("without a manifest, uninstall removes marked copies and preserves li
   const foreign = skill(target, "mine", "mine");
   writeFileSync(join(target, "mine", marker), JSON.stringify({ managedBy: "someone-else" }));
   const result = json("--target", target, "--source", source, "--uninstall", "--replace", "mine");
-  assert.equal(result.action, "uninstall");
-  assert.deepEqual(result.removed, [join(target, "copy")]);
-  assert.deepEqual(result.skipped, [join(target, "link"), join(target, "mine")]);
+  assert.equal(result["action"], "uninstall");
+  assert.deepEqual(result["removed"], [join(target, "copy")]);
+  assert.deepEqual(result["skipped"], [join(target, "link"), join(target, "mine")]);
   assert.match(readFileSync(foreign, "utf8"), /mine$/);
   assert.deepEqual(new Set(readdirSync(target)), new Set(["link", "mine"]));
   assert.ok(lstatSync(join(target, "link")).isSymbolicLink());
@@ -474,6 +474,31 @@ await test("uninstall fails on a corrupt manifest instead of silently skipping m
     assert.ok(result.stderr.includes(manifestPath));
     assert.ok(lstatSync(join(target, "demo")).isSymbolicLink());
   }
+});
+
+await test("an unreadable ownership marker reports its filesystem error", (t) => {
+  const { source, target } = fixture(t);
+  skill(source, "demo");
+  installRoamSkills({ source, target, mode: "copy" });
+  const markerPath = join(target, "demo", marker);
+  const unreadable = Object.assign(new Error(`Permission denied: ${markerPath}`), { code: "EACCES" });
+  const read = readFileSync;
+  /** @param {Parameters<typeof readFileSync>} args */
+  const failMarkerRead = (...args) => {
+    if (args[0] === markerPath) {
+      throw unreadable;
+    }
+    return read(...args);
+  };
+  const mock = t.mock.method(fs, "readFileSync", failMarkerRead);
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installRoamSkills({ source, target, uninstall: true }), { code: "EACCES" });
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert(existsSync(markerPath));
 });
 
 await test("uninstall output omits the install mode", (t) => {

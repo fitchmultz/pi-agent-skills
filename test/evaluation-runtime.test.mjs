@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { findPackageJSON } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHost, runCase, zeroUsage } from "../evals/runtime.mjs";
 import { cases, routingTools } from "../evals/cases.mjs";
@@ -40,8 +42,8 @@ function isRecord(value) {
  */
 function assertStreamHelpers(value) {
   assert(isRecord(value));
-  assert.equal(typeof value.createAssistantMessageEventStream, "function");
-  assert.equal(typeof value.lazyStream, "function");
+  assert.equal(typeof value["createAssistantMessageEventStream"], "function");
+  assert.equal(typeof value["lazyStream"], "function");
 }
 
 /** @param {string} sdk */
@@ -49,11 +51,11 @@ async function streamHelpers(sdk) {
   const path = required(findPackageJSON("@earendil-works/pi-ai", pathToFileURL(sdk)));
   /** @type {unknown} */
   const manifest = JSON.parse(await readFile(path, "utf8"));
-  assert(isRecord(manifest) && isRecord(manifest.exports));
-  const entry = manifest.exports["."];
-  assert(isRecord(entry) && typeof entry.import === "string");
+  assert(isRecord(manifest) && isRecord(manifest["exports"]));
+  const entry = manifest["exports"]["."];
+  assert(isRecord(entry) && typeof entry["import"] === "string");
   /** @type {unknown} */
-  const helpers = await import(new URL(entry.import, pathToFileURL(path)).href);
+  const helpers = await import(new URL(entry["import"], pathToFileURL(path)).href);
   assertStreamHelpers(helpers);
   return helpers;
 }
@@ -150,14 +152,14 @@ async function scriptedHost(t, steps, abortFailure) {
 }
 
 await test("selected SDK owns native documentation despite an inherited package override", async (t) => {
-  const inheritedPackageDir = process.env.PI_PACKAGE_DIR;
+  const inheritedPackageDir = process.env["PI_PACKAGE_DIR"];
   const unrelatedRoot = join(tmpdir(), "unrelated-pi-host");
-  process.env.PI_PACKAGE_DIR = unrelatedRoot;
+  process.env["PI_PACKAGE_DIR"] = unrelatedRoot;
   t.after(() => {
     if (inheritedPackageDir === undefined) {
-      delete process.env.PI_PACKAGE_DIR;
+      delete process.env["PI_PACKAGE_DIR"];
     } else {
-      process.env.PI_PACKAGE_DIR = inheritedPackageDir;
+      process.env["PI_PACKAGE_DIR"] = inheritedPackageDir;
     }
   });
   const { host, contexts } = await scriptedHost(t, [
@@ -176,7 +178,7 @@ await test("selected SDK owns native documentation despite an inherited package 
   assert.equal(command.exitCode, 0);
   assert.equal(required(command.output).trim(), host.identity.version);
   const context = required(contexts[0]);
-  const docs = required(context.messages.find((message) => message.role === "system")?.sections?.docs);
+  const docs = required(context.messages.find((message) => message.role === "system")?.sections?.["docs"]);
   const selectedPackageFolder = docs.includes(`Pi package folder: ${host.root}\n`);
   assert(docs.includes(join(host.root, "docs")) || (selectedPackageFolder && docs.includes("docs/")));
   assert(docs.includes(join(host.root, "README.md")) || (selectedPackageFolder && docs.includes("README.md")));
@@ -541,6 +543,47 @@ await test("routing preserves cancellation diagnostics and rejects failures befo
   assert.match(required(stalled.failure), /deadline/);
   assert(stalled.usage !== undefined);
   assert.deepEqual(stalled.skillsRead, ["handoff"]);
+});
+
+await test("a routing stop waits for and records a delayed session abort failure", async (t) => {
+  const { host } = await scriptedHost(t, [call("read", { path: join(skillsDir, "handoff/SKILL.md") })]);
+  const abortFailure = "Session abort failed after the agent settled";
+  const result = await runCase(
+    {
+      ...host,
+      sdk: {
+        ...host.sdk,
+        async createAgentSession(options) {
+          const created = await host.sdk.createAgentSession(options);
+          const abort = created.session.abort.bind(created.session);
+          created.session.abort = async () => {
+            await abort();
+            await setImmediate();
+            throw new Error(abortFailure);
+          };
+          return created;
+        },
+      },
+    },
+    { id: "abort-failure", skill: "handoff", mode: "routing", shouldTrigger: true, prompt: "Write a handoff." },
+    { skillsDir },
+  );
+  assert.equal(result.routingStop?.reason, "target-skill");
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.errors, [abortFailure]);
+});
+
+await test("a malformed trigger fixture reports the failing JSON file", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "eval-invalid-trigger-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "demo", "evals");
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, "trigger-evals.json");
+  await writeFile(file, "{");
+  const cli = fileURLToPath(new URL("../evals/run.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "--suite", "routing", "--skills", root], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert(result.stderr.includes(`Invalid JSON in ${file}`));
 });
 
 await test("listing skill resources hides graders without recording a violation", async (t) => {

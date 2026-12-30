@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -116,18 +116,18 @@ await test(
   unix,
   (t) => {
     const { cwd, source, run, env } = fixture(t);
-    env.PI_CODING_AGENT_DIR = join(cwd, "custom profile");
+    env["PI_CODING_AGENT_DIR"] = join(cwd, "custom profile");
     const { status, stderr, stdout, tmux, request } = run();
     assert.equal(status, 0, stderr);
     assert.equal(request, null);
     assert.ok(tmux !== null, "tmux should have been invoked");
     const receipt = parseJsonObject(stdout);
-    assert.equal(receipt.ownership, "unverified");
-    assert.notEqual(receipt.expectedSessionId, "original");
+    assert.equal(receipt["ownership"], "unverified");
+    assert.notEqual(receipt["expectedSessionId"], "original");
     assert.equal(tmux[0], "new-session");
     assert(tmux.includes("-dP"));
     assert(!tmux.includes("-t"));
-    assert(tmux.includes(`PI_CODING_AGENT_DIR=${env.PI_CODING_AGENT_DIR}`));
+    assert(tmux.includes(`PI_CODING_AGENT_DIR=${env["PI_CODING_AGENT_DIR"]}`));
     for (const key of ["PI_SESSION_FILE", "PI_SESSION_ID"]) {
       assert.equal(tmux[tmux.indexOf(key) - 1], "-u");
     }
@@ -139,10 +139,10 @@ await test(
       "--name",
       name,
       "--session-id",
-      receipt.expectedSessionId,
+      receipt["expectedSessionId"],
       "--",
     ]);
-    assert.equal(receipt.cwd, cwd);
+    assert.equal(receipt["cwd"], cwd);
     const lastArg = tmux.at(-1);
     assert.ok(lastArg !== undefined && lastArg.endsWith(`${directive.slice(0, -1)}\\;`));
     assert.match(lastArg, /source session \(original\)/);
@@ -159,7 +159,7 @@ await test(
     const configHome = join(cwd, "xdg-config");
     mkdirSync(join(configHome, "pocketmux"), { recursive: true });
     writeFileSync(join(configHome, "pocketmux/desktop.json"), '{"serverUrl":"https://mux.example/"}');
-    env.XDG_CONFIG_HOME = configHome;
+    env["XDG_CONFIG_HOME"] = configHome;
     const { status, stderr, stdout, tmux, request } = run();
     assert.equal(status, 0, stderr);
     assert.ok(tmux !== null, "tmux should have been invoked");
@@ -176,22 +176,40 @@ await test(
 
 await test("an unavailable fleet preserves the launch receipt without a second launch or a guessed link", unix, (t) => {
   const { run, env } = fixture(t);
-  env.POCKETMUX_URL = "https://offline.example";
-  env.OFFLINE = "1";
+  env["POCKETMUX_URL"] = "https://offline.example";
+  env["OFFLINE"] = "1";
   const result = run();
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /PocketMux could not verify the new Pi session: Server unavailable/);
   assert.ok(result.request !== null, "fleet request should have been attempted");
-  assert.equal(result.request.url, "https://offline.example/api/fleet?fresh=1");
+  assert.equal(result.request["url"], "https://offline.example/api/fleet?fresh=1");
   const receipt = parseJsonObject(result.stdout);
-  assert.ok(typeof receipt.expectedSessionId === "string" && receipt.expectedSessionId.length > 0);
-  assert.equal(receipt.link, undefined);
-  assert.equal(receipt.ownership, "unverified");
+  assert.ok(typeof receipt["expectedSessionId"] === "string" && receipt["expectedSessionId"].length > 0);
+  assert.equal(receipt["link"], undefined);
+  assert.equal(receipt["ownership"], "unverified");
+});
+
+await test("malformed PocketMux configuration names the failing file and preserves the launch receipt", unix, (t) => {
+  for (const config of ["pi-followups/config.json", "pocketmux/desktop.json"]) {
+    const { cwd, run, env } = fixture(t);
+    const configHome = join(cwd, "xdg-config");
+    env["XDG_CONFIG_HOME"] = configHome;
+    const path = join(configHome, config);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{");
+    const result = run();
+    assert.equal(result.status, 0);
+    assert.equal(result.request, null);
+    assert(result.stderr.includes(`Invalid JSON in ${path}`));
+    assert.doesNotMatch(result.stderr, /Invalid source journal header/);
+    assert.equal(typeof parseJsonObject(result.stdout)["expectedSessionId"], "string");
+  }
 });
 
 await test("a host without a saved coding-agent session stops before tmux", (t) => {
   const { run, env } = fixture(t);
-  delete env.PI_SESSION_FILE;
-  delete env.PI_SESSION_ID;
+  delete env["PI_SESSION_FILE"];
+  delete env["PI_SESSION_ID"];
   const result = run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /saved Pi coding-agent session with PI_SESSION_FILE and PI_SESSION_ID/);
@@ -201,7 +219,7 @@ await test("a host without a saved coding-agent session stops before tmux", (t) 
 
 await test("a mismatched source journal stops before launch", (t) => {
   const { run, env } = fixture(t);
-  env.PI_SESSION_ID = "different";
+  env["PI_SESSION_ID"] = "different";
   const result = run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /PI_SESSION_ID/);
@@ -217,12 +235,12 @@ await test("leaked tmux runtime env is cleared and current model settings are fo
     `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(envOut)}, JSON.stringify(process.env));\n`,
     { mode: 0o755 },
   );
-  env.PI_PACKAGE_DIR = "/stale/package";
-  env.PI_PROVIDER = "fireworks";
-  env.PI_MODEL = "fireworks/model";
-  env.PI_REASONING_LEVEL = "high";
-  env.PI_CODING_AGENT_DIR = join(cwd, "profile");
-  env.PI_INTERCOM_CUSTOM = "stale-child";
+  env["PI_PACKAGE_DIR"] = "/stale/package";
+  env["PI_PROVIDER"] = "fireworks";
+  env["PI_MODEL"] = "fireworks/model";
+  env["PI_REASONING_LEVEL"] = "high";
+  env["PI_CODING_AGENT_DIR"] = join(cwd, "profile");
+  env["PI_INTERCOM_CUSTOM"] = "stale-child";
   const { status, stderr, tmux } = run();
   assert.equal(status, 0, stderr);
   assert.ok(tmux !== null);
@@ -254,14 +272,14 @@ await test("leaked tmux runtime env is cleared and current model settings are fo
   });
   assert.equal(execution.status, 0, execution.stderr);
   const received = parseJsonObject(readFileSync(envOut, "utf8"));
-  assert.equal(received.PI_INTERCOM_EXTRA, undefined);
-  assert.equal(received.PI_INTERCOM_CUSTOM, undefined);
-  assert.equal(received.PI_PACKAGE_DIR, undefined);
-  assert.equal(received.PI_PROVIDER, undefined);
-  assert.equal(received.PI_MODEL, undefined);
-  assert.equal(received.PI_REASONING_LEVEL, undefined);
-  assert.equal(received.PI_OFFLINE, "1");
-  assert.equal(received.PI_CODING_AGENT_DIR, env.PI_CODING_AGENT_DIR);
+  assert.equal(received["PI_INTERCOM_EXTRA"], undefined);
+  assert.equal(received["PI_INTERCOM_CUSTOM"], undefined);
+  assert.equal(received["PI_PACKAGE_DIR"], undefined);
+  assert.equal(received["PI_PROVIDER"], undefined);
+  assert.equal(received["PI_MODEL"], undefined);
+  assert.equal(received["PI_REASONING_LEVEL"], undefined);
+  assert.equal(received["PI_OFFLINE"], "1");
+  assert.equal(received["PI_CODING_AGENT_DIR"], env["PI_CODING_AGENT_DIR"]);
 });
 
 await test("help prints usage without prerequisites, and missing pi, tmux or directory fail clearly", unix, (t) => {

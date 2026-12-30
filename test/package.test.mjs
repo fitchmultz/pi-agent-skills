@@ -33,14 +33,17 @@ await test("package exposes the source-managed skills and disjoint static/runtim
   const lock = parseJson(readFileSync(path.join(root, "package-lock.json"), "utf8"));
   assert.ok(isRecord(manifest), "package.json must be an object");
   assert.ok(isRecord(lock), "package-lock.json must be an object");
-  assert.ok(isRecord(manifest.pi), "package.json must declare a pi object");
-  assert.deepEqual(manifest.pi.skills, ["./skills"]);
-  assert.equal(manifest.private, true);
-  assert.equal(lock.version, manifest.version);
-  assert.ok(isRecord(lock.packages) && isRecord(lock.packages[""]), "package-lock.json must include root package");
-  assert.equal(lock.packages[""].version, manifest.version);
-  assert.ok(isRecord(manifest.devDependencies), "package.json must declare devDependencies");
-  const piDep = manifest.devDependencies["@earendil-works/pi-coding-agent"];
+  assert.ok(isRecord(manifest["pi"]), "package.json must declare a pi object");
+  assert.deepEqual(manifest["pi"]["skills"], ["./skills"]);
+  assert.equal(manifest["private"], true);
+  assert.equal(lock["version"], manifest["version"]);
+  assert.ok(
+    isRecord(lock["packages"]) && isRecord(lock["packages"][""]),
+    "package-lock.json must include root package",
+  );
+  assert.equal(lock["packages"][""]["version"], manifest["version"]);
+  assert.ok(isRecord(manifest["devDependencies"]), "package.json must declare devDependencies");
+  const piDep = manifest["devDependencies"]["@earendil-works/pi-coding-agent"];
   assert.ok(typeof piDep === "string", "package.json must declare @earendil-works/pi-coding-agent");
   assert.match(
     piDep,
@@ -74,23 +77,26 @@ await test("package exposes the source-managed skills and disjoint static/runtim
  */
 function validateEvalsFile(file, data) {
   assert.ok(
-    isRecord(data) && Array.isArray(data.evals) && data.evals.length > 0,
+    isRecord(data) && Array.isArray(data["evals"]) && data["evals"].length > 0,
     `${file}: expected non-empty evals array`,
   );
   /** @type {string[]} */
   const ids = [];
-  for (const entry of data.evals) {
+  for (const entry of data["evals"]) {
     assert.ok(isRecord(entry), `${file}: eval entry must be an object`);
-    const id = typeof entry.id === "string" ? entry.id : "";
+    const id = typeof entry["id"] === "string" ? entry["id"] : "";
     assert.ok(id.trim().length > 0, `${file}: missing eval id`);
     ids.push(id);
-    assert.ok(typeof entry.prompt === "string" && entry.prompt.trim().length > 0, `${file}: missing prompt: ${id}`);
     assert.ok(
-      typeof entry.expected_output === "string" && entry.expected_output.trim().length > 0,
+      typeof entry["prompt"] === "string" && entry["prompt"].trim().length > 0,
+      `${file}: missing prompt: ${id}`,
+    );
+    assert.ok(
+      typeof entry["expected_output"] === "string" && entry["expected_output"].trim().length > 0,
       `${file}: missing expectation: ${id}`,
     );
   }
-  assert.equal(new Set(ids).size, data.evals.length, `${file}: duplicate eval IDs`);
+  assert.equal(new Set(ids).size, data["evals"].length, `${file}: duplicate eval IDs`);
 }
 
 /**
@@ -103,12 +109,12 @@ function validateTriggerEvalsFile(file, data) {
   let hasNegative = false;
   for (const [index, entry] of data.entries()) {
     assert.ok(isRecord(entry), `${file}[${index}]: entry must be an object`);
-    assert.ok(typeof entry.query === "string", `${file}[${index}]: query must be a string`);
-    assert.ok(entry.query.trim().length > 0, `${file}[${index}]: missing query`);
-    assert.ok(typeof entry.should_trigger === "boolean", `${file}[${index}]: should_trigger must be boolean`);
-    assert.ok(typeof entry.reason === "string", `${file}[${index}]: reason must be a string`);
-    assert.ok(entry.reason.trim().length > 0, `${file}[${index}]: missing reason`);
-    if (entry.should_trigger) {
+    assert.ok(typeof entry["query"] === "string", `${file}[${index}]: query must be a string`);
+    assert.ok(entry["query"].trim().length > 0, `${file}[${index}]: missing query`);
+    assert.ok(typeof entry["should_trigger"] === "boolean", `${file}[${index}]: should_trigger must be boolean`);
+    assert.ok(typeof entry["reason"] === "string", `${file}[${index}]: reason must be a string`);
+    assert.ok(entry["reason"].trim().length > 0, `${file}[${index}]: missing reason`);
+    if (entry["should_trigger"]) {
       hasPositive = true;
     } else {
       hasNegative = true;

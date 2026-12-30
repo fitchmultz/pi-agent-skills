@@ -167,7 +167,7 @@ function hookedSpawn(command, args = [], options = {}) {
 
   const stdoutStream = new PassThrough();
   const stderrStream = new PassThrough();
-  const pipeStdin = Array.isArray(options.stdio) ? options.stdio[0] === "pipe" : options.stdio === "pipe";
+  const pipeStdin = Array.isArray(options["stdio"]) ? options["stdio"][0] === "pipe" : options["stdio"] === "pipe";
   const stdinStream = pipeStdin ? new PassThrough() : null;
   const child = Object.assign(new EventEmitter(), {
     stdout: stdoutStream,
@@ -177,7 +177,7 @@ function hookedSpawn(command, args = [], options = {}) {
   });
 
   let settled = false;
-  const signal = options.signal instanceof AbortSignal ? options.signal : undefined;
+  const signal = options["signal"] instanceof AbortSignal ? options["signal"] : undefined;
   if (signal) {
     const onAbort = () => {
       if (settled) {
@@ -351,11 +351,11 @@ const harnessApi = {
 
 Object.defineProperty(globalThis, "__watchPrHarness", { value: harnessApi, configurable: true });
 
-const selfUrl = import.meta.url;
+const watchPrScriptsUrl = new URL("../skills/watch-pr/scripts/", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL === selfUrl) {
+    if (context.parentURL?.startsWith(watchPrScriptsUrl) !== true) {
       return next(specifier, context);
     }
     if (specifier === "node:timers/promises") {

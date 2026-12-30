@@ -94,11 +94,11 @@ export async function summaryDisposition(client, answer) {
   const actual = nestedRecord(result, ["data", "summary"]);
   const author = nestedRecord(actual, ["author"]);
   if (
-    actual?.id !== expected.id ||
-    actual.body !== expected.body ||
-    actual.isMinimized !== false ||
-    author?.__typename !== "User" ||
-    author.login !== plan.author
+    actual?.["id"] !== expected.id ||
+    actual["body"] !== expected.body ||
+    actual["isMinimized"] !== false ||
+    author?.["__typename"] !== "User" ||
+    author["login"] !== plan.author
   ) {
     throw new QueryError("Review summary changed or disappeared; inspect it before resolving");
   }
@@ -111,11 +111,11 @@ export async function summaryDisposition(client, answer) {
  */
 export function summaryThreadMatches(target, answer) {
   const pr = nestedRecord(target, ["pullRequest"]);
-  const repo = nestedRecord(pr, ["repository"])?.nameWithOwner;
+  const repo = nestedRecord(pr, ["repository"])?.["nameWithOwner"];
   return (
-    target?.id === answer.id &&
-    pr?.headRefOid === answer.plan.head &&
-    pr.number === answer.plan.pr.number &&
+    target?.["id"] === answer.id &&
+    pr?.["headRefOid"] === answer.plan.head &&
+    pr["number"] === answer.plan.pr.number &&
     typeof repo === "string" &&
     repo.toLowerCase() === `${answer.plan.pr.owner}/${answer.plan.pr.repo}`.toLowerCase() &&
     sameRoot(target, answer.thread)
@@ -127,15 +127,15 @@ export function summaryThreadMatches(target, answer) {
  * @param {import("./threads.mjs").ReviewThread} thread
  */
 function sameRoot(target, thread) {
-  const roots = nestedRecord(target, ["root"])?.nodes;
+  const roots = nestedRecord(target, ["root"])?.["nodes"];
   const root = Array.isArray(roots) ? nestedRecord(roots[0], []) : undefined;
   const author = nestedRecord(root, ["author"]);
   return (
-    root?.id === thread.commentId &&
-    root.url === thread.url &&
-    root.body === thread.body &&
-    author?.__typename === "Bot" &&
-    author.login === thread.author &&
+    root?.["id"] === thread.commentId &&
+    root["url"] === thread.url &&
+    root["body"] === thread.body &&
+    author?.["__typename"] === "Bot" &&
+    author["login"] === thread.author &&
     singleLatest(target, thread.commentId)
   );
 }
@@ -147,10 +147,10 @@ function sameRoot(target, thread) {
 function singleLatest(target, id) {
   const latest = nestedRecord(target, ["latest"]);
   return (
-    latest?.totalCount === 1 &&
-    Array.isArray(latest.nodes) &&
-    latest.nodes.length === 1 &&
-    nestedRecord(latest.nodes[0], [])?.id === id
+    latest?.["totalCount"] === 1 &&
+    Array.isArray(latest["nodes"]) &&
+    latest["nodes"].length === 1 &&
+    nestedRecord(latest["nodes"][0], [])?.["id"] === id
   );
 }
 
@@ -191,8 +191,8 @@ function checkViewer(plan, viewer, author) {
   if (
     plan.author === null ||
     plan.author === "" ||
-    author?.login !== plan.author ||
-    (author.__typename !== "User" && !(author.__typename === "Bot" && viewer !== plan.author))
+    author?.["login"] !== plan.author ||
+    (author["__typename"] !== "User" && !(author["__typename"] === "Bot" && viewer !== plan.author))
   ) {
     throw new QueryError("Could not confirm the PR author while checking the review summary");
   }
@@ -207,17 +207,17 @@ function checkViewer(plan, viewer, author) {
 function summaryPullRequest(page, plan, id) {
   const data = nestedRecord(page, ["data"]);
   const pr = nestedRecord(data, ["repository", "pullRequest"]);
-  checkViewer(plan, nestedRecord(data, ["viewer"])?.login, nestedRecord(pr, ["author"]));
+  checkViewer(plan, nestedRecord(data, ["viewer"])?.["login"], nestedRecord(pr, ["author"]));
   if (
     plan.head === "" ||
-    pr?.headRefOid !== plan.head ||
-    typeof pr.id !== "string" ||
-    pr.id === "" ||
-    (id !== "" && id !== pr.id)
+    pr?.["headRefOid"] !== plan.head ||
+    typeof pr["id"] !== "string" ||
+    pr["id"] === "" ||
+    (id !== "" && id !== pr["id"])
   ) {
     throw new QueryError("Pull request or head changed while preparing the review summary");
   }
-  return { id: pr.id, connection: nestedRecord(pr, ["comments"]) };
+  return { id: pr["id"], connection: nestedRecord(pr, ["comments"]) };
 }
 
 /**
@@ -227,7 +227,7 @@ function summaryPullRequest(page, plan, id) {
 function checkSummaryThreads(page, answers) {
   for (const [i, answer] of answers.entries()) {
     const target = nestedRecord(page, ["data", `thread${i}`]);
-    const head = nestedRecord(target, ["pullRequest"])?.headRefOid;
+    const head = nestedRecord(target, ["pullRequest"])?.["headRefOid"];
     if (head !== undefined && head !== answer.plan.head) {
       throw new QueryError("Pull request head changed while preparing the review summary");
     }
@@ -260,12 +260,12 @@ async function readSummary(client, plan, answers = []) {
     checkSummaryThreads(page, answers);
     const { connection } = pr;
     const more = index + 1 < pages.length;
-    if (!Array.isArray(connection?.nodes) || nestedRecord(connection, ["pageInfo"])?.hasNextPage !== more) {
+    if (!Array.isArray(connection?.["nodes"]) || nestedRecord(connection, ["pageInfo"])?.["hasNextPage"] !== more) {
       throw new QueryError("Incomplete PR comments while checking the review summary");
     }
-    for (const node of connection.nodes) {
+    for (const node of connection["nodes"]) {
       const comment = nestedRecord(node, []);
-      if (typeof comment?.body !== "string") {
+      if (typeof comment?.["body"] !== "string") {
         throw new QueryError("Incomplete PR comment while checking the review summary");
       }
       comments.push(normalizeIssueComment(comment));
@@ -377,11 +377,11 @@ export async function writeSummary(client, plan, { id, summary, body }) {
  * @param {string | null} author
  */
 function summaryReceipt(saved, prior, body, author) {
-  const comment = saved?.body === body ? normalizeIssueComment(saved) : undefined;
+  const comment = saved?.["body"] === body ? normalizeIssueComment(saved) : undefined;
   if (
     !comment ||
     !visibleComment(comment) ||
-    saved?.isMinimized !== false ||
+    saved?.["isMinimized"] !== false ||
     (prior && comment.id !== prior.id) ||
     !isReviewSummary(comment, author)
   ) {

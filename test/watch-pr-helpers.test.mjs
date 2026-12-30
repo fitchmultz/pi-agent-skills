@@ -377,10 +377,10 @@ await test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondar
   });
   assert.equal("GH_TOKEN" in clean, false);
   assert.equal("GITHUB_TOKEN" in clean, false);
-  assert.equal(clean.GH_ENTERPRISE_TOKEN, "c");
-  assert.equal(clean.GITHUB_ENTERPRISE_TOKEN, "d");
-  assert.equal(clean.NO_COLOR, "1");
-  assert.equal(clean.KEEP, "yes");
+  assert.equal(clean["GH_ENTERPRISE_TOKEN"], "c");
+  assert.equal(clean["GITHUB_ENTERPRISE_TOKEN"], "d");
+  assert.equal(clean["NO_COLOR"], "1");
+  assert.equal(clean["KEEP"], "yes");
 
   // Secondary rate limit without Retry-After defaults to +60s and doubles on repeats before aborting at maxFailures.
   const now = 1_700_000_000_000;
@@ -504,7 +504,7 @@ setTimeout(() => {}, 2000);
       (error) => error instanceof DepotError && /timed out after 400 ms/.test(error.message));
   `,
     ],
-    { env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` }, encoding: "utf8", timeout: 5000 },
+    { env: { ...process.env, PATH: `${dir}:${process.env["PATH"] ?? ""}` }, encoding: "utf8", timeout: 5000 },
   );
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);

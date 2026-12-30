@@ -25,14 +25,14 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 ## Language and build
 
 - Ship TypeScript source that Pi loads without a compile step: erasable syntax only, relative imports with the `.ts` extension, `noEmit`.
-- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md). For TypeScript packages, use `NodeNext` modules, target `ES2024`, and enable `strict` and the other compiler options in section 4.2 of the [Oxlint and Oxfmt standard](https://fitchhub.com/standards/oxlint-oxfmt.md). See `docs/code-quality.md` in `fitchmultz/.github` for adoption and CI evidence.
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md). For TypeScript packages, use `NodeNext` modules, target `ES2025`, and enable `strict` and the other compiler options in section 4.2 of the [Oxlint and Oxfmt standard](https://fitchhub.com/standards/oxlint-oxfmt.md). See `docs/code-quality.md` in `fitchmultz/.github` for adoption and CI evidence.
 - Pin the Pi packages that the package imports, and `typescript`, `oxlint`, `tsrs`, and `oxfmt`, to exact versions in `devDependencies`.
 - A package that builds `dist/` has a `prepare` script that produces it during a Git install. Official Pi runs `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund`; the fork first runs `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` when `package-lock.json` exists and falls back to `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock` when the lockfile is absent or out of sync.
 - The `compilerOptions.paths` entry for `@earendil-works/pi-ai` is in [Tool schemas and arguments](current-version-hazards.md#tool-schemas-and-arguments).
 
 ## Lint, format, and tests
 
-- Lint with `oxlint` using `tsrs` (`tsrs-lint` for type-aware linting, replacing `oxlint-tsgolint`) and format with `oxfmt`, keeping `tsc` (including secondary configs such as declarations or JXA) as a separate required compiler gate. The configuration is `.oxlintrc.json` and `.oxfmtrc.json` at the root.
+- Lint with `oxlint` using `tsrs` (`tsrs-lint` for type-aware linting) and format with `oxfmt`, keeping `tsc` (including secondary configs such as declarations or JXA) as a separate required compiler gate. New repositories use `.oxlintrc.jsonc` and `.oxfmtrc.json` at the root (existing `.oxlintrc.json` files remain valid).
 - Follow the engineering standard at the version that the repository's `AGENTS.md` names. Record an exception in the repository. Do not add a suppression comment.
 - Tests use `node --test` on files named `test/<subject>.test.ts`. `npm test` runs all of them offline, with no credentials and no paid calls.
 - Keep at least one test that loads the extension through the real host and exercises the changed tool, command, or event.

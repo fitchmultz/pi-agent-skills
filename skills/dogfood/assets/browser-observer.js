@@ -281,17 +281,17 @@
     const payload = {};
     try {
       if ("name" in reason && typeof reason.name === "string") {
-        payload.name = safeText(reason.name, 80);
+        payload["name"] = safeText(reason.name, 80);
       }
       if ("message" in reason && typeof reason.message === "string") {
-        payload.message = safeText(reason.message, 240);
+        payload["message"] = safeText(reason.message, 240);
       }
       if ("code" in reason) {
         const code = reason.code;
         if (typeof code === "string") {
-          payload.code = safeText(code, 80);
+          payload["code"] = safeText(code, 80);
         } else if (typeof code === "number") {
-          payload.code = code;
+          payload["code"] = code;
         }
       }
     } catch {
@@ -309,16 +309,16 @@
     if (payload === null) {
       return { reason: safeText(reason, 240) };
     }
-    const message = payload.message;
-    const name = payload.name;
+    const message = payload["message"];
+    const name = payload["name"];
     if (typeof message === "string" && message.length > 0) {
-      payload.reason = message;
+      payload["reason"] = message;
     } else if (typeof name === "string" && name.length > 0) {
-      payload.reason = name;
-    } else if (payload.code !== undefined) {
-      payload.reason = safeText(payload.code, 80);
+      payload["reason"] = name;
+    } else if (payload["code"] !== undefined) {
+      payload["reason"] = safeText(payload["code"], 80);
     } else {
-      payload.reason = safeText(reason, 240);
+      payload["reason"] = safeText(reason, 240);
     }
     return payload;
   };

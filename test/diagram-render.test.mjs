@@ -39,7 +39,7 @@ const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
 /** @param {string} bin */
 function rendererPath(bin) {
-  const searchPath = process.env.PATH ?? "";
+  const searchPath = process.env["PATH"] ?? "";
   return searchPath === "" ? bin : `${bin}:${searchPath}`;
 }
 
@@ -69,7 +69,7 @@ function renderAsync(args, env = {}) {
       script,
       args,
       { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", ...env } },
-      (/** @type {(Error & import("node:child_process").ExecFileException) | null} */ error, stdout, stderr) => {
+      (/** @type {(Error & import("node:child_process").ExecException) | null} */ error, stdout, stderr) => {
         if (error && typeof error.code !== "number" && typeof error.signal !== "string") {
           reject(error);
           return;

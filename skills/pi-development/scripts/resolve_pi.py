@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = []
 # ///
 """Resolve the package root behind the active pi command, and compare that host with the skill's stamp."""
@@ -60,7 +60,7 @@ def unwrap_shim(path: Path) -> tuple[Path, str]:
     if not executable:
         fail(f"{path} is a {manager} shim, but {manager} is not on PATH")
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 -- PATH-resolved mise/asdf allowlist binary with fixed argv, no shell
             [executable, "which", "pi"],
             check=True,
             capture_output=True,

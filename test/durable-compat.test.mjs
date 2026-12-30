@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { after, test as nodeTest } from "node:test";
 import { assertSkillsCatalog, packAndExtract } from "../test-support/source-files.mjs";
 import { companionDir, hostImports, identifyHost } from "../test-support/verify-6cell-matrix.mjs";
 
-const durableDir = realpathSync(process.env.PI_DURABLE_PACKAGE_DIR ?? companionDir("@earendil-works/pi-durable"));
+const durableDir = realpathSync(process.env["PI_DURABLE_PACKAGE_DIR"] ?? companionDir("@earendil-works/pi-durable"));
 const { host, version: durableVersion } = identifyHost(durableDir, "durable");
 const hostHook = hostImports(durableDir, import.meta.url);
 const { Harness, MemoryStorage, createRegistry, SystemEntry, AssistantEntry, ToolResultEntry } =
@@ -19,7 +19,8 @@ const { createModels } = await import("@earendil-works/pi-ai/models");
 const { fauxProvider, fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai");
 hostHook.deregister();
 
-using workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-durable-"));
+const workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-durable-"));
+after(() => workspace.remove());
 const temp = workspace.path;
 const cwd = join(temp, "unrelated project");
 mkdirSync(cwd);
@@ -65,14 +66,14 @@ async function run(steps, extension) {
   }
 }
 
-await test("Durable can read a packed skill and run its helper from an unrelated project", async (t) => {
+nodeTest("Durable can read a packed skill and run its helper from an unrelated project", async (t) => {
   t.diagnostic(JSON.stringify({ host, durableDir, durableVersion, codemodeModuleVersion }));
   const file = join(skillsDir, "watch-pr", "SKILL.md");
   const helper = join(skillsDir, "watch-pr", "scripts", "watch-pr.mjs");
   const { system, results } = await run(
     [
       ({ messages }) => {
-        const prompt = messages.find((message) => message.role === "system")?.sections?.skills;
+        const prompt = messages.find((message) => message.role === "system")?.sections?.["skills"];
         assert.ok(typeof prompt === "string");
         assertSkillsCatalog(prompt, skillsDir);
         return fauxAssistantMessage(
@@ -87,7 +88,7 @@ await test("Durable can read a packed skill and run its helper from an unrelated
     ],
     createBundledSkillsExtension(),
   );
-  assert.equal(typeof system.sections?.skills, "string");
+  assert.equal(typeof system.sections?.["skills"], "string");
   assert.equal(results.length, 2);
   /** @type {Map<string, string>} */
   const output = new Map();
@@ -103,7 +104,7 @@ await test("Durable can read a packed skill and run its helper from an unrelated
   assert.match(output.get("bash") ?? "", /Usage: watch-pr\.mjs/);
 });
 
-await test("Durable explicit invocation preserves the lyrics body and trailing arguments", () => {
+nodeTest("Durable explicit invocation preserves the lyrics body and trailing arguments", () => {
   const base = join(skillsDir, "lyrics");
   const file = join(base, "SKILL.md");
   const body = readFileSync(file, "utf8")

@@ -24,7 +24,7 @@ const verifier = path.join(skill, "scripts/verify_png.mjs");
 const fileOps = path.join(skill, "scripts/file_ops.mjs");
 const starter = path.join(skill, "assets/html-starter.html");
 const chrome = findChrome();
-if (process.env.CI !== undefined && process.env.CI.length > 0) {
+if (process.env["CI"] !== undefined && process.env["CI"].length > 0) {
   assert.ok(
     chrome !== undefined && chrome.length > 0,
     "CI requires Chrome or Chromium. Set DIAGRAM_CHROME to its executable.",

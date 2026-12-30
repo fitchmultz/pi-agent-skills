@@ -47,31 +47,31 @@ function parseResolveOutput(stdout) {
   /** @type {unknown} */
   const parsed = JSON.parse(stdout);
   assert.ok(isRecord(parsed), "resolve_pi.py must print a JSON object");
-  assert.ok(typeof parsed.packageResolution === "string");
-  assert.ok(typeof parsed.launcherResolution === "string");
-  assert.ok(typeof parsed.packageRoot === "string");
-  assert.ok(parsed.piBin === null || typeof parsed.piBin === "string");
-  assert.ok(parsed.piExecutable === null || typeof parsed.piExecutable === "string");
-  assert.ok(typeof parsed.packageVersion === "string");
-  assert.ok(typeof parsed.stampPiVersion === "string");
-  assert.ok(typeof parsed.stampForkCommit === "string");
-  assert.ok(parsed.forkCommit === null || typeof parsed.forkCommit === "string");
-  assert.ok(typeof parsed.stampMatch === "boolean");
-  assert.ok(parsed.changelog === null || typeof parsed.changelog === "string");
-  assert.ok(typeof parsed.stampNote === "string");
+  assert.ok(typeof parsed["packageResolution"] === "string");
+  assert.ok(typeof parsed["launcherResolution"] === "string");
+  assert.ok(typeof parsed["packageRoot"] === "string");
+  assert.ok(parsed["piBin"] === null || typeof parsed["piBin"] === "string");
+  assert.ok(parsed["piExecutable"] === null || typeof parsed["piExecutable"] === "string");
+  assert.ok(typeof parsed["packageVersion"] === "string");
+  assert.ok(typeof parsed["stampPiVersion"] === "string");
+  assert.ok(typeof parsed["stampForkCommit"] === "string");
+  assert.ok(parsed["forkCommit"] === null || typeof parsed["forkCommit"] === "string");
+  assert.ok(typeof parsed["stampMatch"] === "boolean");
+  assert.ok(parsed["changelog"] === null || typeof parsed["changelog"] === "string");
+  assert.ok(typeof parsed["stampNote"] === "string");
   return {
-    packageResolution: parsed.packageResolution,
-    launcherResolution: parsed.launcherResolution,
-    packageRoot: parsed.packageRoot,
-    piBin: parsed.piBin,
-    piExecutable: parsed.piExecutable,
-    packageVersion: parsed.packageVersion,
-    stampPiVersion: parsed.stampPiVersion,
-    stampForkCommit: parsed.stampForkCommit,
-    forkCommit: parsed.forkCommit,
-    stampMatch: parsed.stampMatch,
-    changelog: parsed.changelog,
-    stampNote: parsed.stampNote,
+    packageResolution: parsed["packageResolution"],
+    launcherResolution: parsed["launcherResolution"],
+    packageRoot: parsed["packageRoot"],
+    piBin: parsed["piBin"],
+    piExecutable: parsed["piExecutable"],
+    packageVersion: parsed["packageVersion"],
+    stampPiVersion: parsed["stampPiVersion"],
+    stampForkCommit: parsed["stampForkCommit"],
+    forkCommit: parsed["forkCommit"],
+    stampMatch: parsed["stampMatch"],
+    changelog: parsed["changelog"],
+    stampNote: parsed["stampNote"],
   };
 }
 
@@ -82,8 +82,9 @@ function parseResolveOutput(stdout) {
  */
 function resolvePi(args, env, pathValue) {
   const python =
-    process.env.PYTHON ??
-    process.env.PATH?.split(path.delimiter)
+    process.env["PYTHON"] ??
+    process.env["PATH"]
+      ?.split(path.delimiter)
       .map((directory) => path.join(directory, process.platform === "win32" ? "python.exe" : "python3"))
       .find((candidate) => existsSync(candidate));
   assert.ok(python !== undefined && python.length > 0, "python3 is required for resolve_pi.py tests");

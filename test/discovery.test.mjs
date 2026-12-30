@@ -26,16 +26,16 @@ import {
  */
 function assertHostExports(value) {
   assert.ok(isRecord(value), "Selected host module must export an object");
-  assert.equal(typeof value.DefaultResourceLoader, "function", "Host module must export DefaultResourceLoader");
+  assert.equal(typeof value["DefaultResourceLoader"], "function", "Host module must export DefaultResourceLoader");
   assert.ok(
-    (typeof value.SettingsManager === "object" || typeof value.SettingsManager === "function") &&
-      value.SettingsManager !== null &&
-      typeof Reflect.get(value.SettingsManager, "inMemory") === "function",
+    (typeof value["SettingsManager"] === "object" || typeof value["SettingsManager"] === "function") &&
+      value["SettingsManager"] !== null &&
+      typeof Reflect.get(value["SettingsManager"], "inMemory") === "function",
     "Host module must export SettingsManager.inMemory",
   );
 }
 
-const envHostIndex = process.env.PI_HOST_INDEX;
+const envHostIndex = process.env["PI_HOST_INDEX"];
 const hostIndex =
   envHostIndex !== undefined && envHostIndex.length > 0
     ? pathToFileURL(envHostIndex).href
@@ -58,7 +58,7 @@ function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
   writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [join(temp, "package")] }));
   const hostEnv =
     process.platform === "win32"
-      ? { SystemRoot: process.env.SystemRoot, USERPROFILE: temp, PATH: dirname(process.execPath) }
+      ? { SystemRoot: process.env["SystemRoot"], USERPROFILE: temp, PATH: dirname(process.execPath) }
       : { PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin` };
   const env = { ...hostEnv, HOME: temp, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_PACKAGE_DIR: packageDir };
   const output = execFileSync(
@@ -87,15 +87,15 @@ function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
     .split("\n")
     .filter((line) => line.length > 0)
     .map(parseJson)
-    .find((event) => isRecord(event) && event.id === "skills");
+    .find((event) => isRecord(event) && event["id"] === "skills");
   assert.ok(isRecord(response), output);
-  assert.equal(response.success, true, output);
-  assert.ok(isRecord(response.data) && Array.isArray(response.data.commands), output);
-  const skillCommands = response.data.commands
-    .filter((command) => isRecord(command) && command.source === "skill")
+  assert.equal(response["success"], true, output);
+  assert.ok(isRecord(response["data"]) && Array.isArray(response["data"]["commands"]), output);
+  const skillCommands = response["data"]["commands"]
+    .filter((command) => isRecord(command) && command["source"] === "skill")
     .map((command) => {
-      assert.ok(isRecord(command) && typeof command.name === "string", output);
-      return command.name;
+      assert.ok(isRecord(command) && typeof command["name"] === "string", output);
+      return command["name"];
     })
     .sort(compareStrings);
   assert.deepEqual(skillCommands, expected.map((name) => `skill:${name}`).sort(compareStrings));
@@ -104,23 +104,23 @@ function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
 await test("native discovery finds all packed skills and retains their scripts and references", async (t) => {
   const packageDir = fileURLToPath(new URL("..", hostIndex));
   const rawHost = parseJson(readFileSync(join(packageDir, "package.json"), "utf8"));
-  assert.ok(isRecord(rawHost) && typeof rawHost.version === "string", "Host package.json must declare a version");
-  const hostVersion = rawHost.version;
-  const expectedPackageDir = process.env.PI_COMPAT_EXPECTED_PACKAGE_DIR;
+  assert.ok(isRecord(rawHost) && typeof rawHost["version"] === "string", "Host package.json must declare a version");
+  const hostVersion = rawHost["version"];
+  const expectedPackageDir = process.env["PI_COMPAT_EXPECTED_PACKAGE_DIR"];
   if (expectedPackageDir !== undefined && expectedPackageDir.length > 0) {
     assert.equal(realpathSync(packageDir), realpathSync(expectedPackageDir));
   }
-  const expectedVersion = process.env.PI_COMPAT_EXPECTED_VERSION;
+  const expectedVersion = process.env["PI_COMPAT_EXPECTED_VERSION"];
   if (expectedVersion !== undefined && expectedVersion.length > 0) {
     assert.equal(hostVersion, expectedVersion);
   }
   if (envHostIndex !== undefined && envHostIndex.length > 0) {
     assert.equal(realpathSync(envHostIndex), realpathSync(join(packageDir, "dist/index.js")));
   }
-  t.diagnostic(JSON.stringify({ host: process.env.PI_COMPAT_HOST ?? "local", version: hostVersion, packageDir }));
+  t.diagnostic(JSON.stringify({ host: process.env["PI_COMPAT_HOST"] ?? "local", version: hostVersion, packageDir }));
   const temp = mkdtempSync(join(tmpdir(), "pi-skills-discovery-"));
-  const previousHome = process.env.HOME;
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousHome = process.env["HOME"];
+  const previousAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const cwd = join(temp, "project");
   const agentDir = join(temp, "agent");
   mkdirSync(cwd);
@@ -152,8 +152,8 @@ await test("native discovery finds all packed skills and retains their scripts a
     assert.ok(
       ![...packedPaths].some((path) => /^(?:node_modules|\.github|\.pi|docs|evals|test|test-support)\//.test(path)),
     );
-    process.env.HOME = temp;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = temp;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     const settingsManager = SettingsManager.inMemory({ packages: [join(temp, "package")] });
     const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noContextFiles: true });
     await loader.reload();
@@ -181,14 +181,14 @@ await test("native discovery finds all packed skills and retains their scripts a
     t.diagnostic(`${skills.length} packed skills discovered by SDK and bundled CLI Pi ${hostVersion}`);
   } finally {
     if (previousHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = previousHome;
+      process.env["HOME"] = previousHome;
     }
     if (previousAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
     }
     rmSync(temp, { recursive: true, force: true });
   }
