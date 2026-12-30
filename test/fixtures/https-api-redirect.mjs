@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { ClientRequest } from "node:http";
 import https from "node:https";
 
-const targetBase = process.env.WATCH_PR_TEST_API_BASE;
+const targetBase = process.env["WATCH_PR_TEST_API_BASE"];
 if (targetBase !== undefined && targetBase.length > 0) {
   const originalRequest = https.request.bind(https);
   /**

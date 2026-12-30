@@ -11,7 +11,7 @@ import { windowsInvocation } from "../skills/code-smells/scripts/structure.mjs";
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("../skills/code-smells/scripts/structure.mjs", import.meta.url));
 const temporary = mkdtempSync(path.join(os.tmpdir(), "code-smells-structure-test-"));
-const tools = process.env.CODE_SMELLS_TOOLS_DIR ?? repoRoot;
+const tools = process.env["CODE_SMELLS_TOOLS_DIR"] ?? repoRoot;
 process.on("exit", () => rmSync(temporary, { recursive: true, force: true }));
 
 /**
@@ -167,47 +167,47 @@ function expectNumberMap(value, label) {
  */
 function parseGraphReport(raw) {
   const graph = expectRecord(raw, "report.graph");
-  const rawAdj = expectRecord(graph.graph, "report.graph.graph");
+  const rawAdj = expectRecord(graph["graph"], "report.graph.graph");
   /** @type {Record<string, string[]>} */
   const adjacency = {};
   for (const [key, value] of Object.entries(rawAdj)) {
     adjacency[key] = expectArray(value, `graph.${key}`).map((item) => expectString(item, `graph.${key}[]`));
   }
   return {
-    status: expectString(graph.status, "graph.status"),
+    status: expectString(graph["status"], "graph.status"),
     graph: adjacency,
-    cyclicComponents: expectArray(graph.cyclicComponents, "graph.cyclicComponents").map((item) => {
+    cyclicComponents: expectArray(graph["cyclicComponents"], "graph.cyclicComponents").map((item) => {
       const group = expectRecord(item, "cyclicComponent");
       return {
-        members: expectArray(group.members, "cyclicComponent.members").map((member) =>
+        members: expectArray(group["members"], "cyclicComponent.members").map((member) =>
           expectString(member, "cyclicComponent.member"),
         ),
-        edges: expectArray(group.edges, "cyclicComponent.edges").map((edge) => {
+        edges: expectArray(group["edges"], "cyclicComponent.edges").map((edge) => {
           const entry = expectRecord(edge, "cyclicComponent.edge");
           return {
-            from: expectString(entry.from, "edge.from"),
-            to: expectString(entry.to, "edge.to"),
+            from: expectString(entry["from"], "edge.from"),
+            to: expectString(entry["to"], "edge.to"),
           };
         }),
       };
     }),
-    parseErrors: expectArray(graph.parseErrors, "graph.parseErrors").map((item) => {
+    parseErrors: expectArray(graph["parseErrors"], "graph.parseErrors").map((item) => {
       const entry = expectRecord(item, "parseError");
       return {
-        path: expectString(entry.path, "parseError.path"),
-        error: expectString(entry.error, "parseError.error"),
+        path: expectString(entry["path"], "parseError.path"),
+        error: expectString(entry["error"], "parseError.error"),
       };
     }),
-    unresolvedImports: expectArray(graph.unresolvedImports, "graph.unresolvedImports"),
-    boundaryImports: expectArray(graph.boundaryImports, "graph.boundaryImports"),
-    unsupported: expectArray(graph.unsupported, "graph.unsupported").map((item) => {
+    unresolvedImports: expectArray(graph["unresolvedImports"], "graph.unresolvedImports"),
+    boundaryImports: expectArray(graph["boundaryImports"], "graph.boundaryImports"),
+    unsupported: expectArray(graph["unsupported"], "graph.unsupported").map((item) => {
       const entry = expectRecord(item, "unsupported");
       return {
-        path: expectString(entry.path, "unsupported.path"),
-        reason: expectString(entry.reason, "unsupported.reason"),
+        path: expectString(entry["path"], "unsupported.path"),
+        reason: expectString(entry["reason"], "unsupported.reason"),
       };
     }),
-    coverage: expectNumberMap(graph.coverage, "graph.coverage"),
+    coverage: expectNumberMap(graph["coverage"], "graph.coverage"),
   };
 }
 
@@ -217,47 +217,48 @@ function parseGraphReport(raw) {
  */
 function parseDuplicateGroup(raw) {
   const group = expectRecord(raw, "duplicateGroup");
-  const command = expectRecord(group.command, "duplicateGroup.command");
+  const command = expectRecord(group["command"], "duplicateGroup.command");
   return {
-    language: expectString(group.language, "duplicateGroup.language"),
-    status: expectString(group.status, "duplicateGroup.status"),
+    language: expectString(group["language"], "duplicateGroup.language"),
+    status: expectString(group["status"], "duplicateGroup.status"),
     command: {
-      exitCode: command.exitCode === null ? null : expectNumber(command.exitCode, "duplicateGroup.command.exitCode"),
+      exitCode:
+        command["exitCode"] === null ? null : expectNumber(command["exitCode"], "duplicateGroup.command.exitCode"),
     },
-    report: expectString(group.report, "duplicateGroup.report"),
-    manifest: expectString(group.manifest, "duplicateGroup.manifest"),
-    files: expectArray(group.files, "duplicateGroup.files").map((item) => {
+    report: expectString(group["report"], "duplicateGroup.report"),
+    manifest: expectString(group["manifest"], "duplicateGroup.manifest"),
+    files: expectArray(group["files"], "duplicateGroup.files").map((item) => {
       const entry = expectRecord(item, "duplicateGroup.file");
       return {
-        path: expectString(entry.path, "file.path"),
-        totalNumberOfTokens: expectStringOrNumber(entry.totalNumberOfTokens, "file.totalNumberOfTokens"),
+        path: expectString(entry["path"], "file.path"),
+        totalNumberOfTokens: expectStringOrNumber(entry["totalNumberOfTokens"], "file.totalNumberOfTokens"),
       };
     }),
-    duplications: expectArray(group.duplications, "duplicateGroup.duplications").map((item) => {
+    duplications: expectArray(group["duplications"], "duplicateGroup.duplications").map((item) => {
       const dup = expectRecord(item, "duplication");
       return {
-        lines: expectStringOrNumber(dup.lines, "duplication.lines"),
-        file: expectArray(dup.file, "duplication.file").map((fileItem) => {
+        lines: expectStringOrNumber(dup["lines"], "duplication.lines"),
+        file: expectArray(dup["file"], "duplication.file").map((fileItem) => {
           const entry = expectRecord(fileItem, "duplication.file[]");
           return {
-            path: expectString(entry.path, "duplication.file.path"),
-            line: expectStringOrNumber(entry.line, "duplication.file.line"),
-            endline: expectStringOrNumber(entry.endline, "duplication.file.endline"),
+            path: expectString(entry["path"], "duplication.file.path"),
+            line: expectStringOrNumber(entry["line"], "duplication.file.line"),
+            endline: expectStringOrNumber(entry["endline"], "duplication.file.endline"),
           };
         }),
       };
     }),
-    errors: expectArray(group.errors, "duplicateGroup.errors").map((item) => {
+    errors: expectArray(group["errors"], "duplicateGroup.errors").map((item) => {
       const entry = expectRecord(item, "duplicateGroup.error");
       /** @type {CloneErrorEntry} */
       const parsed = {};
-      if (entry.filename !== undefined) {
-        parsed.filename = expectString(entry.filename, "duplicateGroup.error.filename");
+      if (entry["filename"] !== undefined) {
+        parsed.filename = expectString(entry["filename"], "duplicateGroup.error.filename");
       }
       return parsed;
     }),
-    missing: expectArray(group.missing, "duplicateGroup.missing").map((item) => expectString(item, "missing")),
-    pmdVersion: expectString(group.pmdVersion, "duplicateGroup.pmdVersion"),
+    missing: expectArray(group["missing"], "duplicateGroup.missing").map((item) => expectString(item, "missing")),
+    pmdVersion: expectString(group["pmdVersion"], "duplicateGroup.pmdVersion"),
   };
 }
 
@@ -267,37 +268,37 @@ function parseDuplicateGroup(raw) {
  */
 function parseStructureReport(raw) {
   const report = expectRecord(raw, "report");
-  const toolsRecord = expectRecord(report.tools, "report.tools");
-  const duplicates = expectRecord(report.duplicates, "report.duplicates");
+  const toolsRecord = expectRecord(report["tools"], "report.tools");
+  const duplicates = expectRecord(report["duplicates"], "report.duplicates");
   return {
-    status: expectString(report.status, "report.status"),
-    files: expectArray(report.files, "report.files").map((item) => {
+    status: expectString(report["status"], "report.status"),
+    files: expectArray(report["files"], "report.files").map((item) => {
       const entry = expectRecord(item, "report.file");
       /** @type {StructureFileEntry} */
       const parsed = {
-        path: expectString(entry.path, "report.file.path"),
-        status: expectString(entry.status, "report.file.status"),
+        path: expectString(entry["path"], "report.file.path"),
+        status: expectString(entry["status"], "report.file.status"),
       };
-      if (entry.error !== undefined) {
-        parsed.error = expectString(entry.error, "report.file.error");
+      if (entry["error"] !== undefined) {
+        parsed.error = expectString(entry["error"], "report.file.error");
       }
       return parsed;
     }),
-    coverage: expectNumberMap(report.coverage, "report.coverage"),
-    tools: { versions: expectRecord(toolsRecord.versions, "report.tools.versions") },
-    graph: parseGraphReport(report.graph),
+    coverage: expectNumberMap(report["coverage"], "report.coverage"),
+    tools: { versions: expectRecord(toolsRecord["versions"], "report.tools.versions") },
+    graph: parseGraphReport(report["graph"]),
     duplicates: {
-      status: expectString(duplicates.status, "duplicates.status"),
-      groups: expectArray(duplicates.groups, "duplicates.groups").map(parseDuplicateGroup),
-      unsupported: expectArray(duplicates.unsupported, "duplicates.unsupported").map((item) => {
+      status: expectString(duplicates["status"], "duplicates.status"),
+      groups: expectArray(duplicates["groups"], "duplicates.groups").map(parseDuplicateGroup),
+      unsupported: expectArray(duplicates["unsupported"], "duplicates.unsupported").map((item) => {
         const entry = expectRecord(item, "duplicates.unsupported[]");
         return {
-          path: expectString(entry.path, "unsupported.path"),
-          reason: expectString(entry.reason, "unsupported.reason"),
+          path: expectString(entry["path"], "unsupported.path"),
+          reason: expectString(entry["reason"], "unsupported.reason"),
         };
       }),
-      suppressionMarkers: expectArray(duplicates.suppressionMarkers, "duplicates.suppressionMarkers"),
-      coverage: expectNumberMap(duplicates.coverage, "duplicates.coverage"),
+      suppressionMarkers: expectArray(duplicates["suppressionMarkers"], "duplicates.suppressionMarkers"),
+      coverage: expectNumberMap(duplicates["coverage"], "duplicates.coverage"),
     },
   };
 }
@@ -428,9 +429,9 @@ await test("CLI retains complete cyclic components and exposes parser/resolver g
     graph.unsupported.map((file) => file.path),
     ["other.py"],
   );
-  assert.equal(graph.coverage.parseErrors, 2);
-  assert.equal(graph.coverage.edges, 10);
-  assert.ok(Boolean(result.report.tools.versions.precinct));
+  assert.equal(graph.coverage["parseErrors"], 2);
+  assert.equal(graph.coverage["edges"], 10);
+  assert.ok(Boolean(result.report.tools.versions["precinct"]));
 });
 
 // Contract: no file-size or occurrence cap; cross-file lexical evidence is kept
@@ -523,13 +524,13 @@ await test("CLI keeps large files, every clone occurrence, languages, unusual pa
     .map((entry) => expectRecord(entry, "manifest entry"))
     .filter((entry) => "hashbangAsComment" in entry);
   assert.deepEqual(
-    normalized.map((entry) => expectString(entry.path, "entry.path")),
+    normalized.map((entry) => expectString(entry["path"], "entry.path")),
     ["cli.mjs"],
   );
   const firstNormalized = normalized[0];
   const cliFile = input.files.find((file) => file.path === "cli.mjs");
   assert.ok(firstNormalized !== undefined && cliFile !== undefined);
-  assert.equal(firstNormalized.sha256, cliFile.sha256);
+  assert.equal(firstNormalized["sha256"], cliFile.sha256);
   assert.equal(readFileSync(path.join(input.root, "cli.mjs"), "utf8"), sources["cli.mjs"]);
   const python = clones.groups.find((group) => group.language === "python");
   assert.ok(python !== undefined);
@@ -544,13 +545,15 @@ await test("CLI keeps large files, every clone occurrence, languages, unusual pa
     { path: "suppressed.js", line: 1, marker: "CPD-OFF" },
     { path: "suppressed.js", line: 3, marker: "CPD-ON" },
   ]);
-  assert.equal(clones.coverage.analyzed, input.files.length - 3);
-  assert.equal(clones.coverage.errors, 1);
-  assert.ok((clones.coverage.cloneGroups ?? 0) > 4); // Trivial token groups were not screened away.
+  assert.equal(clones.coverage["analyzed"], input.files.length - 3);
+  assert.equal(clones.coverage["errors"], 1);
+  assert.ok((clones.coverage["cloneGroups"] ?? 0) > 4); // Trivial token groups were not screened away.
   /** @type {unknown} */
   const rawReport = JSON.parse(readFileSync(path.join(result.output, "structure.json"), "utf8"));
   const toolVersion = expectString(
-    expectRecord(expectRecord(expectRecord(rawReport, "report").duplicates, "duplicates").tool, "tool").version,
+    expectRecord(expectRecord(expectRecord(rawReport, "report")["duplicates"], "duplicates")["tool"], "tool")[
+      "version"
+    ],
     "tool.version",
   );
   assert.match(toolVersion, /^\d+\.\d+\.\d+/);
@@ -566,7 +569,7 @@ await test("CLI preserves existing outputs and refuses stale or escaping invento
   assert.ok(clean.report !== null);
   assert.equal(clean.report.status, "complete");
   assert.deepEqual(clean.report.duplicates.groups[0]?.missing, []);
-  assert.equal(clean.report.graph.coverage.nodes, 1);
+  assert.equal(clean.report.graph.coverage["nodes"], 1);
   const existing = path.join(input.directory, "existing");
   mkdirSync(existing);
   writeFileSync(path.join(existing, "structure.json"), "valuable existing report");
@@ -583,7 +586,7 @@ await test("CLI preserves existing outputs and refuses stale or escaping invento
   assert.ok(staleFile !== undefined);
   assert.equal(staleFile.status, "input_error");
   assert.match(expectString(staleFile.error, "staleFile.error"), /hash differs/);
-  assert.equal(stale.report.coverage.ready, 0);
+  assert.equal(stale.report.coverage["ready"], 0);
 
   writeFileSync(
     input.inventory,
@@ -764,7 +767,7 @@ await test("CLI computes strongly connected components iteratively for deep impo
   const result = collect(input, "deep-report");
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.report !== null);
-  assert.equal(result.report.graph.coverage.nodes, count);
-  assert.equal(result.report.graph.coverage.edges, count - 1);
+  assert.equal(result.report.graph.coverage["nodes"], count);
+  assert.equal(result.report.graph.coverage["edges"], count - 1);
   assert.deepEqual(result.report.graph.cyclicComponents, []);
 });

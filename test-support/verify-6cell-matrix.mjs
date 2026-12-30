@@ -54,12 +54,12 @@ export function hostImports(dir, testURL) {
  * @param {string} [index]
  * @returns {string}
  */
-export function companionDir(name, index = process.env.PI_HOST_INDEX) {
+export function companionDir(name, index = process.env["PI_HOST_INDEX"]) {
   if (index !== undefined && index !== "") {
     try {
       return packageDir(name, index);
     } catch (error) {
-      if (!isRecord(error) || error.code !== "ERR_MODULE_NOT_FOUND") {
+      if (!isRecord(error) || error["code"] !== "ERR_MODULE_NOT_FOUND") {
         throw error;
       }
     }
@@ -75,13 +75,13 @@ export function companionDir(name, index = process.env.PI_HOST_INDEX) {
  */
 export function identifyHost(dir, layer) {
   const pkg = parseJson(readFileSync(join(dir, "package.json"), "utf8"));
-  assert.ok(isRecord(pkg) && typeof pkg.version === "string" && isRecord(pkg.repository));
-  assert.equal(pkg.name, packages[layer]);
-  const url = pkg.repository.url;
+  assert.ok(isRecord(pkg) && typeof pkg["version"] === "string" && isRecord(pkg["repository"]));
+  assert.equal(pkg["name"], packages[layer]);
+  const url = pkg["repository"]["url"];
   assert.ok(
     url === "git+https://github.com/earendil-works/pi.git" || url === "git+https://github.com/fitchmultz/pi.git",
   );
-  return { version: pkg.version, host: url.includes("fitchmultz") ? "fork" : "official" };
+  return { version: pkg["version"], host: url.includes("fitchmultz") ? "fork" : "official" };
 }
 
 /** @returns {string | undefined} */
@@ -120,7 +120,7 @@ function* roamCandidates(agent) {
   if (agent !== undefined && existsSync(agent)) {
     yield resolve(realpathSync(agent), "../../apps/roam");
   }
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
     const cli = join(dir, "pi-roam");
     if (existsSync(cli)) {
       yield resolve(dirname(realpathSync(cli)), "..");
@@ -215,21 +215,21 @@ function qualify(host, layer, dirs, roamForFacts, durableForFacts) {
       delete env[key];
     }
     if (layer === "base") {
-      env.PI_HOST_INDEX = join(row.path, "dist/index.js");
-      env.PI_COMPAT_EXPECTED_PACKAGE_DIR = row.path;
-      env.PI_COMPAT_EXPECTED_VERSION = row.version;
+      env["PI_HOST_INDEX"] = join(row.path, "dist/index.js");
+      env["PI_COMPAT_EXPECTED_PACKAGE_DIR"] = row.path;
+      env["PI_COMPAT_EXPECTED_VERSION"] = row.version;
     }
     if (layer === "durable") {
-      env.PI_DURABLE_PACKAGE_DIR = row.path;
+      env["PI_DURABLE_PACKAGE_DIR"] = row.path;
     }
     if (layer === "roam") {
-      env.PI_ROAM_PACKAGE_DIR = row.path;
+      env["PI_ROAM_PACKAGE_DIR"] = row.path;
     }
     if (layer === "base" && roamForFacts !== undefined) {
-      env.PI_ROAM_PACKAGE_DIR = roamForFacts;
+      env["PI_ROAM_PACKAGE_DIR"] = roamForFacts;
     }
     if (layer === "base" && durableForFacts !== undefined) {
-      env.PI_DURABLE_PACKAGE_DIR = realpathSync(durableForFacts);
+      env["PI_DURABLE_PACKAGE_DIR"] = realpathSync(durableForFacts);
     }
     const result = spawnSync(process.execPath, ["--test", ...tests[layer]], { cwd: root, env, encoding: "utf8" });
     if (result.error) {
@@ -286,8 +286,8 @@ function main() {
     value === undefined || value === "" ? undefined : value;
   const roam =
     values["fitch-roam"] ??
-    nonEmpty(process.env.PI_FITCH_ROAM_PACKAGE_DIR) ??
-    nonEmpty(process.env.PI_ROAM_PACKAGE_DIR) ??
+    nonEmpty(process.env["PI_FITCH_ROAM_PACKAGE_DIR"]) ??
+    nonEmpty(process.env["PI_ROAM_PACKAGE_DIR"]) ??
     builtRoam(agent);
   const roamForFacts = roam !== undefined && isBuiltFork(roam) ? realpathSync(roam) : undefined;
   const fork = {
@@ -330,7 +330,7 @@ if (import.meta.main) {
     main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    if (isRecord(error) && typeof error.code === "string" && error.code.startsWith("ERR_PARSE_ARGS")) {
+    if (isRecord(error) && typeof error["code"] === "string" && error["code"].startsWith("ERR_PARSE_ARGS")) {
       console.error(usage);
     }
     process.exitCode = 1;

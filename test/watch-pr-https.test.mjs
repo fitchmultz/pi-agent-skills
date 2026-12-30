@@ -81,8 +81,8 @@ function isRecord(value) {
 function graphqlBody(request) {
   /** @type {unknown} */
   const body = JSON.parse(request.rawBody);
-  assert(isRecord(body) && typeof body.query === "string" && isRecord(body.variables));
-  return { query: body.query, variables: body.variables };
+  assert(isRecord(body) && typeof body["query"] === "string" && isRecord(body["variables"]));
+  return { query: body["query"], variables: body["variables"] };
 }
 
 /**
@@ -186,12 +186,16 @@ process.exit(apiNext.code ?? 0);
 function parseCall(line) {
   /** @type {unknown} */
   const call = JSON.parse(line);
-  assert(isRecord(call) && typeof call.program === "string");
+  assert(isRecord(call) && typeof call["program"] === "string");
   const { program, argv, env } = call;
   assert(Array.isArray(argv) && argv.every((arg) => typeof arg === "string"));
-  assert(isRecord(env) && typeof env.hasGhToken === "boolean" && typeof env.hasGithubToken === "boolean");
-  assert(env.ghHost === null || typeof env.ghHost === "string");
-  return { program, argv, env: { hasGhToken: env.hasGhToken, hasGithubToken: env.hasGithubToken, ghHost: env.ghHost } };
+  assert(isRecord(env) && typeof env["hasGhToken"] === "boolean" && typeof env["hasGithubToken"] === "boolean");
+  assert(env["ghHost"] === null || typeof env["ghHost"] === "string");
+  return {
+    program,
+    argv,
+    env: { hasGhToken: env["hasGhToken"], hasGithubToken: env["hasGithubToken"], ghHost: env["ghHost"] },
+  };
 }
 
 /** @param {string} logFile */
@@ -473,7 +477,7 @@ await test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, Grap
         return;
       }
       if (query.includes("reviewThreads")) {
-        if (variables.endCursor === undefined || variables.endCursor === null) {
+        if (variables["endCursor"] === undefined || variables["endCursor"] === null) {
           sendJson(res, 200, {
             data: {
               repository: {
@@ -514,7 +518,7 @@ await test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, Grap
             },
           });
         } else {
-          assert.equal(variables.endCursor, "CUR_PAGE_2");
+          assert.equal(variables["endCursor"], "CUR_PAGE_2");
           sendJson(res, 200, {
             data: {
               repository: {
@@ -1104,7 +1108,7 @@ await test("watch-pr --once reuses one HTTPS client across multiple PRs for a na
       sendJson(res, 400, { message: "unexpected GraphQL query" });
       return;
     }
-    const number = variables.number;
+    const number = variables["number"];
     assert(typeof number === "number");
     sendJson(res, 200, {
       data: {
@@ -1142,7 +1146,7 @@ await test("watch-pr --once reuses one HTTPS client across multiple PRs for a na
     ["--import", httpsRedirect, watchPrScript, "--once", "--json", "101", "102", "--repo", "acme/app"],
     {
       ...process.env,
-      PATH: `${temp}:${process.env.PATH ?? ""}`,
+      PATH: `${temp}:${process.env["PATH"] ?? ""}`,
       WATCH_PR_CONFIG: configFile,
       WATCH_PR_GH: "",
       WATCH_PR_TEST_API_BASE: server.baseUrl,
@@ -1157,7 +1161,7 @@ await test("watch-pr --once reuses one HTTPS client across multiple PRs for a na
   assert(Array.isArray(verdicts) && verdicts.every(isRecord));
   assert.equal(verdicts.length, 2);
   assert.deepEqual(
-    verdicts.map((verdict) => verdict.verdict),
+    verdicts.map((verdict) => verdict["verdict"]),
     ["MERGED", "MERGED"],
   );
   assert.equal(server.requests.length, 2);
@@ -1255,7 +1259,7 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
         return;
       }
       if (query.includes("node(id:$id)")) {
-        const isComment = typeof variables.id === "string" && variables.id.startsWith("IC_");
+        const isComment = typeof variables["id"] === "string" && variables["id"].startsWith("IC_");
         sendJson(res, 200, {
           data: {
             node: {
@@ -1435,7 +1439,7 @@ await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real
     const beforeReqs = server.requests.length;
     const result = await runNode(["--import", fastClock, "--import", httpsRedirect, scriptPath, ...args], {
       ...process.env,
-      PATH: `${temp}:${process.env.PATH ?? ""}`,
+      PATH: `${temp}:${process.env["PATH"] ?? ""}`,
       WATCH_PR_CONFIG: configFile,
       WATCH_PR_TEST_API_BASE: server.baseUrl,
       NODE_EXTRA_CA_CERTS: cert.certPath,

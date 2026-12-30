@@ -2,10 +2,11 @@
 # Shared by the lint commands, which run from the repository root.
 active_child_pid=""
 cleanup_done=0
-tmp_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pi-skills-lint.XXXXXX")
+tmp_dir=""
 
 reap_child() {
   if [[ -n "$active_child_pid" ]]; then
+    pkill -TERM -P "$active_child_pid" 2>/dev/null || true
     kill "$active_child_pid" 2>/dev/null || true
     wait "$active_child_pid" 2>/dev/null || true
     active_child_pid=""
@@ -18,8 +19,11 @@ cleanup() {
     return "$exit_status"
   fi
   cleanup_done=1
+  trap - EXIT INT TERM
   reap_child
-  rm -rf -- "$tmp_dir"
+  if [[ -n "$tmp_dir" ]]; then
+    rm -rf -- "$tmp_dir"
+  fi
   return "$exit_status"
 }
 
@@ -42,6 +46,8 @@ run_owned() {
 trap cleanup EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+
+tmp_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pi-skills-lint.XXXXXX")
 
 version_at_least() {
   local actual=$1

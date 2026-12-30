@@ -1,27 +1,19 @@
 # Code quality and standards adoption
 
-This repository adopts the following pinned engineering standards (canonical latest links live in [`AGENTS.md`](../AGENTS.md)):
-
-- [Agentic Engineering Baseline v1.5](https://fitchhub.com/standards/agent-baseline/v1.5.md)
-- [Strict Oxlint and Oxfmt Engineering Standard v6.2](https://fitchhub.com/standards/oxlint-oxfmt/v6.2.md)
-- [Python Engineering Standard v1.4](https://fitchhub.com/standards/python/v1.4.md)
+This repository's pinned engineering standards (`agent-baseline v1.8`, `oxlint-oxfmt v6.4`, and `python v1.6`) and standing waivers live in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) and are validated by `npm run check:waivers`. Canonical latest links live in [`AGENTS.md`](../AGENTS.md). Executable configs and CI receipts own file lists, tool versions, and verification counts.
 
 ## Owned paths and configurations
 
-- **Node JS/MJS (`durable/**/*.mjs`, `evals/**/*.mjs`, `roam/**/*.mjs`, `scripts/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` (`allowJs`, `checkJs`, `noEmit`, `ESNext.Disposable`, strict family), `.oxlintrc.json` (type-aware, warnings denied), `.oxfmtrc.json`.
-- **Roam plugin (`roam/*.ts`, `roam/*.mjs`):** `roam/tsconfig.json` extends `@earendil-works/pi-roam/tsconfig.plugin.json` with `allowJs` and `checkJs`. Checked by `npm run typecheck` (`tsc --noEmit -p roam/tsconfig.json`) and discovered by type-aware Oxlint.
-- **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` uses DOM libraries with no Node globals. `skills/dogfood/assets/tsconfig.json` extends it for type-aware lint discovery.
-- **Node + DOM renderer (`skills/diagram-creation/scripts/render_html.mjs`):** `skills/diagram-creation/scripts/tsconfig.json` extends the browser project with Node types for the CLI and DOM types for its page script. The HTML test imports only the Node helpers in `html_setup.mjs`, so all tests use the root Node project.
-- **Python (`*.py`):** `test-support/lint-python.sh` discovers scripts through Git and checks each with ty. For PEP 723 scripts it also verifies the lockfile and uses the locked environment. Ruff targets Python 3.9, the oldest supported script runtime.
-- **Shell (`*.sh`):** `test-support/lint-shell.sh` checks all shell scripts. The shell and workflow checks share ShellCheck discovery and temporary tool cleanup in `test-support/lint-common.sh`.
-- **Workflows (`.github/workflows/pi-compatibility.yml`):** `test-support/lint-workflows.sh` requires actionlint 1.7.12 or newer and ShellCheck 0.12.0 or newer locally and in CI.
-
-## Toolchain verified locally
-
-- Node.js `v26.15.1` (floor `>=24.22.3 <25 || >=26.13.1`; CI runs Node 26)
-- `oxlint` `1.99.0`, `oxfmt` `0.84.0`, `tsrs` `7.1.0`, `@typescript/native` (`npm:typescript@7.1.2` for `npm run typecheck`), `typescript` `6.0.3` (for `precinct`, `filing-cabinet`, and `ts-api-utils` JS compiler API compatibility), `@types/node` `24.19.5`
-- `ruff` `0.17.8`, `ty` `1.5.0`, `uv` `0.14.0`
-- `shellcheck` `0.12.0`, `actionlint` `1.7.12`
+- **Shared TypeScript base (`tsconfig.base.json`):** declares `strict` and the strict-family compiler options (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `skipLibCheck: false`, and `lib: ["ES2025", "ESNext.Disposable"]`), extended by both the Node and browser projects.
+- **Node JS/MJS (`durable/**/*.mjs`, `evals/**/*.mjs`, `roam/**/*.mjs`, `scripts/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` extends `tsconfig.base.json` with `allowJs`, `checkJs`, `noEmit`, and `types: ["node"]`. `test/fixtures/*.mjs` are real checked modules. Type-aware Oxlint (`.oxlintrc.json`, warnings denied) and Oxfmt (`.oxfmtrc.json`) cover the repository.
+- **Generated and vendored files:** `.gitattributes` marks the npm and Python lockfiles as generated and only `*.woff2` and `OFL.txt` in `skills/diagram-creation/assets/fonts/` as vendored. `.ignore` excludes the same files from searches. In `.oxfmtrc.json`, the only explicit exclusion is `package-lock.json`. The adjacent `fonts.css` is owned and checked by Oxfmt and `check-size.sh`.
+- **Roam plugin (`roam/*.ts`, `roam/*.mjs`):** `roam/tsconfig.json` extends `@earendil-works/pi-roam/tsconfig.plugin.json` while enforcing the same strict-family options as `tsconfig.base.json`, with `allowJs` and `checkJs`. Checked by `npm run typecheck` and discovered by type-aware Oxlint.
+- **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` extends `tsconfig.base.json` with DOM libraries and no Node globals. `skills/dogfood/assets/tsconfig.json` extends it for type-aware lint discovery.
+- **Node + DOM renderer (`skills/diagram-creation/scripts/render_html.mjs`):** `skills/diagram-creation/scripts/tsconfig.json` extends `tsconfig.browser.json` with Node types for the CLI and DOM types for its page script. The HTML test imports only the Node helpers in `html_setup.mjs`, so all tests use the root Node project.
+- **Python (`*.py`):** all scripts require Python `>=3.12`. `ruff.toml` targets `py312` with `S603` enabled and `T20` scoped strictly to the five CLI entry-point scripts. `test-support/lint-python.sh` discovers scripts through Git, runs `ty` (`ty.toml`) with `--extra-search-path` per script directory, verifies PEP 723 lockfiles, exports `pylock.toml` lockfiles, and runs `pip-audit --strict --locked` (pass `--offline` to skip network vulnerability queries).
+- **Shell (`*.sh`):** `test-support/lint-shell.sh` checks all shell scripts with ShellCheck. The shell and workflow checks share ShellCheck discovery and temporary tool cleanup in `test-support/lint-common.sh`.
+- **Workflows (`.github/workflows/pi-compatibility.yml`):** `test-support/lint-workflows.sh` runs actionlint (with ShellCheck) and `test-support/check-workflow-pins.mjs` (enforcing Baseline v1.8 §8 SHA/digest pinning).
+- **Size and waiver gates:** `test-support/check-size.sh` enforces the Baseline v1.8 §2.2 byte and line-length ceilings (currently zero `sizeOverrides` in `.fitchhub/standards-record.json`). `test-support/check-waivers.mjs --probe` enforces Baseline v1.8 Appendix B schema validity, expiration dates, tracked scopes, and active removal probes.
 
 ## Verification commands
 
@@ -32,21 +24,20 @@ npm run typecheck
 npm run lint:shell
 npm run lint:python
 npm run lint:workflows
+npm run check:size
+npm run check:waivers
 npm test
 ```
 
 ## Documented exceptions
 
-- **Reusable workflow:** first-party `fitchmultz/*` workflows track `@main` by policy, so `.github/workflows/pi-compatibility.yml` uses `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main` rather than a commit SHA.
+Standing waivers are machine-enforced in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) (with scope, compensating checks, expiration dates, and removal probes verified by `npm run check:waivers`):
 
-- **`tsconfig.json#compilerOptions.skipLibCheck: true`:** scoped only to the root Node project because the transitive dependency `@google/genai/dist/node/node.d.ts` (pulled in by `@earendil-works/pi-coding-agent`) references DOM types absent from a pure Node `lib`. This repository owns zero `.d.ts` files, and both `tsconfig.browser.json` and `skills/diagram-creation/scripts/tsconfig.json` keep `skipLibCheck: false`. Remove this exception once `@google/genai` stops referencing DOM globals in its Node declaration entry point.
-- **`typescript` `6.0.3` alongside `@typescript/native` (`npm:typescript@7.1.2`):** `precinct@13.0.1`, `filing-cabinet@6.0.0`, and `ts-api-utils@2.5.0` require the TypeScript 6 JS compiler API (`ts.TypeFlags.Intrinsic` is absent in TypeScript 7.1.2). `npm run typecheck` runs `node node_modules/@typescript/native/bin/tsc` (7.1.2), while `node_modules/typescript` stays `6.0.3` for the code-smells analyzer dependencies per Oxlint/Oxfmt v6.2 §5.1. Remove the split once those analyzer dependencies support TypeScript 7.
+- **`skip-lib-check-root-tsconfig` and `skip-lib-check-roam-tsconfig`:** `skipLibCheck: true` on `tsconfig.json` and `roam/tsconfig.json` while upstream Pi SDK and Roam 1.12.0 declarations fail under TypeScript 7.1.2. The repository owns zero `.d.ts` files, and `tsconfig.browser.json` and `skills/diagram-creation/scripts/tsconfig.json` keep `skipLibCheck: false`.
+- **`dual-typescript-6-analyzer-api`:** `typescript@6.0.3` alongside `@typescript/native` (`npm:typescript@7.1.2`) while `precinct` and `filing-cabinet` require TypeScript 6 compiler APIs absent from TypeScript 7. `npm run typecheck` runs `@typescript/native` exclusively across all five `tsconfig` projects.
+- **`pip-audit-pillow-cve-2026-137940`:** ignores `CVE-2026-137940` on `pillow==13.0.0` in `skills/dogfood/scripts/analyze-video.py.lock` (`analyze-video.py` does not use `PIL.ImageMath`), probed automatically for a patched Pillow release.
 
-## Repository-wide verification
+Ordinary policy boundaries (no standing waiver required):
 
-Verified locally on 2026-12-28:
-
-- TypeScript reported zero diagnostics across the Node, browser, HTML renderer, and Roam plugin projects. Together they cover 64 JavaScript and TypeScript files: 36 under `durable/`, `evals/`, `roam/`, `scripts/`, `skills/`, and `test-support/`, all 26 test suites, and two test fixtures.
-- Type-aware Oxlint reported zero errors and zero warnings, with no `oxlint-disable` directives in source or tests.
-- `oxfmt --check .` passed on 173 files, including JavaScript, TypeScript, JSON, Markdown, and YAML. The only ignore patterns are `package-lock.json` and `test/fixtures/*.mjs.tmpl`.
-- Python checks passed for all five scripts and their locked environments. ShellCheck passed on all eight shell scripts, and actionlint passed on the compatibility workflow.
+- **Reusable workflow:** first-party read-only, non-secret `fitchmultz/.github` workflows track `@main` by policy (enforced by `test-support/check-workflow-pins.mjs`), so `.github/workflows/pi-compatibility.yml` calls `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main`.
+- **Inline Python lint rationales:** narrow `# noqa: BLE001` and `# noqa: S603` directives carry inline rationales beside the specific lines they govern.

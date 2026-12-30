@@ -1,4 +1,4 @@
-target-version = "py39"
+target-version = "py312"
 
 [lint]
 select = [
@@ -32,16 +32,16 @@ select = [
   "C400",
   "C401",
   "C402",
-  "ANN001",
-  "ANN002",
-  "ANN003",
-  "ANN201",
-  "ANN202",
-  "ANN204",
-  "ANN205",
-  "ANN206",
+  "ANN",
 ]
-ignore = ["E111", "E114", "E117", "W191", "E501", "S311", "S603", "S606", "S607"]
+ignore = ["W191", "E501", "S311", "S606", "S607", "ANN401"]
+
+[lint.flake8-annotations]
+mypy-init-return = true
 
 [lint.per-file-ignores]
-"skills/*/scripts/*.py" = ["T20"]
+"skills/code-smells/scripts/collect.py" = ["T20"]
+"skills/dogfood/scripts/analyze-video.py" = ["T20"]
+"skills/dogfood/scripts/vfr.py" = ["T20"]
+"skills/pi-development/scripts/resolve_pi.py" = ["T20"]
+"skills/ssh-unix-ops/scripts/ssh-unix-ops.py" = ["T20"]

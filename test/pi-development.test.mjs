@@ -27,10 +27,10 @@ function isRecord(value) {
  */
 function parseEvals(raw) {
   assert.ok(isRecord(raw), "evals.json must be an object");
-  assert.ok(Array.isArray(raw.evals), "evals.json.evals must be an array");
-  return raw.evals.map((entry) => {
-    assert.ok(isRecord(entry) && typeof entry.id === "string", "eval entry must have string id");
-    return { id: entry.id };
+  assert.ok(Array.isArray(raw["evals"]), "evals.json.evals must be an array");
+  return raw["evals"].map((entry) => {
+    assert.ok(isRecord(entry) && typeof entry["id"] === "string", "eval entry must have string id");
+    return { id: entry["id"] };
   });
 }
 
@@ -61,10 +61,10 @@ function parsePackShape(raw) {
  * @returns {{ devDependencies: Record<string, string> }}
  */
 function parsePackageManifest(raw) {
-  assert.ok(isRecord(raw) && isRecord(raw.devDependencies), "package.json must have devDependencies");
+  assert.ok(isRecord(raw) && isRecord(raw["devDependencies"]), "package.json must have devDependencies");
   /** @type {Record<string, string>} */
   const devDependencies = {};
-  for (const [key, value] of Object.entries(raw.devDependencies)) {
+  for (const [key, value] of Object.entries(raw["devDependencies"])) {
     if (typeof value === "string") {
       devDependencies[key] = value;
     }
@@ -77,15 +77,15 @@ function parsePackageManifest(raw) {
  * @returns {{ packages: Record<string, { version?: string }> }}
  */
 function parsePackageLock(raw) {
-  assert.ok(isRecord(raw) && isRecord(raw.packages), "package-lock.json must have packages");
+  assert.ok(isRecord(raw) && isRecord(raw["packages"]), "package-lock.json must have packages");
   /** @type {Record<string, { version?: string }>} */
   const packages = {};
-  for (const [key, value] of Object.entries(raw.packages)) {
+  for (const [key, value] of Object.entries(raw["packages"])) {
     if (isRecord(value)) {
       /** @type {{ version?: string }} */
       const entry = {};
-      if (typeof value.version === "string") {
-        entry.version = value.version;
+      if (typeof value["version"] === "string") {
+        entry.version = value["version"];
       }
       packages[key] = entry;
     }

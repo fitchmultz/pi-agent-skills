@@ -1,24 +1,14 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2024",
-    "lib": ["ES2024", "ESNext.Disposable"],
+    "target": "ES2025",
+    "lib": ["ES2025", "ESNext.Disposable"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "types": ["node"],
     "allowJs": true,
     "checkJs": true,
     "noEmit": true,
-    "strict": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noImplicitReturns": true,
-    "noFallthroughCasesInSwitch": true,
-    "noImplicitOverride": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noUncheckedSideEffectImports": true,
-    "forceConsistentCasingInFileNames": true,
-    "noCheck": false,
     "skipLibCheck": true
   },
   "include": [

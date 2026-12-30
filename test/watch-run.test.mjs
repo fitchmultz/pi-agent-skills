@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import test from "node:test";
+import { test as nodeTest } from "node:test";
 import { fileURLToPath } from "node:url";
 import { realDelay, runWithHarness } from "../test-support/watch-pr-harness.mjs";
 const { nextPollAt, waitUntilElapsed } = await import("../skills/watch-pr/scripts/gh-client.mjs");
@@ -15,7 +15,7 @@ const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs")
 
 const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-run.mjs", import.meta.url));
 const fastClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
-const fixture = readFileSync(new URL("./fixtures/watch-run-gh.mjs.tmpl", import.meta.url), "utf8");
+const fixture = readFileSync(new URL("./fixtures/watch-run-gh.mjs", import.meta.url), "utf8");
 
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const RUN_ID = "42858443183";
@@ -99,30 +99,30 @@ function parseRecordedCall(line) {
   const parsed = JSON.parse(line);
   if (
     !isRecord(parsed) ||
-    typeof parsed.program !== "string" ||
-    !Array.isArray(parsed.argv) ||
-    typeof parsed.at !== "number" ||
-    !isRecord(parsed.env) ||
-    typeof parsed.env.hasGhToken !== "boolean" ||
-    typeof parsed.env.hasGithubToken !== "boolean"
+    typeof parsed["program"] !== "string" ||
+    !Array.isArray(parsed["argv"]) ||
+    typeof parsed["at"] !== "number" ||
+    !isRecord(parsed["env"]) ||
+    typeof parsed["env"]["hasGhToken"] !== "boolean" ||
+    typeof parsed["env"]["hasGithubToken"] !== "boolean"
   ) {
     assert.fail(`unexpected recorded call entry: ${line}`);
   }
   /** @type {string[]} */
   const argv = [];
-  for (const arg of parsed.argv) {
+  for (const arg of parsed["argv"]) {
     if (typeof arg !== "string") {
       assert.fail(`expected string argv entry in ${line}`);
     }
     argv.push(arg);
   }
   return {
-    program: parsed.program,
+    program: parsed["program"],
     argv,
-    at: parsed.at,
+    at: parsed["at"],
     env: {
-      hasGhToken: parsed.env.hasGhToken,
-      hasGithubToken: parsed.env.hasGithubToken,
+      hasGhToken: parsed["env"]["hasGhToken"],
+      hasGithubToken: parsed["env"]["hasGithubToken"],
     },
   };
 }
@@ -312,7 +312,7 @@ async function watchRun(
         cwd,
         encoding: "utf8",
         env: {
-          PATH: `${temp}:${process.env.PATH ?? ""}`,
+          PATH: `${temp}:${process.env["PATH"] ?? ""}`,
           WATCH_PR_CONFIG: configFile,
           WATCH_RUN_ID: RUN_ID,
           WATCH_RUN_SCENARIO: scenario,
@@ -350,7 +350,7 @@ async function watchRun(
         if (argv[0] === "auth" && argv[1] === "token") {
           return { code: 1, stdout: "", stderr: "" };
         }
-        const childEnv = isRecord(options?.env) ? options.env : {};
+        const childEnv = isRecord(options?.["env"]) ? options["env"] : {};
         calls.push({
           program,
           argv: [...argv],
@@ -413,107 +413,110 @@ async function watchRun(
   }
 }
 
-await test("parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens", async () => {
-  const okPoll = {
-    run: makeRun(),
-    jobs: [makeJob("Build", "completed", "success")],
-  };
+nodeTest(
+  "parses run URLs, --repo + ID, and git origin remote, routing gh-work/gh-personal and stripping tokens",
+  async () => {
+    const okPoll = {
+      run: makeRun(),
+      jobs: [makeJob("Build", "completed", "success")],
+    };
 
-  // Run URL (including /job/<id> suffix) routes workos/tars through gh-work and strips ambient tokens.
-  const viaUrl = await watchRun([okPoll], {
-    args: [`${RUN_URL}/job/9999`, "--once"],
-    env: { GH_TOKEN: "ambient-1", GITHUB_TOKEN: "ambient-2" },
-  });
-  assert.equal(viaUrl.code, 0, viaUrl.err + viaUrl.out);
-  assert.deepEqual(viaUrl.gh, ["gh-work"]);
-  assert.ok(viaUrl.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
-  assert.equal(viaUrl.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
-  assert.equal(viaUrl.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
-
-  // A specific workflow attempt reads both metadata and jobs from the attempt endpoint.
-  const viaAttempt = await watchRun([okPoll], {
-    args: [`${RUN_URL}/attempts/2`, "--once"],
-  });
-  assert.equal(viaAttempt.code, 0, viaAttempt.err + viaAttempt.out);
-  assert.equal(viaAttempt.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2`);
-  assert.equal(viaAttempt.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2/jobs?per_page=100`);
-  assert.match(viaAttempt.verdict[1] ?? "", new RegExp(`/actions/runs/${RUN_ID}/attempts/2$`));
-  for (const suffix of ["/workflow", "/usage", "/job/9999", "/attempts/2/workflow"]) {
-    const subview = await watchRun([okPoll], { args: [`${RUN_URL}${suffix}`, "--once"] });
-    assert.equal(subview.code, 0, suffix + subview.err + subview.out);
-    const attemptPath = suffix.startsWith("/attempts/2") ? "/attempts/2" : "";
-    assert.equal(subview.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}${attemptPath}`);
-  }
-
-  // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
-  const viaRepo = await watchRun(
-    [
-      {
-        run: makeRun({ repo: "fitchmultz/pi" }),
-        jobs: [makeJob("Test", "completed", "success", "fitchmultz/pi")],
-      },
-    ],
-    {
-      args: [RUN_ID, "--repo", "fitchmultz/pi", "--once"],
-    },
-  );
-  assert.equal(viaRepo.code, 0, viaRepo.err + viaRepo.out);
-  assert.deepEqual(viaRepo.gh, ["gh-personal"]);
-  assert.equal(viaRepo.calls[0]?.argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
-
-  // WATCH_PR_GH overrides watch-pr.json.
-  const viaEnv = await watchRun([okPoll], {
-    args: [RUN_URL, "--once"],
-    env: { WATCH_PR_GH: "gh-custom" },
-  });
-  assert.equal(viaEnv.code, 0, viaEnv.err + viaEnv.out);
-  assert.deepEqual(viaEnv.gh, ["gh-custom"]);
-
-  // Numeric ID without --repo infers owner/repo from the git origin remote.
-  const repoDir = mkdtempSync(join(tmpdir(), "watch-run-origin-"));
-  try {
-    execFileSync("git", ["init", "--quiet", repoDir]);
-    execFileSync("git", ["-C", repoDir, "remote", "add", "origin", "git@github.com:workos/tars.git"]);
-    const viaOrigin = await watchRun([okPoll], {
-      args: [RUN_ID, "--once"],
-      cwd: repoDir,
+    // Run URL (including /job/<id> suffix) routes workos/tars through gh-work and strips ambient tokens.
+    const viaUrl = await watchRun([okPoll], {
+      args: [`${RUN_URL}/job/9999`, "--once"],
+      env: { GH_TOKEN: "ambient-1", GITHUB_TOKEN: "ambient-2" },
     });
-    assert.equal(viaOrigin.code, 0, viaOrigin.err + viaOrigin.out);
-    assert.deepEqual(viaOrigin.gh, ["gh-work"]);
-    assert.ok(viaOrigin.calls.some(({ argv }) => argv[1] === `repos/workos/tars/actions/runs/${RUN_ID}`));
-  } finally {
-    rmSync(repoDir, { recursive: true, force: true });
-  }
+    assert.equal(viaUrl.code, 0, viaUrl.err + viaUrl.out);
+    assert.deepEqual(viaUrl.gh, ["gh-work"]);
+    assert.ok(viaUrl.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
+    assert.equal(viaUrl.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}`);
+    assert.equal(viaUrl.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`);
 
-  // Usage and configuration errors exit 64.
-  const badUrl = await watchRun([], { args: ["https://github.com/workos/tars/pull/123"] });
-  assert.equal(badUrl.code, 64);
-  assert.match(badUrl.err, /not a workflow run ID or URL/);
+    // A specific workflow attempt reads both metadata and jobs from the attempt endpoint.
+    const viaAttempt = await watchRun([okPoll], {
+      args: [`${RUN_URL}/attempts/2`, "--once"],
+    });
+    assert.equal(viaAttempt.code, 0, viaAttempt.err + viaAttempt.out);
+    assert.equal(viaAttempt.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2`);
+    assert.equal(viaAttempt.calls[1]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}/attempts/2/jobs?per_page=100`);
+    assert.match(viaAttempt.verdict[1] ?? "", new RegExp(`/actions/runs/${RUN_ID}/attempts/2$`));
+    for (const suffix of ["/workflow", "/usage", "/job/9999", "/attempts/2/workflow"]) {
+      const subview = await watchRun([okPoll], { args: [`${RUN_URL}${suffix}`, "--once"] });
+      assert.equal(subview.code, 0, suffix + subview.err + subview.out);
+      const attemptPath = suffix.startsWith("/attempts/2") ? "/attempts/2" : "";
+      assert.equal(subview.calls[0]?.argv[1], `repos/workos/tars/actions/runs/${RUN_ID}${attemptPath}`);
+    }
 
-  for (const badDepot of [
-    "https://depot.dev/orgs/acme",
-    "https://depot.dev/orgs/acme/workflows/wf_1?attempt=2",
-    "http://depot.dev/orgs/acme/workflows/wf_1",
-  ]) {
-    const result = await watchRun([], { args: [badDepot, "--once"] });
-    assert.equal(result.code, 64);
-    assert.match(result.err, /invalid Depot CI URL/);
-  }
+    // Numeric ID + --repo routes fitchmultz/pi through gh-personal via "*" scope.
+    const viaRepo = await watchRun(
+      [
+        {
+          run: makeRun({ repo: "fitchmultz/pi" }),
+          jobs: [makeJob("Test", "completed", "success", "fitchmultz/pi")],
+        },
+      ],
+      {
+        args: [RUN_ID, "--repo", "fitchmultz/pi", "--once"],
+      },
+    );
+    assert.equal(viaRepo.code, 0, viaRepo.err + viaRepo.out);
+    assert.deepEqual(viaRepo.gh, ["gh-personal"]);
+    assert.equal(viaRepo.calls[0]?.argv[1], `repos/fitchmultz/pi/actions/runs/${RUN_ID}`);
 
-  const badInterval = await watchRun([], { args: [RUN_URL, "--interval", "0"] });
-  assert.equal(badInterval.code, 64);
-  assert.match(badInterval.err, /--interval must be a number greater than 0/);
+    // WATCH_PR_GH overrides watch-pr.json.
+    const viaEnv = await watchRun([okPoll], {
+      args: [RUN_URL, "--once"],
+      env: { WATCH_PR_GH: "gh-custom" },
+    });
+    assert.equal(viaEnv.code, 0, viaEnv.err + viaEnv.out);
+    assert.deepEqual(viaEnv.gh, ["gh-custom"]);
 
-  const badTimeout = await watchRun([], { args: [RUN_URL, "--timeout", ""] });
-  assert.equal(badTimeout.code, 64);
-  assert.match(badTimeout.err, /--timeout must be a number/);
+    // Numeric ID without --repo infers owner/repo from the git origin remote.
+    const repoDir = mkdtempSync(join(tmpdir(), "watch-run-origin-"));
+    try {
+      execFileSync("git", ["init", "--quiet", repoDir]);
+      execFileSync("git", ["-C", repoDir, "remote", "add", "origin", "git@github.com:workos/tars.git"]);
+      const viaOrigin = await watchRun([okPoll], {
+        args: [RUN_ID, "--once"],
+        cwd: repoDir,
+      });
+      assert.equal(viaOrigin.code, 0, viaOrigin.err + viaOrigin.out);
+      assert.deepEqual(viaOrigin.gh, ["gh-work"]);
+      assert.ok(viaOrigin.calls.some(({ argv }) => argv[1] === `repos/workos/tars/actions/runs/${RUN_ID}`));
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
 
-  const badConfig = await watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
-  assert.equal(badConfig.code, 64);
-  assert.match(badConfig.err, /unknown key "unknownKey"/);
-});
+    // Usage and configuration errors exit 64.
+    const badUrl = await watchRun([], { args: ["https://github.com/workos/tars/pull/123"] });
+    assert.equal(badUrl.code, 64);
+    assert.match(badUrl.err, /not a workflow run ID or URL/);
 
-await test("watch-run fetches run metadata and jobs concurrently", async (t) => {
+    for (const badDepot of [
+      "https://depot.dev/orgs/acme",
+      "https://depot.dev/orgs/acme/workflows/wf_1?attempt=2",
+      "http://depot.dev/orgs/acme/workflows/wf_1",
+    ]) {
+      const result = await watchRun([], { args: [badDepot, "--once"] });
+      assert.equal(result.code, 64);
+      assert.match(result.err, /invalid Depot CI URL/);
+    }
+
+    const badInterval = await watchRun([], { args: [RUN_URL, "--interval", "0"] });
+    assert.equal(badInterval.code, 64);
+    assert.match(badInterval.err, /--interval must be a number greater than 0/);
+
+    const badTimeout = await watchRun([], { args: [RUN_URL, "--timeout", ""] });
+    assert.equal(badTimeout.code, 64);
+    assert.match(badTimeout.err, /--timeout must be a number/);
+
+    const badConfig = await watchRun([], { args: [RUN_URL, "--once"], config: { workos: { unknownKey: true } } });
+    assert.equal(badConfig.code, 64);
+    assert.match(badConfig.err, /unknown key "unknownKey"/);
+  },
+);
+
+nodeTest("watch-run fetches run metadata and jobs concurrently", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-parallel-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const configFile = join(temp, "watch-pr.json");
@@ -559,7 +562,7 @@ await test("watch-run fetches run metadata and jobs concurrently", async (t) => 
   assert.equal(peak, 2);
 });
 
-await test("explicit attempt watches verify the latest attempt and reread superseded waiting attempts", async (t) => {
+nodeTest("explicit attempt watches verify the latest attempt and reread superseded waiting attempts", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-attempt-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const configFile = join(temp, "watch-pr.json");
@@ -664,205 +667,214 @@ await test("explicit attempt watches verify the latest attempt and reread supers
   assert.equal(raced.calls.filter((path) => path.endsWith("/attempts/1")).length, 2);
 });
 
-await test("handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs", async () => {
-  // Multi-poll run transitioning queued -> in_progress -> completed/success with paginated jobs.
-  const watched = await watchRun(
-    [
-      {
-        run: makeRun({ status: "queued", conclusion: null }),
-        jobs: [],
-      },
-      {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "in_progress", null)],
-      },
-      {
-        run: makeRun({ status: "completed", conclusion: "success" }),
-        jobPages: [
-          { total_count: 3, jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "completed", "success")] },
-          { total_count: 3, jobs: [makeJob("Optional", "completed", "skipped")] },
-        ],
-      },
-    ],
-    { args: [RUN_URL, "--interval", "0.02"] },
-  );
+nodeTest(
+  "handles normal run completion, paginated jobs, failure, cancellation, fail-fast, and skipped runs",
+  async () => {
+    // Multi-poll run transitioning queued -> in_progress -> completed/success with paginated jobs.
+    const watched = await watchRun(
+      [
+        {
+          run: makeRun({ status: "queued", conclusion: null }),
+          jobs: [],
+        },
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "in_progress", null)],
+        },
+        {
+          run: makeRun({ status: "completed", conclusion: "success" }),
+          jobPages: [
+            {
+              total_count: 3,
+              jobs: [makeJob("Lint", "completed", "success"), makeJob("Test", "completed", "success")],
+            },
+            { total_count: 3, jobs: [makeJob("Optional", "completed", "skipped")] },
+          ],
+        },
+      ],
+      { args: [RUN_URL, "--interval", "0.02"] },
+    );
 
-  assert.equal(watched.code, 0, watched.out + watched.err);
-  assert.deepEqual(watched.verdict, [
-    "PASSED",
-    `run: ${RUN_URL}`,
-    "workflow: Build & Deploy (completed/success)",
-    `commit: ${HEAD}`,
-    "jobs: 2 passed, 0 failed, 0 waiting, 0 active, 0 pending, 1 skipped",
-  ]);
-  assert.ok(watched.lines.some((line) => line.includes(`waiting on ${HEAD.slice(0, 7)}: workflow run is queued`)));
-  assert.ok(watched.lines.some((line) => line.includes("1 job active (Test)")));
+    assert.equal(watched.code, 0, watched.out + watched.err);
+    assert.deepEqual(watched.verdict, [
+      "PASSED",
+      `run: ${RUN_URL}`,
+      "workflow: Build & Deploy (completed/success)",
+      `commit: ${HEAD}`,
+      "jobs: 2 passed, 0 failed, 0 waiting, 0 active, 0 pending, 1 skipped",
+    ]);
+    assert.ok(watched.lines.some((line) => line.includes(`waiting on ${HEAD.slice(0, 7)}: workflow run is queued`)));
+    assert.ok(watched.lines.some((line) => line.includes("1 job active (Test)")));
 
-  // Completed failure exits 4 and includes failed job name and URL.
-  const failedJob = makeJob("Test Suite", "completed", "failure");
-  const failed = await watchRun([
-    {
-      run: makeRun({ status: "completed", conclusion: "failure" }),
-      jobs: [makeJob("Lint", "completed", "success"), failedJob],
-    },
-  ]);
-  assert.equal(failed.code, 4, failed.out);
-  assert.equal(failed.verdict[0], "FAILED: workflow run completed as failure");
-  assert.ok(failed.verdict.includes("jobs: 1 passed, 1 failed, 0 waiting, 0 active, 0 pending, 0 skipped"));
-  assert.ok(failed.verdict.includes(`  failed: Test Suite (failure) ${failedJob.html_url}`));
-
-  // Completed cancelled run exits 4 with CANCELLED headline.
-  const cancelledJob = makeJob("Deploy", "completed", "cancelled");
-  const cancelled = await watchRun([
-    {
-      run: makeRun({ status: "completed", conclusion: "cancelled" }),
-      jobs: [cancelledJob],
-    },
-  ]);
-  assert.equal(cancelled.code, 4, cancelled.out);
-  assert.equal(cancelled.verdict[0], "CANCELLED: workflow run was cancelled");
-  assert.ok(cancelled.verdict.includes(`  failed: Deploy (cancelled) ${cancelledJob.html_url}`));
-
-  // In-progress run with a failed job fails fast on the first poll without waiting for slower jobs.
-  const earlyFail = makeJob("Unit Tests", "completed", "failure");
-  const failFast = await watchRun(
-    [
-      {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [earlyFail, makeJob("Slow E2E", "in_progress", null)],
-      },
+    // Completed failure exits 4 and includes failed job name and URL.
+    const failedJob = makeJob("Test Suite", "completed", "failure");
+    const failed = await watchRun([
       {
         run: makeRun({ status: "completed", conclusion: "failure" }),
-        jobs: [earlyFail, makeJob("Slow E2E", "completed", "success")],
+        jobs: [makeJob("Lint", "completed", "success"), failedJob],
       },
-    ],
-    { args: [RUN_URL, "--interval", "0.02"] },
-  );
-  assert.equal(failFast.code, 4, failFast.out);
-  assert.equal(failFast.verdict[0], "FAILED: 1 job failed");
-  assert.equal(runEndpointCalls(failFast.calls).length, 1);
+    ]);
+    assert.equal(failed.code, 4, failed.out);
+    assert.equal(failed.verdict[0], "FAILED: workflow run completed as failure");
+    assert.ok(failed.verdict.includes("jobs: 1 passed, 1 failed, 0 waiting, 0 active, 0 pending, 0 skipped"));
+    assert.ok(failed.verdict.includes(`  failed: Test Suite (failure) ${failedJob.html_url}`));
 
-  // Completed skipped run fails closed with UNKNOWN (exit 7).
-  const skippedRun = await watchRun([
-    {
-      run: makeRun({ status: "completed", conclusion: "skipped" }),
-      jobs: [makeJob("Build", "completed", "skipped")],
-    },
-  ]);
-  assert.equal(skippedRun.code, 7, skippedRun.out);
-  assert.equal(skippedRun.verdict[0], "UNKNOWN: workflow run completed as skipped");
-});
+    // Completed cancelled run exits 4 with CANCELLED headline.
+    const cancelledJob = makeJob("Deploy", "completed", "cancelled");
+    const cancelled = await watchRun([
+      {
+        run: makeRun({ status: "completed", conclusion: "cancelled" }),
+        jobs: [cancelledJob],
+      },
+    ]);
+    assert.equal(cancelled.code, 4, cancelled.out);
+    assert.equal(cancelled.verdict[0], "CANCELLED: workflow run was cancelled");
+    assert.ok(cancelled.verdict.includes(`  failed: Deploy (cancelled) ${cancelledJob.html_url}`));
 
-await test("--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing", async () => {
-  const prodWaiting = makeJob("Deploy to Production", "waiting", null);
+    // In-progress run with a failed job fails fast on the first poll without waiting for slower jobs.
+    const earlyFail = makeJob("Unit Tests", "completed", "failure");
+    const failFast = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [earlyFail, makeJob("Slow E2E", "in_progress", null)],
+        },
+        {
+          run: makeRun({ status: "completed", conclusion: "failure" }),
+          jobs: [earlyFail, makeJob("Slow E2E", "completed", "success")],
+        },
+      ],
+      { args: [RUN_URL, "--interval", "0.02"] },
+    );
+    assert.equal(failFast.code, 4, failFast.out);
+    assert.equal(failFast.verdict[0], "FAILED: 1 job failed");
+    assert.equal(runEndpointCalls(failFast.calls).length, 1);
 
-  // Settles cleanly once both repeatable target jobs (bare name + "Workflow / Job") succeed.
-  const settled = await watchRun(
-    [
+    // Completed skipped run fails closed with UNKNOWN (exit 7).
+    const skippedRun = await watchRun([
       {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null)],
+        run: makeRun({ status: "completed", conclusion: "skipped" }),
+        jobs: [makeJob("Build", "completed", "skipped")],
       },
-      {
-        run: makeRun({ status: "waiting", conclusion: null }),
-        jobs: [
-          makeJob("Build", "completed", "success"),
-          makeJob("Deploy Staging", "completed", "success"),
-          prodWaiting,
-        ],
-      },
-    ],
-    {
-      args: [RUN_URL, "--interval", "0.02", "--until-job", "Build", "--until-job", "Build & Deploy / Deploy Staging"],
-    },
-  );
-  assert.equal(settled.code, 0, settled.out + settled.err);
-  assert.equal(settled.verdict[0], "SETTLED: 2 target jobs passed (Build, Build & Deploy / Deploy Staging)");
-  assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
-  assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
-  assert.ok(!settled.calls.some(({ argv }) => (argv[1] ?? "").includes("pending_deployments")));
+    ]);
+    assert.equal(skippedRun.code, 7, skippedRun.out);
+    assert.equal(skippedRun.verdict[0], "UNKNOWN: workflow run completed as skipped");
+  },
+);
 
-  // Target job failure exits 4 immediately even while other jobs are still running.
-  const failedStaging = makeJob("Deploy Staging", "completed", "timed_out");
-  const targetFailed = await watchRun(
-    [
-      {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [makeJob("Build", "completed", "success"), failedStaging, makeJob("Other Job", "in_progress", null)],
-      },
-    ],
-    { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
-  );
-  assert.equal(targetFailed.code, 4, targetFailed.out);
-  assert.equal(targetFailed.verdict[0], "FAILED: 1 target job failed (Deploy Staging)");
-  assert.ok(targetFailed.verdict.includes(`  failed: Deploy Staging (timed_out) ${failedStaging.html_url}`));
+nodeTest(
+  "--until-job settles when target jobs succeed while downstream deploy waits, and fails if a target fails/skips/missing",
+  async () => {
+    const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
-  // Target job cancelled exits 4 with CANCELLED.
-  const cancelledStaging = makeJob("Deploy Staging", "completed", "cancelled");
-  const targetCancelled = await watchRun(
-    [
+    // Settles cleanly once both repeatable target jobs (bare name + "Workflow / Job") succeed.
+    const settled = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null)],
+        },
+        {
+          run: makeRun({ status: "waiting", conclusion: null }),
+          jobs: [
+            makeJob("Build", "completed", "success"),
+            makeJob("Deploy Staging", "completed", "success"),
+            prodWaiting,
+          ],
+        },
+      ],
       {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [cancelledStaging],
+        args: [RUN_URL, "--interval", "0.02", "--until-job", "Build", "--until-job", "Build & Deploy / Deploy Staging"],
       },
-    ],
-    { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
-  );
-  assert.equal(targetCancelled.code, 4, targetCancelled.out);
-  assert.equal(targetCancelled.verdict[0], "CANCELLED: 1 target job cancelled (Deploy Staging)");
+    );
+    assert.equal(settled.code, 0, settled.out + settled.err);
+    assert.equal(settled.verdict[0], "SETTLED: 2 target jobs passed (Build, Build & Deploy / Deploy Staging)");
+    assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
+    assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
+    assert.ok(!settled.calls.some(({ argv }) => (argv[1] ?? "").includes("pending_deployments")));
 
-  // Target job skipped (e.g. upstream build failed) fails closed immediately with exit 4.
-  const buildFailed = makeJob("Build", "completed", "failure");
-  const targetSkipped = await watchRun(
-    [
-      {
-        run: makeRun({ status: "completed", conclusion: "failure" }),
-        jobs: [buildFailed, makeJob("Deploy Staging", "completed", "skipped")],
-      },
-    ],
-    { args: [RUN_URL, "--until-job", "Deploy Staging"] },
-  );
-  assert.equal(targetSkipped.code, 4, targetSkipped.out);
-  assert.equal(targetSkipped.verdict[0], "FAILED: 1 target job skipped (Deploy Staging)");
-  assert.ok(targetSkipped.verdict.includes(`  failed: Build (failure) ${buildFailed.html_url}`));
+    // Target job failure exits 4 immediately even while other jobs are still running.
+    const failedStaging = makeJob("Deploy Staging", "completed", "timed_out");
+    const targetFailed = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [makeJob("Build", "completed", "success"), failedStaging, makeJob("Other Job", "in_progress", null)],
+        },
+      ],
+      { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
+    );
+    assert.equal(targetFailed.code, 4, targetFailed.out);
+    assert.equal(targetFailed.verdict[0], "FAILED: 1 target job failed (Deploy Staging)");
+    assert.ok(targetFailed.verdict.includes(`  failed: Deploy Staging (timed_out) ${failedStaging.html_url}`));
 
-  // Missing target job on a completed success run returns UNKNOWN (exit 7).
-  const missingTarget = await watchRun(
-    [
-      {
-        run: makeRun({ status: "completed", conclusion: "success" }),
-        jobs: [makeJob("Build", "completed", "success")],
-      },
-    ],
-    { args: [RUN_URL, "--until-job", "Nonexistent Job"] },
-  );
-  assert.equal(missingTarget.code, 7, missingTarget.out);
-  assert.equal(missingTarget.verdict[0], "UNKNOWN: 1 target job not found in completed run (Nonexistent Job)");
+    // Target job cancelled exits 4 with CANCELLED.
+    const cancelledStaging = makeJob("Deploy Staging", "completed", "cancelled");
+    const targetCancelled = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [cancelledStaging],
+        },
+      ],
+      { args: [RUN_URL, "--interval", "0.02", "--until-job", "Deploy Staging"] },
+    );
+    assert.equal(targetCancelled.code, 4, targetCancelled.out);
+    assert.equal(targetCancelled.verdict[0], "CANCELLED: 1 target job cancelled (Deploy Staging)");
 
-  // The job's workflow_name takes precedence over the run's workflow name for "Workflow / Job" targets.
-  const byWorkflowName = await watchRun(
-    [
-      {
-        run: makeRun(),
-        jobs: [{ ...makeJob("Build", "completed", "success"), workflow_name: "Deploy" }],
-      },
-    ],
-    { args: [RUN_URL, "--until-job", "Deploy / Build"] },
-  );
-  assert.equal(byWorkflowName.code, 0, byWorkflowName.out);
-  assert.equal(byWorkflowName.verdict[0], "PASSED");
-  const byWorkflowFallback = await watchRun(
-    [
-      {
-        run: makeRun(),
-        jobs: [{ ...makeJob("Build", "completed", "success"), workflow: "Deploy" }],
-      },
-    ],
-    { args: [RUN_URL, "--until-job", "Deploy / Build"] },
-  );
-  assert.equal(byWorkflowFallback.code, 0, byWorkflowFallback.out);
-  assert.equal(byWorkflowFallback.verdict[0], "PASSED");
-});
+    // Target job skipped (e.g. upstream build failed) fails closed immediately with exit 4.
+    const buildFailed = makeJob("Build", "completed", "failure");
+    const targetSkipped = await watchRun(
+      [
+        {
+          run: makeRun({ status: "completed", conclusion: "failure" }),
+          jobs: [buildFailed, makeJob("Deploy Staging", "completed", "skipped")],
+        },
+      ],
+      { args: [RUN_URL, "--until-job", "Deploy Staging"] },
+    );
+    assert.equal(targetSkipped.code, 4, targetSkipped.out);
+    assert.equal(targetSkipped.verdict[0], "FAILED: 1 target job skipped (Deploy Staging)");
+    assert.ok(targetSkipped.verdict.includes(`  failed: Build (failure) ${buildFailed.html_url}`));
+
+    // Missing target job on a completed success run returns UNKNOWN (exit 7).
+    const missingTarget = await watchRun(
+      [
+        {
+          run: makeRun({ status: "completed", conclusion: "success" }),
+          jobs: [makeJob("Build", "completed", "success")],
+        },
+      ],
+      { args: [RUN_URL, "--until-job", "Nonexistent Job"] },
+    );
+    assert.equal(missingTarget.code, 7, missingTarget.out);
+    assert.equal(missingTarget.verdict[0], "UNKNOWN: 1 target job not found in completed run (Nonexistent Job)");
+
+    // The job's workflow_name takes precedence over the run's workflow name for "Workflow / Job" targets.
+    const byWorkflowName = await watchRun(
+      [
+        {
+          run: makeRun(),
+          jobs: [{ ...makeJob("Build", "completed", "success"), workflow_name: "Deploy" }],
+        },
+      ],
+      { args: [RUN_URL, "--until-job", "Deploy / Build"] },
+    );
+    assert.equal(byWorkflowName.code, 0, byWorkflowName.out);
+    assert.equal(byWorkflowName.verdict[0], "PASSED");
+    const byWorkflowFallback = await watchRun(
+      [
+        {
+          run: makeRun(),
+          jobs: [{ ...makeJob("Build", "completed", "success"), workflow: "Deploy" }],
+        },
+      ],
+      { args: [RUN_URL, "--until-job", "Deploy / Build"] },
+    );
+    assert.equal(byWorkflowFallback.code, 0, byWorkflowFallback.out);
+    assert.equal(byWorkflowFallback.verdict[0], "PASSED");
+  },
+);
 
 const DEPLOYMENTS = `runs/${RUN_ID}/pending_deployments`;
 const PRODUCTION_GATE = {
@@ -895,7 +907,7 @@ function finishedPoll() {
   };
 }
 
-await test("reports the run's manual deployment approval before sleeping, including for a waiting target", async () => {
+nodeTest("reports the run's manual deployment approval before sleeping, including for a waiting target", async () => {
   const alongsideActive = waitingPoll();
   alongsideActive.run.status = "in_progress";
   alongsideActive.jobs.push(makeJob("Other Job", "in_progress"));
@@ -918,7 +930,7 @@ await test("reports the run's manual deployment approval before sleeping, includ
   }
 });
 
-await test("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
+nodeTest("keeps polling across a timer-only gate or an explicitly opted-in manual gate", async () => {
   const timer = waitingPoll({
     ...PRODUCTION_GATE,
     reviewers: [],
@@ -978,7 +990,7 @@ function concurrencyPoll(holderJobStatus, { workflowLevel = false } = {}) {
   };
 }
 
-await test("reports the exact concurrency holder awaiting approval in default, settle, and target modes", async () => {
+nodeTest("reports the exact concurrency holder awaiting approval in default, settle, and target modes", async () => {
   /** @type {Array<[ReturnType<typeof concurrencyPoll>, string[]]>} */
   const cases = [
     [concurrencyPoll("waiting"), []],
@@ -1001,20 +1013,23 @@ await test("reports the exact concurrency holder awaiting approval in default, s
   }
 });
 
-await test("keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval", async () => {
-  const pending = concurrencyPoll("in_progress");
-  const active = {
-    run: makeRun({ status: "in_progress", conclusion: null }),
-    jobs: [makeJob("Deploy to Production", "in_progress"), makeJob("Another deploy", "pending")],
-  };
-  const result = await watchRun([pending, active, finishedPoll()], { args: [RUN_URL] });
-  assert.equal(result.code, 0, result.out + result.err);
-  assert.equal(result.verdict[0], "PASSED");
-  assert.equal(result.sleeps.length, 2);
-  assert.equal(result.calls.filter(({ argv }) => (argv[1] ?? "").endsWith(DEPLOYMENTS)).length, 1);
-});
+nodeTest(
+  "keeps polling while the exact concurrency holder's job runs, even if its run has a separate approval",
+  async () => {
+    const pending = concurrencyPoll("in_progress");
+    const active = {
+      run: makeRun({ status: "in_progress", conclusion: null }),
+      jobs: [makeJob("Deploy to Production", "in_progress"), makeJob("Another deploy", "pending")],
+    };
+    const result = await watchRun([pending, active, finishedPoll()], { args: [RUN_URL] });
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.equal(result.verdict[0], "PASSED");
+    assert.equal(result.sleeps.length, 2);
+    assert.equal(result.calls.filter(({ argv }) => (argv[1] ?? "").endsWith(DEPLOYMENTS)).length, 1);
+  },
+);
 
-await test("keeps polling when concurrency groups or holder job details cannot be read", async () => {
+nodeTest("keeps polling when concurrency groups or holder job details cannot be read", async () => {
   for (const endpoint of [`runs/${RUN_ID}/concurrency_groups`, "/actions/jobs/"]) {
     for (const status of [403, 404]) {
       const pending = concurrencyPoll("waiting");
@@ -1028,7 +1043,7 @@ await test("keeps polling when concurrency groups or holder job details cannot b
   }
 });
 
-await test("uses waiting job status when the pending deployments endpoint denies access", async () => {
+nodeTest("uses waiting job status when the pending deployments endpoint denies access", async () => {
   const waiting = waitingPoll();
   waiting.run.status = "in_progress";
   waiting.fail = {
@@ -1044,7 +1059,7 @@ await test("uses waiting job status when the pending deployments endpoint denies
   assert.ok(result.verdict.includes(`  waiting: Deploy to Production ${jobAt(waiting.jobs, 1).html_url}`));
 });
 
-await test("keeps polling when waiting status lags after GitHub clears the pending deployment", async () => {
+nodeTest("keeps polling when waiting status lags after GitHub clears the pending deployment", async () => {
   const waiting = waitingPoll();
   waiting.diagnostics[DEPLOYMENTS] = [];
   for (const flags of [[], ["--stop-at-waiting"]]) {
@@ -1055,7 +1070,7 @@ await test("keeps polling when waiting status lags after GitHub clears the pendi
   }
 });
 
-await test("checks the pending target's concurrency queue and ignores unrelated queues", async () => {
+nodeTest("checks the pending target's concurrency queue and ignores unrelated queues", async () => {
   const pending = concurrencyPoll("waiting");
   pending.run.status = "in_progress";
   pending.jobs.push(makeJob("Other Job", "in_progress"));
@@ -1078,90 +1093,93 @@ await test("checks the pending target's concurrency queue and ignores unrelated 
   }
 });
 
-await test("--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure", async () => {
-  const prodWaiting = makeJob("Deploy to Production", "waiting", null);
+nodeTest(
+  "--stop-at-waiting settles only when all non-waiting jobs passed and fails closed on any failure",
+  async () => {
+    const prodWaiting = makeJob("Deploy to Production", "waiting", null);
 
-  // Does not settle while another non-waiting job is still pending; settles once only waiting remains.
-  const settled = await watchRun(
-    [
-      {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null), prodWaiting],
-        diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
-      },
-      {
-        run: makeRun({ status: "waiting", conclusion: null }),
-        jobs: [
-          makeJob("Build", "completed", "success"),
-          makeJob("Deploy Staging", "completed", "success"),
-          prodWaiting,
-        ],
-        diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
-      },
-    ],
-    {
-      args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"],
-    },
-  );
-  assert.equal(settled.code, 0, settled.out + settled.err);
-  assert.equal(settled.verdict[0], "SETTLED: waiting at deployment gate (1 waiting job)");
-  assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
-  assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
-  assert.ok(settled.verdict.includes("  environment: production (current_user_can_approve: false)"));
-  assert.equal(settled.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1] ?? "")).length, 2);
-
-  // Fails closed immediately if any job failed before/alongside the waiting gate.
-  const brokenSmoke = makeJob("Smoke Test", "completed", "failure");
-  const failedBeforeGate = await watchRun(
-    [
-      {
-        run: makeRun({ status: "waiting", conclusion: null }),
-        jobs: [makeJob("Build", "completed", "success"), brokenSmoke, prodWaiting],
-      },
-    ],
-    { args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"] },
-  );
-  assert.equal(failedBeforeGate.code, 4, failedBeforeGate.out);
-  assert.equal(failedBeforeGate.verdict[0], "FAILED: 1 job failed");
-  assert.ok(failedBeforeGate.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
-  assert.ok(failedBeforeGate.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
-
-  // Combining --until-job with --stop-at-waiting still fails closed when another job failed even if the target passed.
-  const combinedFailed = await watchRun(
-    [
-      {
-        run: makeRun({ status: "in_progress", conclusion: null }),
-        jobs: [makeJob("Deploy Staging", "completed", "success"), brokenSmoke, prodWaiting],
-      },
-    ],
-    { args: [RUN_URL, "--once", "--until-job", "Deploy Staging", "--stop-at-waiting"] },
-  );
-  assert.equal(combinedFailed.code, 4, combinedFailed.out);
-  assert.equal(combinedFailed.verdict[0], "FAILED: 1 job failed");
-  assert.ok(combinedFailed.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
-
-  // --stop-at-waiting never reports SETTLED when pending_deployments is unreadable (403/404):
-  // a waiting job could be on an automatic timer rather than awaiting manual approval.
-  const deniedStopAtWaiting = await watchRun(
-    [
-      {
-        run: makeRun({ status: "waiting", conclusion: null }),
-        jobs: [makeJob("Build", "completed", "success"), prodWaiting],
-        fail: {
-          endpoint: DEPLOYMENTS,
-          status: 403,
-          body: { message: "Resource not accessible by integration" },
-          stderr: "gh: Resource not accessible by integration (HTTP 403)",
+    // Does not settle while another non-waiting job is still pending; settles once only waiting remains.
+    const settled = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [makeJob("Build", "completed", "success"), makeJob("Deploy Staging", "in_progress", null), prodWaiting],
+          diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
         },
+        {
+          run: makeRun({ status: "waiting", conclusion: null }),
+          jobs: [
+            makeJob("Build", "completed", "success"),
+            makeJob("Deploy Staging", "completed", "success"),
+            prodWaiting,
+          ],
+          diagnostics: { [DEPLOYMENTS]: [PRODUCTION_GATE] },
+        },
+      ],
+      {
+        args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"],
       },
-    ],
-    { args: [RUN_URL, "--once", "--stop-at-waiting"] },
-  );
-  assert.equal(deniedStopAtWaiting.code, 6, deniedStopAtWaiting.out);
-  assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
-});
+    );
+    assert.equal(settled.code, 0, settled.out + settled.err);
+    assert.equal(settled.verdict[0], "SETTLED: waiting at deployment gate (1 waiting job)");
+    assert.ok(settled.verdict.includes("jobs: 2 passed, 0 failed, 1 waiting, 0 active, 0 pending, 0 skipped"));
+    assert.ok(settled.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
+    assert.ok(settled.verdict.includes("  environment: production (current_user_can_approve: false)"));
+    assert.equal(settled.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1] ?? "")).length, 2);
 
-await test("reuses GitHub rate-limit backoff for primary and secondary limits", async () => {
+    // Fails closed immediately if any job failed before/alongside the waiting gate.
+    const brokenSmoke = makeJob("Smoke Test", "completed", "failure");
+    const failedBeforeGate = await watchRun(
+      [
+        {
+          run: makeRun({ status: "waiting", conclusion: null }),
+          jobs: [makeJob("Build", "completed", "success"), brokenSmoke, prodWaiting],
+        },
+      ],
+      { args: [RUN_URL, "--interval", "0.02", "--stop-at-waiting"] },
+    );
+    assert.equal(failedBeforeGate.code, 4, failedBeforeGate.out);
+    assert.equal(failedBeforeGate.verdict[0], "FAILED: 1 job failed");
+    assert.ok(failedBeforeGate.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
+    assert.ok(failedBeforeGate.verdict.includes(`  waiting: Deploy to Production ${prodWaiting.html_url}`));
+
+    // Combining --until-job with --stop-at-waiting still fails closed when another job failed even if the target passed.
+    const combinedFailed = await watchRun(
+      [
+        {
+          run: makeRun({ status: "in_progress", conclusion: null }),
+          jobs: [makeJob("Deploy Staging", "completed", "success"), brokenSmoke, prodWaiting],
+        },
+      ],
+      { args: [RUN_URL, "--once", "--until-job", "Deploy Staging", "--stop-at-waiting"] },
+    );
+    assert.equal(combinedFailed.code, 4, combinedFailed.out);
+    assert.equal(combinedFailed.verdict[0], "FAILED: 1 job failed");
+    assert.ok(combinedFailed.verdict.includes(`  failed: Smoke Test (failure) ${brokenSmoke.html_url}`));
+
+    // --stop-at-waiting never reports SETTLED when pending_deployments is unreadable (403/404):
+    // a waiting job could be on an automatic timer rather than awaiting manual approval.
+    const deniedStopAtWaiting = await watchRun(
+      [
+        {
+          run: makeRun({ status: "waiting", conclusion: null }),
+          jobs: [makeJob("Build", "completed", "success"), prodWaiting],
+          fail: {
+            endpoint: DEPLOYMENTS,
+            status: 403,
+            body: { message: "Resource not accessible by integration" },
+            stderr: "gh: Resource not accessible by integration (HTTP 403)",
+          },
+        },
+      ],
+      { args: [RUN_URL, "--once", "--stop-at-waiting"] },
+    );
+    assert.equal(deniedStopAtWaiting.code, 6, deniedStopAtWaiting.out);
+    assert.equal(deniedStopAtWaiting.verdict[0], "BLOCKED: waiting at deployment gate (approval details unavailable)");
+  },
+);
+
+nodeTest("reuses GitHub rate-limit backoff for primary and secondary limits", async () => {
   const futureReset = Math.floor(Date.now() / 1000) + 90;
   const primaryLimited = {
     fail: {
@@ -1213,34 +1231,36 @@ await test("reuses GitHub rate-limit backoff for primary and secondary limits", 
   );
 });
 
-await test("watch-run applies Depot repository timeouts, surfaces workflow errors, and retries only transient CLI failures", async (t) => {
-  const temp = mkdtempSync(join(tmpdir(), "watch-run-depot-"));
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const previousEnv = {
-    PATH: process.env.PATH,
-    WATCH_RUN_DEPOT_MODE: process.env.WATCH_RUN_DEPOT_MODE,
-    WATCH_RUN_DEPOT_FLAG: process.env.WATCH_RUN_DEPOT_FLAG,
-    WATCH_RUN_DEPOT_COUNT: process.env.WATCH_RUN_DEPOT_COUNT,
-  };
-  t.after(() => {
-    for (const [key, value] of Object.entries(previousEnv)) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
+nodeTest(
+  "watch-run applies Depot repository timeouts, surfaces workflow errors, and retries only transient CLI failures",
+  async (t) => {
+    const temp = mkdtempSync(join(tmpdir(), "watch-run-depot-"));
+    t.after(() => rmSync(temp, { recursive: true, force: true }));
+    const previousEnv = {
+      PATH: process.env["PATH"],
+      WATCH_RUN_DEPOT_MODE: process.env["WATCH_RUN_DEPOT_MODE"],
+      WATCH_RUN_DEPOT_FLAG: process.env["WATCH_RUN_DEPOT_FLAG"],
+      WATCH_RUN_DEPOT_COUNT: process.env["WATCH_RUN_DEPOT_COUNT"],
+    };
+    t.after(() => {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
       }
-    }
-  });
-  process.env.PATH = `${temp}:${previousEnv.PATH ?? ""}`;
-  process.env.WATCH_RUN_DEPOT_FLAG = join(temp, "transient-once");
-  process.env.WATCH_RUN_DEPOT_COUNT = join(temp, "count");
-  const configFile = join(temp, "watch-pr.json");
-  writeFileSync(configFile, "{}");
-  const countFile = process.env.WATCH_RUN_DEPOT_COUNT;
-  const depot = join(temp, "depot");
-  writeFileSync(
-    depot,
-    `#!${process.execPath}
+    });
+    process.env["PATH"] = `${temp}:${previousEnv.PATH ?? ""}`;
+    process.env["WATCH_RUN_DEPOT_FLAG"] = join(temp, "transient-once");
+    process.env["WATCH_RUN_DEPOT_COUNT"] = join(temp, "count");
+    const configFile = join(temp, "watch-pr.json");
+    writeFileSync(configFile, "{}");
+    const countFile = process.env["WATCH_RUN_DEPOT_COUNT"];
+    const depot = join(temp, "depot");
+    writeFileSync(
+      depot,
+      `#!${process.execPath}
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const mode = process.env.WATCH_RUN_DEPOT_MODE;
@@ -1294,64 +1314,65 @@ if (args[1] === "status") {
 process.stderr.write("unexpected depot args: " + args.join(" ") + "\\n");
 process.exit(1);
 `,
-    { mode: 0o755 },
-  );
-  const url = "https://depot.dev/orgs/acme/workflows/wf1";
-  const env = { ...process.env, WATCH_PR_CONFIG: configFile };
-  process.env.WATCH_RUN_DEPOT_MODE = "failed";
-  const failed = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
-  assert.equal(failed.code, 4, failed.stdout + failed.stderr);
-  const failedLine = failed.stdout
-    .trimEnd()
-    .split("\n")
-    .find((line) => !/^\d{4}-/.test(line));
-  assert.equal(failedLine, "FAILED: workflow run completed as failure: No matching runners");
+      { mode: 0o755 },
+    );
+    const url = "https://depot.dev/orgs/acme/workflows/wf1";
+    const env = { ...process.env, WATCH_PR_CONFIG: configFile };
+    process.env["WATCH_RUN_DEPOT_MODE"] = "failed";
+    const failed = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
+    assert.equal(failed.code, 4, failed.stdout + failed.stderr);
+    const failedLine = failed.stdout
+      .trimEnd()
+      .split("\n")
+      .find((line) => !/^\d{4}-/.test(line));
+    assert.equal(failedLine, "FAILED: workflow run completed as failure: No matching runners");
 
-  process.env.WATCH_RUN_DEPOT_MODE = "multiline";
-  const multiline = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
-  assert.equal(multiline.code, 4, multiline.stdout + multiline.stderr);
-  const multilineLines = multiline.stdout
-    .trimEnd()
-    .split("\n")
-    .filter((line) => !/^\d{4}-/.test(line));
-  assert.ok(multilineLines.length <= 20, multiline.stdout);
-  assert.ok(
-    Buffer.byteLength(multiline.stdout) <= 2048,
-    `expected <= 2048 bytes, got ${Buffer.byteLength(multiline.stdout)}`,
-  );
-  assert.match(
-    firstLine(multilineLines),
-    /^FAILED: workflow run completed as failure: Runner failed: pool offline x+…$/,
-  );
+    process.env["WATCH_RUN_DEPOT_MODE"] = "multiline";
+    const multiline = await runWithHarness(() => runWatchRun([url, "--once"], env), { fastClock: true });
+    assert.equal(multiline.code, 4, multiline.stdout + multiline.stderr);
+    const multilineLines = multiline.stdout
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !/^\d{4}-/.test(line));
+    assert.ok(multilineLines.length <= 20, multiline.stdout);
+    assert.ok(
+      Buffer.byteLength(multiline.stdout) <= 2048,
+      `expected <= 2048 bytes, got ${Buffer.byteLength(multiline.stdout)}`,
+    );
+    assert.match(
+      firstLine(multilineLines),
+      /^FAILED: workflow run completed as failure: Runner failed: pool offline x+…$/,
+    );
 
-  process.env.WATCH_RUN_DEPOT_MODE = "transient";
-  const transient = await runWithHarness(() => runWatchRun([url, "--interval", "0.02", "--timeout", "30"], env), {
-    fastClock: true,
-  });
-  assert.equal(transient.code, 0, transient.stdout + transient.stderr);
-  assert.match(transient.stdout, /retry 1\/5: .*i\/o timeout/);
-  const transientVerdict = transient.stdout
-    .trimEnd()
-    .split("\n")
-    .find((line) => !/^\d{4}-/.test(line));
-  assert.equal(transientVerdict, "PASSED");
+    process.env["WATCH_RUN_DEPOT_MODE"] = "transient";
+    const transient = await runWithHarness(() => runWatchRun([url, "--interval", "0.02", "--timeout", "30"], env), {
+      fastClock: true,
+    });
+    assert.equal(transient.code, 0, transient.stdout + transient.stderr);
+    assert.match(transient.stdout, /retry 1\/5: .*i\/o timeout/);
+    const transientVerdict = transient.stdout
+      .trimEnd()
+      .split("\n")
+      .find((line) => !/^\d{4}-/.test(line));
+    assert.equal(transientVerdict, "PASSED");
 
-  for (const mode of ["http401", "http403", "http404"]) {
-    writeFileSync(countFile, "");
-    process.env.WATCH_RUN_DEPOT_MODE = mode;
-    const permanent = await runWithHarness(() => runWatchRun([url, "--interval", "0.02"], env), { fastClock: true });
-    assert.equal(permanent.code, 7, permanent.stdout + permanent.stderr);
-    assert.equal(readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean).length, 1);
-  }
+    for (const mode of ["http401", "http403", "http404"]) {
+      writeFileSync(countFile, "");
+      process.env["WATCH_RUN_DEPOT_MODE"] = mode;
+      const permanent = await runWithHarness(() => runWatchRun([url, "--interval", "0.02"], env), { fastClock: true });
+      assert.equal(permanent.code, 7, permanent.stdout + permanent.stderr);
+      assert.equal(readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean).length, 1);
+    }
 
-  process.env.WATCH_RUN_DEPOT_MODE = "running";
-  writeFileSync(configFile, JSON.stringify({ "*": { timeoutSeconds: 10 }, "workos/tars": { timeoutSeconds: 5 } }));
-  const timed = await runWithHarness(() => runWatchRun([url], env), { fastClock: true });
-  assert.equal(timed.code, 8, timed.stdout + timed.stderr);
-  assert.match(timed.stdout, /^TIMEOUT: timed out after 5 s/m);
-});
+    process.env["WATCH_RUN_DEPOT_MODE"] = "running";
+    writeFileSync(configFile, JSON.stringify({ "*": { timeoutSeconds: 10 }, "workos/tars": { timeoutSeconds: 5 } }));
+    const timed = await runWithHarness(() => runWatchRun([url], env), { fastClock: true });
+    assert.equal(timed.code, 8, timed.stdout + timed.stderr);
+    assert.match(timed.stdout, /^TIMEOUT: timed out after 5 s/m);
+  },
+);
 
-await test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
+nodeTest("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", async () => {
   const active = { run: makeRun({ status: "in_progress", conclusion: null }), jobs: [makeJob("build", "in_progress")] };
   const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
   const timer = await watchRun([active], { config, args: [RUN_URL] });
@@ -1371,7 +1392,7 @@ await test("watch-run uses the repository timeout and repeats an unchanged wait 
   assert.equal(unlimited.sleeps.length, 7);
 });
 
-await test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", async () => {
+nodeTest("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", async () => {
   // 5 consecutive HTTP 502 responses exhaust retries and exit 7.
   const fail502 = {
     fail: {
@@ -1516,7 +1537,7 @@ await test("handles non-200 query errors, transient recovery, timeouts, --once, 
   );
 });
 
-await test("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
+nodeTest("watch-run adapts ordinary polls and respects explicit intervals down to 10s", async () => {
   const inProgress = {
     run: makeRun({ status: "in_progress", conclusion: null }),
     jobs: [makeJob("Build", "in_progress", null)],
@@ -1540,7 +1561,7 @@ await test("watch-run adapts ordinary polls and respects explicit intervals down
   ]);
 });
 
-await test("virtual clocks stay frozen across real wall-clock pauses and only advance on virtual sleeps", async (t) => {
+nodeTest("virtual clocks stay frozen across real wall-clock pauses and only advance on virtual sleeps", async (t) => {
   const ghClientHref = new URL("../skills/watch-pr/scripts/gh-client.mjs", import.meta.url).href;
 
   // In-process harness: a real pause between nextPollAt(elapsed()) and waitUntilElapsed must not shrink sleeps.

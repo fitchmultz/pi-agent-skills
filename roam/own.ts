@@ -1,6 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
-import { defineFacet, type Facet, type PiRoamPrincipal, type Registry } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type Registry } from "@earendil-works/pi-roam/v1";
 import * as promptApi from "@earendil-works/pi-roam/v1/prompt";
 import { loadPluginSkillsFromDir, type PluginSkill } from "./bundle.mjs";
 
@@ -15,7 +15,7 @@ function detectPluginSkillsRegistry(): SkillsRegistry | undefined {
   return isSkillsRegistry(candidate) ? candidate : undefined;
 }
 
-export function createSkillsFacet(): Facet<PiRoamPrincipal> {
+export function createSkillsFacet(): ReturnType<typeof defineFacet> {
   const registry = detectPluginSkillsRegistry();
   return defineFacet((_host, self) => {
     if (registry === undefined) {

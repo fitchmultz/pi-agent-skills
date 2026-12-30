@@ -86,10 +86,10 @@ function isRecord(value) {
  */
 function depotEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
-  delete env.GH_TOKEN;
-  delete env.GITHUB_TOKEN;
-  delete env.GH_ENTERPRISE_TOKEN;
-  delete env.GITHUB_ENTERPRISE_TOKEN;
+  delete env["GH_TOKEN"];
+  delete env["GITHUB_TOKEN"];
+  delete env["GH_ENTERPRISE_TOKEN"];
+  delete env["GITHUB_ENTERPRISE_TOKEN"];
   return env;
 }
 
@@ -98,7 +98,7 @@ function depotEnv(baseEnv = process.env) {
  * @returns {value is DepotRun}
  */
 function isDepotRun(value) {
-  return isRecord(value) && typeof value.run_id === "string";
+  return isRecord(value) && typeof value["run_id"] === "string";
 }
 
 /**
@@ -108,9 +108,9 @@ function isDepotRun(value) {
 function isDepotStatus(value) {
   return (
     isRecord(value) &&
-    typeof value.run_id === "string" &&
-    typeof value.status === "string" &&
-    Array.isArray(value.workflows)
+    typeof value["run_id"] === "string" &&
+    typeof value["status"] === "string" &&
+    Array.isArray(value["workflows"])
   );
 }
 
@@ -152,16 +152,16 @@ function formatExecDetail(error, timeoutMs) {
   if (!isRecord(error)) {
     return String(error);
   }
-  if (error.killed === true || error.signal === "SIGTERM" || error.code === "ETIMEDOUT") {
+  if (error["killed"] === true || error["signal"] === "SIGTERM" || error["code"] === "ETIMEDOUT") {
     return `timed out after ${timeoutMs} ms`;
   }
-  if (typeof error.stderr === "string" && error.stderr.trim().length > 0) {
-    return error.stderr.trim();
+  if (typeof error["stderr"] === "string" && error["stderr"].trim().length > 0) {
+    return error["stderr"].trim();
   }
-  if (typeof error.message === "string") {
-    return error.message;
+  if (typeof error["message"] === "string") {
+    return error["message"];
   }
-  return typeof error.code === "string" ? error.code : "unknown error";
+  return typeof error["code"] === "string" ? error["code"] : "unknown error";
 }
 
 /**
@@ -184,8 +184,8 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
     /** @type {unknown} */
     const parsed = JSON.parse(stdout);
     return parsed;
-  } catch {
-    throw new DepotError(`depot ci ${args.join(" ")} did not return valid JSON`);
+  } catch (error) {
+    throw new DepotError(`depot ci ${args.join(" ")} did not return valid JSON`, { cause: error });
   }
 }
 
@@ -201,7 +201,7 @@ export async function resolveDepotRun({ org, id }) {
   } catch (error) {
     // `depot ci dispatch` prints /workflows/<run-id>, not /workflows/<workflow-id>.
     const cause = error instanceof Error ? error.cause : undefined;
-    const stderr = isRecord(cause) && typeof cause.stderr === "string" ? cause.stderr : "";
+    const stderr = isRecord(cause) && typeof cause["stderr"] === "string" ? cause["stderr"] : "";
     if (!stderr.includes("not_found: Workflow not found")) {
       throw error;
     }
@@ -211,9 +211,9 @@ export async function resolveDepotRun({ org, id }) {
     }
     return { run, workflowId: null };
   }
-  const run = isRecord(result) ? result.run : undefined;
-  const workflow = isRecord(result) ? result.workflow : undefined;
-  if (!isDepotRun(run) || !isRecord(workflow) || workflow.workflow_id !== id) {
+  const run = isRecord(result) ? result["run"] : undefined;
+  const workflow = isRecord(result) ? result["workflow"] : undefined;
+  if (!isDepotRun(run) || !isRecord(workflow) || workflow["workflow_id"] !== id) {
     throw new DepotError(`Depot returned no parent run for workflow ${id}`);
   }
   return { run, workflowId: id };

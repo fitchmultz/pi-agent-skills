@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { test as nodeTest } from "node:test";
 import { fileURLToPath } from "node:url";
 import { realDelay, runWithHarness } from "../test-support/watch-pr-harness.mjs";
 const { createGhClient } = await import("../skills/watch-pr/scripts/gh-client.mjs");
@@ -12,7 +12,7 @@ const { runPrLogs } = await import("../skills/watch-pr/scripts/pr-logs.mjs");
 const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs");
 
 const scripts = new URL("../skills/watch-pr/scripts/", import.meta.url);
-const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs.tmpl", import.meta.url), "utf8");
+const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs", import.meta.url), "utf8");
 const fakeClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
 const sha = "78acb52e0c871e5593e7be549be5c616d1ebbb63";
 const org = "0m123work0";
@@ -193,17 +193,17 @@ function parseRecordedCall(line) {
   const parsed = JSON.parse(line);
   if (
     !isRecord(parsed) ||
-    typeof parsed.cli !== "string" ||
-    typeof parsed.key !== "string" ||
-    !isUnknownArray(parsed.argv)
+    typeof parsed["cli"] !== "string" ||
+    typeof parsed["key"] !== "string" ||
+    !isUnknownArray(parsed["argv"])
   ) {
     assert.fail(`unexpected recorded call line: ${line}`);
   }
   return {
-    cli: parsed.cli,
-    key: parsed.key,
-    argv: requireStringArray(parsed.argv),
-    finished: typeof parsed.finished === "boolean" ? parsed.finished : undefined,
+    cli: parsed["cli"],
+    key: parsed["key"],
+    argv: requireStringArray(parsed["argv"]),
+    finished: typeof parsed["finished"] === "boolean" ? parsed["finished"] : undefined,
   };
 }
 
@@ -216,16 +216,16 @@ function parseFakeGhCall(line) {
   const parsed = JSON.parse(line);
   if (
     !isRecord(parsed) ||
-    !isUnknownArray(parsed.argv) ||
-    typeof parsed.hasGhToken !== "boolean" ||
-    typeof parsed.hasGithubToken !== "boolean"
+    !isUnknownArray(parsed["argv"]) ||
+    typeof parsed["hasGhToken"] !== "boolean" ||
+    typeof parsed["hasGithubToken"] !== "boolean"
   ) {
     assert.fail(`unexpected fake gh call line: ${line}`);
   }
   return {
-    argv: requireStringArray(parsed.argv),
-    hasGhToken: parsed.hasGhToken,
-    hasGithubToken: parsed.hasGithubToken,
+    argv: requireStringArray(parsed["argv"]),
+    hasGhToken: parsed["hasGhToken"],
+    hasGithubToken: parsed["hasGithubToken"],
   };
 }
 
@@ -236,15 +236,15 @@ function parseFakeGhCall(line) {
 function parsePrLogsJob(value) {
   const obj = requireRecord(value);
   return {
-    id: typeof obj.id === "string" ? obj.id : undefined,
-    name: typeof obj.name === "string" ? obj.name : undefined,
-    status: typeof obj.status === "string" ? obj.status : undefined,
-    omitted: obj.omitted === undefined ? undefined : requireString(obj.omitted, "omitted"),
-    errorMessage: typeof obj.errorMessage === "string" ? obj.errorMessage : undefined,
-    stepsUnavailable: typeof obj.stepsUnavailable === "boolean" ? obj.stepsUnavailable : undefined,
-    stepsTruncated: typeof obj.stepsTruncated === "boolean" ? obj.stepsTruncated : undefined,
-    failedSteps: requireStringArray(obj.failedSteps),
-    logTail: requireStringArray(obj.logTail),
+    id: typeof obj["id"] === "string" ? obj["id"] : undefined,
+    name: typeof obj["name"] === "string" ? obj["name"] : undefined,
+    status: typeof obj["status"] === "string" ? obj["status"] : undefined,
+    omitted: obj["omitted"] === undefined ? undefined : requireString(obj["omitted"], "omitted"),
+    errorMessage: typeof obj["errorMessage"] === "string" ? obj["errorMessage"] : undefined,
+    stepsUnavailable: typeof obj["stepsUnavailable"] === "boolean" ? obj["stepsUnavailable"] : undefined,
+    stepsTruncated: typeof obj["stepsTruncated"] === "boolean" ? obj["stepsTruncated"] : undefined,
+    failedSteps: requireStringArray(obj["failedSteps"]),
+    logTail: requireStringArray(obj["logTail"]),
   };
 }
 
@@ -254,21 +254,21 @@ function parsePrLogsJob(value) {
  */
 function parsePrLogsReport(value) {
   const obj = requireRecord(value);
-  const annotations = requireArray(obj.annotations).map((entry) => {
+  const annotations = requireArray(obj["annotations"]).map((entry) => {
     const rec = requireRecord(entry);
-    if (typeof rec.message !== "string") {
+    if (typeof rec["message"] !== "string") {
       assert.fail("expected annotation message string");
     }
-    return { message: rec.message };
+    return { message: rec["message"] };
   });
-  const rerunCommands = requireArray(obj.rerunCommands).map((cmd) => requireStringArray(cmd));
+  const rerunCommands = requireArray(obj["rerunCommands"]).map((cmd) => requireStringArray(cmd));
   return {
-    name: typeof obj.name === "string" ? obj.name : "",
-    runId: typeof obj.runId === "string" ? obj.runId : "",
+    name: typeof obj["name"] === "string" ? obj["name"] : "",
+    runId: typeof obj["runId"] === "string" ? obj["runId"] : "",
     annotations,
-    jobs: requireArray(obj.jobs).map(parsePrLogsJob),
+    jobs: requireArray(obj["jobs"]).map(parsePrLogsJob),
     rerunCommands,
-    errors: requireStringArray(obj.errors),
+    errors: requireStringArray(obj["errors"]),
   };
 }
 
@@ -281,9 +281,9 @@ function parsePrLogsPayload(stdout) {
   const parsed = JSON.parse(stdout);
   const obj = requireRecord(parsed);
   return {
-    head: typeof obj.head === "string" ? obj.head : "",
-    pr: typeof obj.pr === "string" ? obj.pr : "",
-    results: requireArray(obj.results).map(parsePrLogsReport),
+    head: typeof obj["head"] === "string" ? obj["head"] : "",
+    pr: typeof obj["pr"] === "string" ? obj["pr"] : "",
+    results: requireArray(obj["results"]).map(parsePrLogsReport),
   };
 }
 
@@ -639,7 +639,7 @@ function fixture() {
       failure_groups: [{ omitted_representative_count: 0 }],
       representative_attempts: [attemptId, attemptId2].flatMap((id) => {
         const entry = requireRecord(depot[depotCommand("diagnose", "--attempt", id)]?.data);
-        return requireArray(entry.representative_attempts);
+        return requireArray(entry["representative_attempts"]);
       }),
     },
   };
@@ -691,7 +691,7 @@ async function run(
       timeout: 15_000,
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         WATCH_PR_CONFIG: config,
         WATCH_PR_GH: "",
         PR_LOGS_FIXTURE: responsesPath,
@@ -724,7 +724,7 @@ async function run(
       if (argv[0] === "auth") {
         return { code: 1, stdout: "", stderr: "" };
       }
-      const childEnv = isRecord(options?.env) ? options.env : {};
+      const childEnv = isRecord(options?.["env"]) ? options["env"] : {};
       const blockedEnvTokens = [
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -780,66 +780,69 @@ function cliMap(responses, cli) {
   return map;
 }
 
-await test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", async (t) => {
-  const { status, stdout, stderr, calls } = await run(
-    t,
-    "pr-logs.mjs",
-    ["221", "--repo", "acme/app", "--max-lines", "2", "--json"],
-    fixture(),
-    { subprocess: true },
-  );
-  assert.equal(status, 0, `${stderr}\n${stdout}`);
-  const payload = parsePrLogsPayload(stdout);
-  assert.equal(payload.head, sha);
-  const reads = calls.filter(({ key }) => key === "graphql");
-  assert.equal(reads.length, 1);
-  const query = reads[0]?.argv.find((arg) => arg.startsWith("query=")) ?? "";
-  assert.match(query, /pullRequest\(number:\$number\)\{\s*headRefOid\b/);
-  assert.match(query, /\bheadRefName\b/);
-  assert.match(query, /\bheadRepository\{nameWithOwner\}/);
-  assert.match(query, /\bbaseRefName\b/);
-  assert.equal(payload.pr, `${browser}/pull/221`);
-  const depot = reportAt(payload.results, 0);
-  const verify = reportAt(payload.results, 1);
-  const actions = reportAt(payload.results, 2);
-  assert.equal(payload.results.length, 3);
-  assert.equal(depot.name, "Depot CI / test (6)");
-  assert.equal(depot.runId, runId);
-  assert.deepEqual(
-    depot.annotations.map(({ message }) => message),
-    [annotation.message, "Second page"],
-  );
-  assert.deepEqual(prLogsJobAt(depot.jobs, 0).failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(prLogsJobAt(depot.jobs, 0).logTail, ["assertion failed", "exit 1"]);
-  assert.deepEqual(depot.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId]]);
-  assert.deepEqual(verify.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId2]]);
-  assert.deepEqual(prLogsJobAt(verify.jobs, 0).failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(prLogsJobAt(actions.jobs, 0).failedSteps, ["Run tests"]);
-  assert.deepEqual(prLogsJobAt(actions.jobs, 0).logTail, [
-    "test\tRun tests\tfailure one",
-    "test\tRun tests\tfailure two",
-  ]);
-  assert.deepEqual(actions.rerunCommands, [
-    ["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "github.com/acme/app"],
-  ]);
-  assert.ok(calls.every(({ cli }) => cli === "gh-work" || cli === "depot"));
-  assert.equal(calls.filter(({ key }) => key === depotCommand("workflow", "show", workflowId)).length, 1);
-  assert.deepEqual(
-    calls.filter(({ argv }) => argv[1] === "status").map(({ argv }) => argv[2]),
-    [runId],
-  );
-  assert.deepEqual(
-    calls.filter(({ argv }) => argv[1] === "diagnose").map(({ key }) => key),
-    [depotCommand("diagnose", "--run", runId)],
-  );
-  assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
-});
+nodeTest(
+  "pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments",
+  async (t) => {
+    const { status, stdout, stderr, calls } = await run(
+      t,
+      "pr-logs.mjs",
+      ["221", "--repo", "acme/app", "--max-lines", "2", "--json"],
+      fixture(),
+      { subprocess: true },
+    );
+    assert.equal(status, 0, `${stderr}\n${stdout}`);
+    const payload = parsePrLogsPayload(stdout);
+    assert.equal(payload.head, sha);
+    const reads = calls.filter(({ key }) => key === "graphql");
+    assert.equal(reads.length, 1);
+    const query = reads[0]?.argv.find((arg) => arg.startsWith("query=")) ?? "";
+    assert.match(query, /pullRequest\(number:\$number\)\{\s*headRefOid\b/);
+    assert.match(query, /\bheadRefName\b/);
+    assert.match(query, /\bheadRepository\{nameWithOwner\}/);
+    assert.match(query, /\bbaseRefName\b/);
+    assert.equal(payload.pr, `${browser}/pull/221`);
+    const depot = reportAt(payload.results, 0);
+    const verify = reportAt(payload.results, 1);
+    const actions = reportAt(payload.results, 2);
+    assert.equal(payload.results.length, 3);
+    assert.equal(depot.name, "Depot CI / test (6)");
+    assert.equal(depot.runId, runId);
+    assert.deepEqual(
+      depot.annotations.map(({ message }) => message),
+      [annotation.message, "Second page"],
+    );
+    assert.deepEqual(prLogsJobAt(depot.jobs, 0).failedSteps, ["Run workspace tests"]);
+    assert.deepEqual(prLogsJobAt(depot.jobs, 0).logTail, ["assertion failed", "exit 1"]);
+    assert.deepEqual(depot.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId]]);
+    assert.deepEqual(verify.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId2]]);
+    assert.deepEqual(prLogsJobAt(verify.jobs, 0).failedSteps, ["Run workspace tests"]);
+    assert.deepEqual(prLogsJobAt(actions.jobs, 0).failedSteps, ["Run tests"]);
+    assert.deepEqual(prLogsJobAt(actions.jobs, 0).logTail, [
+      "test\tRun tests\tfailure one",
+      "test\tRun tests\tfailure two",
+    ]);
+    assert.deepEqual(actions.rerunCommands, [
+      ["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "github.com/acme/app"],
+    ]);
+    assert.ok(calls.every(({ cli }) => cli === "gh-work" || cli === "depot"));
+    assert.equal(calls.filter(({ key }) => key === depotCommand("workflow", "show", workflowId)).length, 1);
+    assert.deepEqual(
+      calls.filter(({ argv }) => argv[1] === "status").map(({ argv }) => argv[2]),
+      [runId],
+    );
+    assert.deepEqual(
+      calls.filter(({ argv }) => argv[1] === "diagnose").map(({ key }) => key),
+      [depotCommand("diagnose", "--run", runId)],
+    );
+    assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
+  },
+);
 
-await test("pr-logs reads a failing job only for its own PR when two PRs share a head commit", async (t) => {
+nodeTest("pr-logs reads a failing job only for its own PR when two PRs share a head commit", async (t) => {
   const responses = fixture();
   const passedUrl = `${browser}/actions/runs/${actionsRun.id - 1}`;
   const passedJobUrl = `${passedUrl}/job/${actionsJobId - 1}`;
-  responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs = [
+  responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`)["workflow_runs"] = [
     { ...actionsRun, pull_requests: [{ number: 222 }] },
     {
       ...actionsRun,
@@ -850,7 +853,7 @@ await test("pr-logs reads a failing job only for its own PR when two PRs share a
       pull_requests: [{ number: 221 }],
     },
   ];
-  responseData(responses, "gh-work", checkPath).check_runs = [
+  responseData(responses, "gh-work", checkPath)["check_runs"] = [
     failedActions,
     check(actionsJobId - 1, "test", "github-actions", 419, passedJobUrl, passedJobUrl, "success"),
   ];
@@ -870,44 +873,47 @@ await test("pr-logs reads a failing job only for its own PR when two PRs share a
   );
 });
 
-await test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", async (t) => {
-  const responses = fixture();
-  cliMap(responses, "gh-personal")[ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
-  const { status, stdout, calls } = await run(
-    t,
-    "pr-logs.mjs",
-    [actionsUrl, `${browser}/runs/${checkId}`, depotRunUrl],
-    responses,
-    { env: { WATCH_PR_GH: "gh-personal" } },
-  );
-  assert.equal(status, 7);
-  assert.match(stdout, /Failed step: Run tests/);
-  assert.match(stdout, /Read failed: gh-personal run view --job \d+: failed to get job log: expired/);
-  assert.match(stdout, /failure: tests\/server.test.ts:12 Expected 200, got 500/);
-  assert.match(stdout, /Depot CI \/ test \(6\) \(failed\)/);
-  assert.match(stdout, new RegExp(`depot ci retry ${runId} --org ${org} --failed --workflow ${workflowId}`));
-  assert.ok(calls.some(({ key }) => key === `${base}/check-runs/${checkId}`));
-  assert.ok(calls.some(({ key }) => key === depotCommand("run", "show", runId)));
-  assert.ok(calls.some(({ key }) => key === checkPath)); // Direct Depot run looked up its GitHub annotations.
-  assert.deepEqual(
-    calls
-      .filter(({ argv }) => argv[1] === "diagnose")
-      .map(({ key }) => key)
-      .sort(compareStrings),
-    [depotCommand("diagnose", "--attempt", attemptId), depotCommand("diagnose", "--run", runId)].sort(compareStrings),
-  );
-});
+nodeTest(
+  "pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails",
+  async (t) => {
+    const responses = fixture();
+    cliMap(responses, "gh-personal")[ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
+    const { status, stdout, calls } = await run(
+      t,
+      "pr-logs.mjs",
+      [actionsUrl, `${browser}/runs/${checkId}`, depotRunUrl],
+      responses,
+      { env: { WATCH_PR_GH: "gh-personal" } },
+    );
+    assert.equal(status, 7);
+    assert.match(stdout, /Failed step: Run tests/);
+    assert.match(stdout, /Read failed: gh-personal run view --job \d+: failed to get job log: expired/);
+    assert.match(stdout, /failure: tests\/server.test.ts:12 Expected 200, got 500/);
+    assert.match(stdout, /Depot CI \/ test \(6\) \(failed\)/);
+    assert.match(stdout, new RegExp(`depot ci retry ${runId} --org ${org} --failed --workflow ${workflowId}`));
+    assert.ok(calls.some(({ key }) => key === `${base}/check-runs/${checkId}`));
+    assert.ok(calls.some(({ key }) => key === depotCommand("run", "show", runId)));
+    assert.ok(calls.some(({ key }) => key === checkPath)); // Direct Depot run looked up its GitHub annotations.
+    assert.deepEqual(
+      calls
+        .filter(({ argv }) => argv[1] === "diagnose")
+        .map(({ key }) => key)
+        .sort(compareStrings),
+      [depotCommand("diagnose", "--attempt", attemptId), depotCommand("diagnose", "--run", runId)].sort(compareStrings),
+    );
+  },
+);
 
-await test("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
+nodeTest("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
   const responses = fixture();
   const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
-  diagnosis.representative_attempts = requireArray(diagnosis.representative_attempts).slice(0, 1);
-  const steps = requireArray(responseData(responses, "depot", depotCommand("steps", attemptId2)).steps);
-  requireRecord(steps[0]).name = "Verify workspace";
+  diagnosis["representative_attempts"] = requireArray(diagnosis["representative_attempts"]).slice(0, 1);
+  const steps = requireArray(responseData(responses, "depot", depotCommand("steps", attemptId2))["steps"]);
+  requireRecord(steps[0])["name"] = "Verify workspace";
   const attempts = requireArray(
-    responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId2)).representative_attempts,
+    responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId2))["representative_attempts"],
   );
-  requireRecord(attempts[0]).relevant_lines = [{ content: "Verify failed after a dependency failed" }];
+  requireRecord(attempts[0])["relevant_lines"] = [{ content: "Verify failed after a dependency failed" }];
 
   const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
@@ -925,75 +931,78 @@ await test("pr-logs reads attempt details for an ungrouped Depot job absent from
   );
 });
 
-await test("pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps", async (t) => {
-  const responses = fixture();
-  const otherId = "0workflow2";
-  const otherUrl = `https://depot.dev/orgs/${org}/workflows/${otherId}`;
-  const shards = Array.from({ length: 12 }, (_, i) => depotJob(`shard${i}`, `attempt${i}`, `test (shard=${i})`));
-  const cancelled = {
-    ...jobs[1],
-    status: "cancelled",
-    attempts: [{ ...jobs[1]?.attempts[0], status: "cancelled" }],
-  };
-  const other = { ...workflow, workflow_id: otherId, jobs: shards };
-  const github = cliMap(responses, "gh-work");
-  const depot = cliMap(responses, "depot");
-  const shardChecks = shards.map((job, i) => {
-    const id = checkId2 + i + 1;
-    github[anno(id)] = { data: [] };
-    return check(
-      id,
-      job.job_display_name,
-      "depot-checks",
-      421,
-      `${otherUrl}?job=${job.job_id}`,
-      `${browser}/runs/${id}`,
+nodeTest(
+  "pr-logs calls Depot once for grouped jobs across workflows and reads only the representative steps",
+  async (t) => {
+    const responses = fixture();
+    const otherId = "0workflow2";
+    const otherUrl = `https://depot.dev/orgs/${org}/workflows/${otherId}`;
+    const shards = Array.from({ length: 12 }, (_, i) => depotJob(`shard${i}`, `attempt${i}`, `test (shard=${i})`));
+    const cancelled = {
+      ...jobs[1],
+      status: "cancelled",
+      attempts: [{ ...jobs[1]?.attempts[0], status: "cancelled" }],
+    };
+    const other = { ...workflow, workflow_id: otherId, jobs: shards };
+    const github = cliMap(responses, "gh-work");
+    const depot = cliMap(responses, "depot");
+    const shardChecks = shards.map((job, i) => {
+      const id = checkId2 + i + 1;
+      github[anno(id)] = { data: [] };
+      return check(
+        id,
+        job.job_display_name,
+        "depot-checks",
+        421,
+        `${otherUrl}?job=${job.job_id}`,
+        `${browser}/runs/${id}`,
+      );
+    });
+    responseData(responses, "gh-work", checkPath)["check_runs"] = [
+      depotCheck,
+      { ...secondCheck, conclusion: "cancelled" },
+      ...shardChecks,
+    ];
+    responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`)["workflow_runs"] = [];
+    depot[depotCommand("workflow", "show", otherId)] = { data: { run: metadata, workflow: other } };
+    responseData(responses, "depot", depotCommand("status", runId))["workflows"] = [
+      { ...workflow, jobs: [jobs[0], cancelled] },
+      other,
+    ];
+    const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
+    diagnosis["representative_attempts"] = requireArray(diagnosis["representative_attempts"]).slice(0, 1);
+    requireRecord(requireArray(diagnosis["failure_groups"])[0])["omitted_representative_count"] = shards.length;
+
+    const grouped = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
+    assert.equal(grouped.status, 0, grouped.stdout);
+    const results = parsePrLogsPayload(grouped.stdout).results;
+    assert.deepEqual(
+      results.map((report) => report.name),
+      [depotCheck.name, ...shardChecks.map((item) => item.name)],
     );
-  });
-  responseData(responses, "gh-work", checkPath).check_runs = [
-    depotCheck,
-    { ...secondCheck, conclusion: "cancelled" },
-    ...shardChecks,
-  ];
-  responseData(responses, "gh-work", `${base}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs = [];
-  depot[depotCommand("workflow", "show", otherId)] = { data: { run: metadata, workflow: other } };
-  responseData(responses, "depot", depotCommand("status", runId)).workflows = [
-    { ...workflow, jobs: [jobs[0], cancelled] },
-    other,
-  ];
-  const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
-  diagnosis.representative_attempts = requireArray(diagnosis.representative_attempts).slice(0, 1);
-  requireRecord(requireArray(diagnosis.failure_groups)[0]).omitted_representative_count = shards.length;
+    assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).failedSteps, ["Run workspace tests"]);
+    assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).logTail, ["start test", "assertion failed", "exit 1"]);
+    assert.ok(
+      results.slice(1).every((report) => {
+        const job = prLogsJobAt(report.jobs, 0);
+        return job.omitted !== undefined && job.omitted.length > 0 && job.logTail.length === 0;
+      }),
+    );
+    assert.deepEqual(
+      grouped.calls.filter(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")).map(({ key }) => key),
+      [depotCommand("diagnose", "--run", runId), depotCommand("steps", attemptId)],
+    );
 
-  const grouped = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
-  assert.equal(grouped.status, 0, grouped.stdout);
-  const results = parsePrLogsPayload(grouped.stdout).results;
-  assert.deepEqual(
-    results.map((report) => report.name),
-    [depotCheck.name, ...shardChecks.map((item) => item.name)],
-  );
-  assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).failedSteps, ["Run workspace tests"]);
-  assert.deepEqual(prLogsJobAt(reportAt(results, 0).jobs, 0).logTail, ["start test", "assertion failed", "exit 1"]);
-  assert.ok(
-    results.slice(1).every((report) => {
-      const job = prLogsJobAt(report.jobs, 0);
-      return job.omitted !== undefined && job.omitted.length > 0 && job.logTail.length === 0;
-    }),
-  );
-  assert.deepEqual(
-    grouped.calls.filter(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")).map(({ key }) => key),
-    [depotCommand("diagnose", "--run", runId), depotCommand("steps", attemptId)],
-  );
+    responseData(responses, "gh-work", checkPath)["check_runs"] = [{ ...secondCheck, conclusion: "cancelled" }];
+    const onlyCancelled = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
+    assert.equal(onlyCancelled.status, 0, onlyCancelled.stdout);
+    const report = reportAt(parsePrLogsPayload(onlyCancelled.stdout).results, 0);
+    assert.equal(prLogsJobAt(report.jobs, 0).status, "cancelled");
+    assert.ok(!onlyCancelled.calls.some(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")));
+  },
+);
 
-  responseData(responses, "gh-work", checkPath).check_runs = [{ ...secondCheck, conclusion: "cancelled" }];
-  const onlyCancelled = await run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--json"], responses);
-  assert.equal(onlyCancelled.status, 0, onlyCancelled.stdout);
-  const report = reportAt(parsePrLogsPayload(onlyCancelled.stdout).results, 0);
-  assert.equal(prLogsJobAt(report.jobs, 0).status, "cancelled");
-  assert.ok(!onlyCancelled.calls.some(({ argv }) => ["diagnose", "steps"].includes(argv[1] ?? "")));
-});
-
-await test("pr-logs falls back to numbered step logs or the job log while a run is in progress", async (t) => {
+nodeTest("pr-logs falls back to numbered step logs or the job log while a run is in progress", async (t) => {
   const responses = fixture();
   const github = cliMap(responses, "gh-work");
   const jobPath = `${base}/actions/jobs/${actionsJobId}`;
@@ -1141,26 +1150,29 @@ await test("pr-logs falls back to numbered step logs or the job log while a run 
   );
 });
 
-await test("pr-logs keeps log tails scoped to failed steps via run view --log-failed even with noisy trailing cleanup", async (t) => {
-  const responses = fixture();
-  const github = cliMap(responses, "gh-work");
-  const cleanup = Array.from({ length: 25 }, (_, i) => `test\tPost Run tests\tcleanup line ${i + 1}`).join("\n");
-  github[`${base}/actions/jobs/${actionsJobId}/logs`] = {
-    text: `test\tRun tests\tfailure detail\n${cleanup}\n`,
-  };
-  github[ghLogs] = { text: "test\tRun tests\tfailure detail\n" };
-  const result = await run(t, "pr-logs.mjs", [actionsJobUrl, "--json"], responses);
-  assert.equal(result.status, 0, result.stdout);
-  assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs, 0).logTail, [
-    "test\tRun tests\tfailure detail",
-  ]);
-  assert.equal(
-    result.calls.some(({ key }) => key === `${base}/actions/jobs/${actionsJobId}/logs`),
-    false,
-  );
-});
+nodeTest(
+  "pr-logs keeps log tails scoped to failed steps via run view --log-failed even with noisy trailing cleanup",
+  async (t) => {
+    const responses = fixture();
+    const github = cliMap(responses, "gh-work");
+    const cleanup = Array.from({ length: 25 }, (_, i) => `test\tPost Run tests\tcleanup line ${i + 1}`).join("\n");
+    github[`${base}/actions/jobs/${actionsJobId}/logs`] = {
+      text: `test\tRun tests\tfailure detail\n${cleanup}\n`,
+    };
+    github[ghLogs] = { text: "test\tRun tests\tfailure detail\n" };
+    const result = await run(t, "pr-logs.mjs", [actionsJobUrl, "--json"], responses);
+    assert.equal(result.status, 0, result.stdout);
+    assert.deepEqual(prLogsJobAt(reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs, 0).logTail, [
+      "test\tRun tests\tfailure detail",
+    ]);
+    assert.equal(
+      result.calls.some(({ key }) => key === `${base}/actions/jobs/${actionsJobId}/logs`),
+      false,
+    );
+  },
+);
 
-await test("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
+nodeTest("pr-logs shares the job concurrency bound across two run URLs and preserves report order", async (t) => {
   const responses = fixture();
   const github = cliMap(responses, "gh-work");
   const runIds = [actionsRun.id, actionsRun.id + 1];
@@ -1203,7 +1215,7 @@ await test("pr-logs shares the job concurrency bound across two run URLs and pre
   assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
 });
 
-await test("pr-logs shares the job concurrency bound across multiple Depot run URLs", async (t) => {
+nodeTest("pr-logs shares the job concurrency bound across multiple Depot run URLs", async (t) => {
   const responses = fixture();
   const depot = cliMap(responses, "depot");
   const runIds = ["0depotrunA", "0depotrunB"];
@@ -1257,7 +1269,7 @@ await test("pr-logs shares the job concurrency bound across multiple Depot run U
   assert.ok(peak > 1 && peak <= 6, `peak depot step reads: ${peak}`);
 });
 
-await test("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", async (t) => {
+nodeTest("pr-logs keeps concurrency 6 when targets mix a job URL with a run URL", async (t) => {
   const responses = fixture();
   const github = cliMap(responses, "gh-work");
   const otherRunId = actionsRun.id + 77;
@@ -1281,7 +1293,7 @@ await test("pr-logs keeps concurrency 6 when targets mix a job URL with a run UR
   assert.ok(peak > 1 && peak <= 6, `peak log reads: ${peak}`);
 });
 
-await test("pr-logs deduplicates annotations by check ID and Action run metadata by repo and run ID", async (t) => {
+nodeTest("pr-logs deduplicates annotations by check ID and Action run metadata by repo and run ID", async (t) => {
   const responses = fixture();
   const github = cliMap(responses, "gh-work");
   github[`${base}/check-runs/${actionsJobId}`] = {
@@ -1307,7 +1319,7 @@ await test("pr-logs deduplicates annotations by check ID and Action run metadata
   assert.equal(keys.filter((key) => key === `${base}/actions/runs/${actionsRun.id}/jobs?per_page=100`).length, 1);
 });
 
-await test("pr-logs fallback step logs use authenticated HTTPS and drop auth on cross-origin redirects", async (t) => {
+nodeTest("pr-logs fallback step logs use authenticated HTTPS and drop auth on cross-origin redirects", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -1366,7 +1378,7 @@ process.exit(1);
     {
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -1403,7 +1415,7 @@ process.exit(1);
   assert.ok(cliCalls.every(({ hasGhToken, hasGithubToken }) => !hasGhToken && !hasGithubToken));
 });
 
-await test("pr-logs preserves structured rate-limit details on HTTPS fallback step logs", async (t) => {
+nodeTest("pr-logs preserves structured rate-limit details on HTTPS fallback step logs", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-ratelimit-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -1454,7 +1466,7 @@ process.exit(1);
     {
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -1473,7 +1485,7 @@ process.exit(1);
   );
 });
 
-await test("pr-logs preserves the original job log error string and never falls back to raw job logs", async (t) => {
+nodeTest("pr-logs preserves the original job log error string and never falls back to raw job logs", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-https-expired-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cert = createTestCert(dir);
@@ -1519,7 +1531,7 @@ process.exit(1);
     {
       env: {
         ...process.env,
-        PATH: `${dir}:${process.env.PATH ?? ""}`,
+        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
         WATCH_PR_CONFIG: join(dir, "absent.json"),
         WATCH_PR_GH: "gh-work",
         WATCH_PR_TEST_API_BASE: api.baseUrl,
@@ -1547,7 +1559,7 @@ process.exit(1);
   );
 });
 
-await test("pr-logs reports failed annotation and log reads without double-formatting", async (t) => {
+nodeTest("pr-logs reports failed annotation and log reads without double-formatting", async (t) => {
   const responses = fixture();
   const github = cliMap(responses, "gh-work");
   github[anno(actionsJobId)] = { code: 1, stderr: "annotation backend failed" };
@@ -1574,20 +1586,20 @@ await test("pr-logs reports failed annotation and log reads without double-forma
   );
 });
 
-await test("pr-logs diagnoses a Depot workflow URL with --workflow instead of --run", async (t) => {
+nodeTest("pr-logs diagnoses a Depot workflow URL with --workflow instead of --run", async (t) => {
   const responses = fixture();
   const depot = cliMap(responses, "depot");
   const otherWorkflowId = "0workflow2";
   const otherAttemptId = "0otherattempt";
   const otherJob = depotJob("0otherjob", otherAttemptId, "lint");
   const status = structuredClone(responseData(responses, "depot", depotCommand("status", runId)));
-  status.workflows = [
+  status["workflows"] = [
     { ...workflow, jobs: [jobs[0]] },
     { ...workflow, workflow_id: otherWorkflowId, name: "Other CI", jobs: [otherJob] },
   ];
   depot[depotCommand("status", runId)] = { data: status };
   const runDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
-  runDiagnosis.representative_attempts = [
+  runDiagnosis["representative_attempts"] = [
     {
       attempt_id: otherAttemptId,
       run_id: runId,
@@ -1595,12 +1607,12 @@ await test("pr-logs diagnoses a Depot workflow URL with --workflow instead of --
       relevant_lines: [{ content: "other failure" }],
     },
   ];
-  requireRecord(requireArray(runDiagnosis.failure_groups)[0]).omitted_representative_count = 1;
+  requireRecord(requireArray(runDiagnosis["failure_groups"])[0])["omitted_representative_count"] = 1;
   const attemptDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId));
   depot[depotCommand("diagnose", "--workflow", workflowId)] = {
     data: {
       state: "focused_failure",
-      representative_attempts: requireArray(attemptDiagnosis.representative_attempts),
+      representative_attempts: requireArray(attemptDiagnosis["representative_attempts"]),
     },
   };
 
@@ -1616,25 +1628,27 @@ await test("pr-logs diagnoses a Depot workflow URL with --workflow instead of --
   );
 });
 
-await test("pr-logs appends Depot truncation suffixes and exposes unavailable or truncated steps", async (t) => {
+nodeTest("pr-logs appends Depot truncation suffixes and exposes unavailable or truncated steps", async (t) => {
   const responses = fixture();
   const firstDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId));
-  const firstAttempt = requireRecord(requireArray(firstDiagnosis.representative_attempts)[0]);
-  firstAttempt.relevant_lines = [{ content: "clipped line", content_truncated: true, content_original_length: 5000 }];
-  firstAttempt.error_message = "test failed";
-  firstAttempt.error_message_truncated = true;
-  firstAttempt.error_message_original_length = 4000;
+  const firstAttempt = requireRecord(requireArray(firstDiagnosis["representative_attempts"])[0]);
+  firstAttempt["relevant_lines"] = [
+    { content: "clipped line", content_truncated: true, content_original_length: 5000 },
+  ];
+  firstAttempt["error_message"] = "test failed";
+  firstAttempt["error_message_truncated"] = true;
+  firstAttempt["error_message_original_length"] = 4000;
   const firstSteps = responseData(responses, "depot", depotCommand("steps", attemptId));
-  firstSteps.truncated = true;
+  firstSteps["truncated"] = true;
   const secondDiagnosis = responseData(responses, "depot", depotCommand("diagnose", "--attempt", attemptId2));
-  const secondAttempt = requireRecord(requireArray(secondDiagnosis.representative_attempts)[0]);
-  secondAttempt.error_message = "long error";
-  secondAttempt.error_message_truncated = true;
-  secondAttempt.error_message_original_length = 2000;
-  secondAttempt.relevant_lines = [];
+  const secondAttempt = requireRecord(requireArray(secondDiagnosis["representative_attempts"])[0]);
+  secondAttempt["error_message"] = "long error";
+  secondAttempt["error_message_truncated"] = true;
+  secondAttempt["error_message_original_length"] = 2000;
+  secondAttempt["relevant_lines"] = [];
   const secondSteps = responseData(responses, "depot", depotCommand("steps", attemptId2));
-  secondSteps.available = false;
-  secondSteps.steps = [];
+  secondSteps["available"] = false;
+  secondSteps["steps"] = [];
   const args = [`${depotUrl}?job=${jobId}`, `${depotUrl}?job=${jobId2}`];
 
   const json = await run(t, "pr-logs.mjs", [...args, "--json"], responses);
@@ -1660,23 +1674,23 @@ await test("pr-logs appends Depot truncation suffixes and exposes unavailable or
   assert.match(human.stdout, /^    Steps unavailable: /m);
 });
 
-await test("pr-logs maps Depot gh/ repositories to GitHub and skips non-GitHub forges", async (t) => {
+nodeTest("pr-logs maps Depot gh/ repositories to GitHub and skips non-GitHub forges", async (t) => {
   const responses = fixture();
   const runShow = responseData(responses, "depot", depotCommand("run", "show", runId));
-  runShow.repo = "et/acme/api";
+  runShow["repo"] = "et/acme/api";
   const otherForge = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(otherForge.status, 0, otherForge.stdout);
   assert.ok(otherForge.calls.every(({ cli }) => cli === "depot"));
   assert.equal(reportAt(parsePrLogsPayload(otherForge.stdout).results, 0).jobs.length, 2);
 
-  runShow.repo = "gh/acme/app";
+  runShow["repo"] = "gh/acme/app";
   const githubForge = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(githubForge.status, 0, githubForge.stdout);
   assert.ok(githubForge.calls.some(({ key }) => key === checkPath));
   assert.ok(githubForge.calls.some(({ key }) => key === anno(checkId)));
 });
 
-await test("pr-logs accepts GitHub PR tab URLs", async (t) => {
+nodeTest("pr-logs accepts GitHub PR tab URLs", async (t) => {
   for (const suffix of ["/files", "/commits", "/checks"]) {
     const result = await run(t, "pr-logs.mjs", [`${browser}/pull/221${suffix}`, "--json"], fixture());
     assert.equal(result.status, 0, `${suffix}: ${result.stdout}`);
@@ -1684,7 +1698,7 @@ await test("pr-logs accepts GitHub PR tab URLs", async (t) => {
   }
 });
 
-await test("pr-logs gives an explicit named check target precedence over its pull checks URL", async (t) => {
+nodeTest("pr-logs gives an explicit named check target precedence over its pull checks URL", async (t) => {
   const result = await run(
     t,
     "pr-logs.mjs",
@@ -1711,15 +1725,15 @@ await test("pr-logs gives an explicit named check target precedence over its pul
   );
 });
 
-await test("pr-logs records shared Depot diagnosis and check failures once across failed jobs", async (t) => {
+nodeTest("pr-logs records shared Depot diagnosis and check failures once across failed jobs", async (t) => {
   const responses = fixture();
   const depot = cliMap(responses, "depot");
   const github = cliMap(responses, "gh-work");
   const thirdAttemptId = "0attempt03";
   const thirdJob = depotJob("0depotjob3", thirdAttemptId, "lint");
   const status = structuredClone(responseData(responses, "depot", depotCommand("status", runId)));
-  const workflowRecord = requireRecord(requireArray(status.workflows)[0]);
-  workflowRecord.jobs = [...requireArray(workflowRecord.jobs), thirdJob];
+  const workflowRecord = requireRecord(requireArray(status["workflows"])[0]);
+  workflowRecord["jobs"] = [...requireArray(workflowRecord["jobs"]), thirdJob];
   depot[depotCommand("status", runId)] = { data: status };
   depot[depotCommand("steps", thirdAttemptId)] = {
     data: { attempt_id: thirdAttemptId, attempt_status: "failed", available: true, steps: [] },
@@ -1747,9 +1761,9 @@ await test("pr-logs records shared Depot diagnosis and check failures once acros
   assert.equal(report.errors.filter((error) => error.includes("check runs unavailable")).length, 1);
 });
 
-await test("pr-logs strips ambient GitHub tokens before invoking Depot", async (t) => {
+nodeTest("pr-logs strips ambient GitHub tokens before invoking Depot", async (t) => {
   const responses = fixture();
-  responseData(responses, "depot", depotCommand("run", "show", runId)).repo = "et/acme/api";
+  responseData(responses, "depot", depotCommand("run", "show", runId))["repo"] = "et/acme/api";
   const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses, {
     subprocess: true,
     env: {
@@ -1761,15 +1775,15 @@ await test("pr-logs strips ambient GitHub tokens before invoking Depot", async (
   assert.ok(result.calls.some(({ cli }) => cli === "depot"));
 });
 
-await test("depot status accepts JSON larger than Node's default execFile maxBuffer", async (t) => {
+nodeTest("depot status accepts JSON larger than Node's default execFile maxBuffer", async (t) => {
   const responses = fixture();
-  responseData(responses, "depot", depotCommand("run", "show", runId)).repo = "et/acme/api";
-  responseData(responses, "depot", depotCommand("status", runId)).padding = "x".repeat(1_100_000);
+  responseData(responses, "depot", depotCommand("run", "show", runId))["repo"] = "et/acme/api";
+  responseData(responses, "depot", depotCommand("status", runId))["padding"] = "x".repeat(1_100_000);
   const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses, { subprocess: true });
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
 });
 
-await test("pr-logs renders job annotations indented under the job with its ID and URL", async (t) => {
+nodeTest("pr-logs renders job annotations indented under the job with its ID and URL", async (t) => {
   const result = await run(t, "pr-logs.mjs", [depotJobUrl], fixture());
   assert.equal(result.status, 0, result.stdout);
   assert.match(result.stdout, /^  Job: test \(shard=6\) \(failed\)$/m);
@@ -1778,7 +1792,7 @@ await test("pr-logs renders job annotations indented under the job with its ID a
   assert.match(result.stdout, /^    failure: tests\/server\.test\.ts:12 Expected 200, got 500$/m);
 });
 
-await test("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {
+nodeTest("GitHub CLI text reads classify a missing log as a terminal HTTP 404", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-logs-text-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const executable = join(dir, "gh");
@@ -1796,7 +1810,7 @@ process.exitCode = 1;
   await assert.rejects(client.text(`${base}/actions/jobs/${actionsJobId}/logs`), { status: 404, retryable: false });
 });
 
-await test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", async (t) => {
+nodeTest("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", async (t) => {
   const failed = await run(t, "watch-run.mjs", ["--once", `${depotUrl}?job=${jobId}&attempt=${attemptId}`]);
   assert.equal(failed.status, 4, failed.stdout);
   assert.match(failed.stdout, /test \(shard=6\)/);
@@ -1821,7 +1835,7 @@ await test("watch-run uses Depot's parent run ID and keeps the native watcher ex
   assert.equal(polled.calls.filter(({ key }) => key === depotCommand("run", "show", runId)).length, 1);
 });
 
-await test("watch-run matches Workflow / Job targets on a Depot run URL", async (t) => {
+nodeTest("watch-run matches Workflow / Job targets on a Depot run URL", async (t) => {
   const responses = fixture();
   const depot = cliMap(responses, "depot");
   const key = depotCommand("status", runId);
@@ -1845,7 +1859,7 @@ await test("watch-run matches Workflow / Job targets on a Depot run URL", async 
   assert.match(settled.stdout, /^SETTLED: 1 target job passed/);
 });
 
-await test("watch-run uses the global Depot timeout until the run identifies a repository", async (t) => {
+nodeTest("watch-run uses the global Depot timeout until the run identifies a repository", async (t) => {
   const responses = fixture();
   const depot = cliMap(responses, "depot");
   depot[depotCommand("status", runId)] = { data: { ...depotStatus, status: "running", workflows: [] } };
@@ -1853,7 +1867,7 @@ await test("watch-run uses the global Depot timeout until the run identifies a r
   const scoped = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(scoped.status, 8, scoped.stdout);
   assert.match(scoped.stdout, /^TIMEOUT: timed out after 47 s/m);
-  delete responseData(responses, "depot", depotCommand("run", "show", runId)).repo;
+  delete responseData(responses, "depot", depotCommand("run", "show", runId))["repo"];
   const global = await run(t, "watch-run.mjs", [depotRunUrl], responses, { clock: true, settings });
   assert.equal(global.status, 8, global.stdout);
   assert.match(global.stdout, /^TIMEOUT: timed out after 110 s/m);

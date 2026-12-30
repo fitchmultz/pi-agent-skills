@@ -21,17 +21,18 @@ await test(
         join(transportDir, "ssh"),
         `#!/bin/sh
 set -eu
-test "$#" -eq 4
+test "$#" -eq 5
 test "$1" = "-o"
 test "$2" = "BatchMode=yes"
-test "$3" = "fixture.invalid"
-exec /bin/sh -c "$4"
+test "$3" = "--"
+test "$4" = "fixture.invalid"
+exec /bin/sh -c "$5"
 `,
         { mode: 0o755 },
       );
       const env = {
         ...process.env,
-        PATH: `${transportDir}:${process.env.PATH ?? ""}`,
+        PATH: `${transportDir}:${process.env["PATH"] ?? ""}`,
         HOME: transportDir,
         PYTHONIOENCODING: "utf-8",
       };
@@ -47,6 +48,11 @@ exec /bin/sh -c "$4"
           timeout: 10_000,
           ...options,
         });
+      await t.test("rejects a host that looks like an SSH option", () => {
+        const result = runHelper(["exec", "--host=-V", "--command", "true"]);
+        assert.equal(result.status, 2, result.stderr);
+        assert.match(result.stderr, /Host must not start with '-'/);
+      });
       writeFileSync(join(transportDir, ".bash_profile"), "printf 'LOGIN_BANNER\\n'\n");
       await t.test("tree transfers are not corrupted by login-profile output", () => {
         const profile = spawnSync("bash", ["-lc", "true"], { env, encoding: "utf8" });
@@ -259,19 +265,20 @@ with tempfile.TemporaryDirectory() as directory:
           join(binDir, "ssh"),
           `#!/bin/sh
 set -eu
-test "$#" -eq 4
+test "$#" -eq 5
 test "$1" = "-o"
 test "$2" = "BatchMode=yes"
-test "$3" = "fixture.invalid"
-case "$4" in
+test "$3" = "--"
+test "$4" = "fixture.invalid"
+case "$5" in
   *read_bytes*)
     status=0
-    /bin/sh -c "$4" || status=$?
+    /bin/sh -c "$5" || status=$?
     printf 'tampered'
     exit "$status"
     ;;
   *)
-    exec /bin/sh -c "$4"
+    exec /bin/sh -c "$5"
     ;;
 esac
 `,
@@ -352,14 +359,15 @@ esac
           join(dir, "ssh"),
           `#!/bin/sh
 set -eu
-test "$#" -eq 4
+test "$#" -eq 5
 test "$1" = "-o"
 case "$2" in
   "BatchMode no"|"BatchMode=no") ;;
   *) exit 97 ;;
 esac
-test "$3" = "fixture.invalid"
-exec /bin/sh -c "$4"
+test "$3" = "--"
+test "$4" = "fixture.invalid"
+exec /bin/sh -c "$5"
 `,
           { mode: 0o755 },
         );
@@ -373,8 +381,8 @@ exec /bin/sh -c "$4"
           assert.equal(result.status, 0, `${option}\n${result.stderr}`);
           const payload = parseJson(result.stdout);
           assert.ok(isRecord(payload), result.stdout);
-          assert.equal(payload.noninteractive, false);
-          assert.deepEqual(payload.sshOptions, [option]);
+          assert.equal(payload["noninteractive"], false);
+          assert.deepEqual(payload["sshOptions"], [option]);
         }
       });
       await t.test("download-tree reports remote cd failure even when local tar exits 2 on empty stream", () => {

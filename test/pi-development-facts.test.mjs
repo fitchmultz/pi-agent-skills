@@ -207,26 +207,26 @@ function expectString(value, label) {
 function parsePackageManifest(raw, file) {
   assert.ok(isRecord(raw), `${file} must contain a JSON object`);
   /** @type {PackageManifest} */
-  const manifest = { name: expectString(raw.name, `${file} name`) };
-  if (typeof raw.version === "string") {
-    manifest.version = raw.version;
+  const manifest = { name: expectString(raw["name"], `${file} name`) };
+  if (typeof raw["version"] === "string") {
+    manifest.version = raw["version"];
   }
-  if (isRecord(raw.dependencies)) {
+  if (isRecord(raw["dependencies"])) {
     /** @type {Record<string, string>} */
     const dependencies = {};
-    for (const [key, value] of Object.entries(raw.dependencies)) {
+    for (const [key, value] of Object.entries(raw["dependencies"])) {
       dependencies[key] = expectString(value, `${file} dependencies.${key}`);
     }
     manifest.dependencies = dependencies;
   }
-  if (isRecord(raw.exports)) {
-    manifest.exports = raw.exports;
+  if (isRecord(raw["exports"])) {
+    manifest.exports = raw["exports"];
   }
-  if (isRecord(raw.engines)) {
+  if (isRecord(raw["engines"])) {
     /** @type {{ node?: string }} */
     const engines = {};
-    if (typeof raw.engines.node === "string") {
-      engines.node = raw.engines.node;
+    if (typeof raw["engines"]["node"] === "string") {
+      engines.node = raw["engines"]["node"];
     }
     manifest.engines = engines;
   }
@@ -246,14 +246,14 @@ function readManifest(file) {
 // the host is then the development SDK, which package.json pins to the stamp's official release.
 /** @returns {SelectedHost} */
 function selectHost() {
-  const given = process.env.PI_COMPAT_HOST;
-  const hasHostIndex = process.env.PI_HOST_INDEX !== undefined && process.env.PI_HOST_INDEX !== "";
+  const given = process.env["PI_COMPAT_HOST"];
+  const hasHostIndex = process.env["PI_HOST_INDEX"] !== undefined && process.env["PI_HOST_INDEX"] !== "";
   const flavor = given ?? (hasHostIndex ? undefined : "official");
   assert.ok(
     flavor === "official" || flavor === "fork",
     `PI_HOST_INDEX selects a host, so PI_COMPAT_HOST must say which one: "official" or "fork". It is ${JSON.stringify(given)}.`,
   );
-  const hostIndex = process.env.PI_HOST_INDEX;
+  const hostIndex = process.env["PI_HOST_INDEX"];
   const index = hostIndex !== undefined && hostIndex !== "" ? pathToFileURL(hostIndex).href : import.meta.resolve(sdk);
   const packageDir = realpathSync(fileURLToPath(new URL("..", index)));
   const manifestPath = path.join(packageDir, "package.json");
@@ -460,7 +460,7 @@ function exportsSubpath({ dir, manifest }, subpath) {
     return false;
   }
   const target = entries[pattern];
-  const file = isRecord(target) ? (target.import ?? target.default) : target;
+  const file = isRecord(target) ? (target["import"] ?? target["default"]) : target;
   return (
     typeof file === "string" && existsSync(path.join(dir, file.replaceAll("*", subpath.slice(pattern.length - 1))))
   );
@@ -684,10 +684,10 @@ function bundledVersions(host, flavor) {
 const host = selectHost();
 const codingFacts = readHost("coding", host.packageDir);
 const durableDir = realpathSync(
-  process.env.PI_DURABLE_PACKAGE_DIR ?? companionDir(durable, path.join(host.packageDir, "package.json")),
+  process.env["PI_DURABLE_PACKAGE_DIR"] ?? companionDir(durable, path.join(host.packageDir, "package.json")),
 );
 const durableFacts = readHost("durable", durableDir);
-const roamDir = realpathSync(process.env.PI_ROAM_PACKAGE_DIR ?? installedPackageDir(roam));
+const roamDir = realpathSync(process.env["PI_ROAM_PACKAGE_DIR"] ?? installedPackageDir(roam));
 const roamFacts = readHost("roam", roamDir);
 // A fork coding-agent lane can still resolve official companions. Judge each
 // runtime's citations against the distribution that supplied its dependency graph.

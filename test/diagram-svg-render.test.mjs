@@ -296,7 +296,7 @@ exec "$REAL_INSTALL" "$@"
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
         REAL_INSTALL: spawnSync("sh", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim(),
         TEST_FAIL_REVIEW_DIR: review,
         TEST_INSTALL_FAILURE_MARKER: path.join(tmp, "install-failed"),
@@ -362,7 +362,7 @@ exec "$REAL_MKDIR" "$@"
         encoding: "utf8",
         env: {
           ...process.env,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
           REAL_MKDIR: spawnSync("sh", ["-c", "command -v mkdir"], { encoding: "utf8" }).stdout.trim(),
           TEST_RACE_REVIEW_DIR: racedReview,
           TEST_MKDIR_RACE_MARKER: raceMarker,
@@ -418,7 +418,7 @@ exec "$REAL_INSTALL" "$@"
         encoding: "utf8",
         env: {
           ...process.env,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
           REAL_INSTALL: spawnSync("sh", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim(),
           TEST_FAIL_REVIEW_DIR: reviewA,
           TEST_SIBLING_DIR: siblingDir,

@@ -1,0 +1,6 @@
+package-lock.json linguist-generated
+skills/*/scripts/*.lock linguist-generated
+skills/diagram-creation/assets/fonts/*.woff2 linguist-vendored
+skills/diagram-creation/assets/fonts/OFL.txt linguist-vendored
+*.png binary
+*.woff2 binary

@@ -1,11 +1,15 @@
 .github/
+.fitchhub/
 .pi/
+.gitattributes
+.ignore
 .oxfmtrc.json
 .oxlintrc.json
 .python-version
 ruff.toml
 ty.toml
 tsconfig.json
+tsconfig.base.json
 tsconfig.browser.json
 roam/tsconfig.json
 skills/diagram-creation/scripts/tsconfig.json

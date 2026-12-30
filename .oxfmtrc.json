@@ -12,5 +12,5 @@
   "sortPackageJson": true,
   "sortTailwindcss": false,
   "jsdoc": false,
-  "ignorePatterns": ["package-lock.json", "test/fixtures/*.mjs.tmpl"]
+  "ignorePatterns": ["package-lock.json"]
 }

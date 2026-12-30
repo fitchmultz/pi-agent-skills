@@ -21,10 +21,18 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** @returns {Promise<{ source: string, sourceId: string }>} */
 async function checkSource() {
-  const source = process.env.PI_SESSION_FILE;
-  const sourceId = process.env.PI_SESSION_ID;
+  const source = process.env["PI_SESSION_FILE"];
+  const sourceId = process.env["PI_SESSION_ID"];
   if (
     sourceId === undefined ||
     sourceId.length === 0 ||
@@ -37,8 +45,16 @@ async function checkSource() {
   await using file = await open(source);
   for await (const line of file.readLines()) {
     /** @type {unknown} */
-    const header = JSON.parse(line);
-    if (isRecord(header) && header.type === "session" && header.id === sourceId) {
+    let header;
+    try {
+      header = JSON.parse(line);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new Error("Invalid source journal header.", { cause: error });
+      }
+      throw error;
+    }
+    if (isRecord(header) && header["type"] === "session" && header["id"] === sourceId) {
       return { source, sourceId };
     }
     break;
@@ -51,7 +67,7 @@ async function checkSource() {
  * @returns {string}
  */
 function findExecutable(name) {
-  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+  for (const entry of (process.env["PATH"] ?? "").split(delimiter)) {
     if (entry.length === 0) {
       continue;
     }
@@ -164,8 +180,11 @@ function setting(path, key) {
     }
     return;
   } catch (error) {
-    if (isRecord(error) && error.code === "ENOENT") {
+    if (isRecord(error) && error["code"] === "ENOENT") {
       return;
+    }
+    if (error instanceof SyntaxError) {
+      throw new SyntaxError(`Invalid JSON in ${path}: ${error.message}`, { cause: error });
     }
     throw error;
   }
@@ -178,15 +197,18 @@ function setting(path, key) {
  * @returns {boolean}
  */
 function matchesLivePiWindow(session, cwd, id) {
-  const window = isRecord(session.activeWindow) ? session.activeWindow : undefined;
-  const panePath = typeof window?.panePath === "string" && window.panePath.length > 0 ? window.panePath : window?.path;
+  const window = isRecord(session["activeWindow"]) ? session["activeWindow"] : undefined;
+  const panePath =
+    typeof window?.["panePath"] === "string" && window["panePath"].length > 0 ? window["panePath"] : window?.["path"];
   if (panePath !== cwd) {
     return false;
   }
-  const windowPaneId = typeof window?.paneId === "string" && window.paneId.length > 0 ? window.paneId : undefined;
-  const panes = Array.isArray(session.livePiPanes) ? session.livePiPanes : [];
+  const windowPaneId =
+    typeof window?.["paneId"] === "string" && window["paneId"].length > 0 ? window["paneId"] : undefined;
+  const panes = Array.isArray(session["livePiPanes"]) ? session["livePiPanes"] : [];
   return panes.some(
-    (pane) => isRecord(pane) && pane.sessionId === id && (windowPaneId === undefined || pane.paneId === windowPaneId),
+    (pane) =>
+      isRecord(pane) && pane["sessionId"] === id && (windowPaneId === undefined || pane["paneId"] === windowPaneId),
   );
 }
 
@@ -199,16 +221,16 @@ function matchesLivePiWindow(session, cwd, id) {
  * @returns {string | undefined}
  */
 function matchHostSessionLink(host, origin, name, cwd, id) {
-  if (!isRecord(host) || !isRecord(host.status) || !Array.isArray(host.status.sessions)) {
+  if (!isRecord(host) || !isRecord(host["status"]) || !Array.isArray(host["status"]["sessions"])) {
     return;
   }
   /** @type {unknown} */
-  const session = host.status.sessions.find((item) => isRecord(item) && item.name === name);
-  if (!isRecord(session) || session.agentKind !== "pi") {
+  const session = host["status"]["sessions"].find((item) => isRecord(item) && item["name"] === name);
+  if (!isRecord(session) || session["agentKind"] !== "pi") {
     return;
   }
-  if (matchesLivePiWindow(session, cwd, id) && typeof host.id === "string") {
-    return `${origin}/#/s/${encodeURIComponent(host.id)}/${encodeURIComponent(name)}`;
+  if (matchesLivePiWindow(session, cwd, id) && typeof host["id"] === "string") {
+    return `${origin}/#/s/${encodeURIComponent(host["id"])}/${encodeURIComponent(name)}`;
   }
   return;
 }
@@ -222,10 +244,10 @@ function matchHostSessionLink(host, origin, name, cwd, id) {
  * @returns {string | undefined}
  */
 function findSessionLink(payload, origin, name, cwd, id) {
-  if (!isRecord(payload) || !Array.isArray(payload.hosts)) {
+  if (!isRecord(payload) || !Array.isArray(payload["hosts"])) {
     return;
   }
-  for (const host of payload.hosts) {
+  for (const host of payload["hosts"]) {
     const link = matchHostSessionLink(host, origin, name, cwd, id);
     if (link !== undefined) {
       return link;
@@ -241,9 +263,9 @@ function findSessionLink(payload, origin, name, cwd, id) {
  * @returns {Promise<string | undefined>}
  */
 async function pocketMuxLink(name, cwd, id) {
-  const xdgConfig = process.env.XDG_CONFIG_HOME;
+  const xdgConfig = process.env["XDG_CONFIG_HOME"];
   const config = xdgConfig !== undefined && xdgConfig.length > 0 ? xdgConfig : join(homedir(), ".config");
-  const envUrl = process.env.POCKETMUX_URL;
+  const envUrl = process.env["POCKETMUX_URL"];
   let url = envUrl !== undefined && envUrl.length > 0 ? envUrl : undefined;
   if (url === undefined) {
     const followupsUrl = setting(join(config, "pi-followups/config.json"), "url");
@@ -301,7 +323,7 @@ try {
   try {
     cwd = realpathSync(directory);
   } catch (error) {
-    if (isRecord(error) && error.code === "ENOENT") {
+    if (isRecord(error) && error["code"] === "ENOENT") {
       throw new Error(`Project directory does not exist: ${directory}`, { cause: error });
     }
     throw error;
@@ -325,21 +347,15 @@ Claim the project via Intercom if available, keep your own project note, and beg
 ${directive}`;
   const id = randomUUID();
   launch({ name, cwd, id, prompt, source, piPath, tmuxPath });
-  const link = await pocketMuxLink(name, cwd, id).catch(() => {
-    console.error("PocketMux could not verify the new Pi session. Inspect the existing tmux target.");
+  const link = await pocketMuxLink(name, cwd, id).catch((/** @type {unknown} */ error) => {
+    console.error(
+      `PocketMux could not verify the new Pi session: ${errorMessage(error)}. Inspect the existing tmux target.`,
+    );
     return;
   });
   const identity = link !== undefined ? { sessionId: id, link } : { expectedSessionId: id };
   console.log(JSON.stringify({ tmux: name, cwd, ...identity, ownership: "unverified" }));
 } catch (error) {
-  let message;
-  if (error instanceof SyntaxError) {
-    message = "Invalid source journal header.";
-  } else if (error instanceof Error) {
-    message = error.message;
-  } else {
-    message = String(error);
-  }
-  console.error(message);
+  console.error(errorMessage(error));
   process.exitCode = 1;
 }

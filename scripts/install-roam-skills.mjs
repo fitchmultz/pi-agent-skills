@@ -52,9 +52,12 @@ function ownedMetadata(file) {
   try {
     /** @type {unknown} */
     const data = JSON.parse(readFileSync(file, "utf8"));
-    return isRecord(data) && data.managedBy === owner ? data : undefined;
-  } catch {
-    return;
+    return isRecord(data) && data["managedBy"] === owner ? data : undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError || (isRecord(error) && error["code"] === "ENOENT")) {
+      return;
+    }
+    throw error;
   }
 }
 
@@ -69,7 +72,7 @@ function readManifest(file) {
   if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
     return { entries: manifest, present: false };
   }
-  const entries = ownedMetadata(file)?.entries;
+  const entries = ownedMetadata(file)?.["entries"];
   if (!isRecord(entries)) {
     return;
   }
@@ -77,9 +80,9 @@ function readManifest(file) {
     if (!isRecord(entry)) {
       return;
     }
-    if (entry.mode === "symlink" && typeof entry.target === "string") {
-      manifest.set(name, { mode: "symlink", target: entry.target });
-    } else if (entry.mode === "copy") {
+    if (entry["mode"] === "symlink" && typeof entry["target"] === "string") {
+      manifest.set(name, { mode: "symlink", target: entry["target"] });
+    } else if (entry["mode"] === "copy") {
       manifest.set(name, { mode: "copy" });
     } else {
       return;
@@ -109,7 +112,7 @@ function existingEntry(dest, recorded, hasManifest) {
     return "foreign";
   }
   const meta = ownedMetadata(join(dest, marker));
-  if (meta?.skill !== basename(dest)) {
+  if (meta?.["skill"] !== basename(dest)) {
     return "foreign";
   }
   return !hasManifest || recorded?.mode === "copy" ? "copy" : "conflicting-copy";

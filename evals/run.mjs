@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { cases, routingTools } from "./cases.mjs";
+import { isRecord, parseJson } from "./inputs.mjs";
 import { createHost, runCase, skillDigest, supportedThinkingLevels } from "./runtime.mjs";
 
 /**
@@ -25,26 +26,18 @@ import { createHost, runCase, skillDigest, supportedThinkingLevels } from "./run
 
 /**
  * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {unknown} value
  * @returns {RawTriggerEntry[]}
  */
 function parseTriggerEntries(value) {
   assert(Array.isArray(value), "Expected trigger JSON array");
   return value.map((item) => {
     assert(isRecord(item), "Expected trigger entry object");
-    assert(typeof item.query === "string", "Expected string query");
-    assert(typeof item.should_trigger === "boolean", "Expected boolean should_trigger");
+    assert(typeof item["query"] === "string", "Expected string query");
+    assert(typeof item["should_trigger"] === "boolean", "Expected boolean should_trigger");
     /** @type {RawTriggerEntry} */
-    const entry = { query: item.query, should_trigger: item.should_trigger };
-    if (typeof item.skill === "string") {
-      entry.skill = item.skill;
+    const entry = { query: item["query"], should_trigger: item["should_trigger"] };
+    if (typeof item["skill"] === "string") {
+      entry.skill = item["skill"];
     }
     return entry;
   });
@@ -70,12 +63,12 @@ async function selectSuiteCases(suite, skillsDir) {
       try {
         content = await readFile(file, "utf8");
       } catch (error) {
-        if (isRecord(error) && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+        if (isRecord(error) && (error["code"] === "ENOENT" || error["code"] === "ENOTDIR")) {
           continue;
         }
         throw error;
       }
-      const prompts = parseTriggerEntries(JSON.parse(content));
+      const prompts = parseTriggerEntries(parseJson(content, file));
       selected.push(
         ...prompts.map((prompt, index) => ({
           id: `${skill}:${index + 1}`,
@@ -90,8 +83,8 @@ async function selectSuiteCases(suite, skillsDir) {
     return selected;
   }
   if (suite === "held-out") {
-    /** @type {unknown} */
-    const raw = JSON.parse(await readFile(new URL("./held-out.json", import.meta.url), "utf8"));
+    const file = fileURLToPath(new URL("./held-out.json", import.meta.url));
+    const raw = parseJson(await readFile(file, "utf8"), file);
     return parseTriggerEntries(raw).map((entry, index) => {
       assert(typeof entry.skill === "string", "held-out entry requires skill");
       return {
@@ -158,17 +151,13 @@ function parseCli() {
 }
 
 async function harnessDigest() {
-  return createHash("sha256")
-    .update(
-      (
-        await Promise.all(
-          ["run.mjs", "runtime.mjs", "cases.mjs", "held-out.json"].map((file) =>
-            readFile(new URL(file, import.meta.url)),
-          ),
-        )
-      ).join("\0"),
-    )
-    .digest("hex");
+  const directory = new URL("./", import.meta.url);
+  const files = (await readdir(directory, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && (entry.name.endsWith(".mjs") || entry.name === "held-out.json"))
+    .map((entry) => entry.name)
+    .sort();
+  const inputs = await Promise.all(files.map((file) => readFile(new URL(file, directory))));
+  return createHash("sha256").update(inputs.join("\0")).digest("hex");
 }
 
 /**

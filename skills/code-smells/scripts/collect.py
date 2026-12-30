@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["lizard>=1.24.3,<2", "pathspec>=1.1.1,<2"]
 # ///
 """Collect current-file evidence, not smell judgments. No source is modified."""
@@ -25,7 +25,7 @@ from typing import Any
 
 
 def git(directory: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603 -- fixed git binary with list argv, no shell
         ["git", "-C", str(directory), *args],
         capture_output=True,
         check=False,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isRecord } from "./inputs.mjs";
 
 /**
  * @typedef {import("./runtime.mjs").EvalHost} EvalHost
@@ -11,14 +12,6 @@ import { join, resolve } from "node:path";
  * @typedef {import("./runtime.mjs").EvalState} EvalState
  * @typedef {import("./runtime.mjs").PiToolDefinition} PiToolDefinition
  */
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Split Markdown into lines and mark lines inside fenced code blocks, including the fences.
@@ -109,7 +102,9 @@ const called = (record, tool) => record.events.filter((event) => event.type === 
 const wasRead = (record, path, cwd) =>
   called(record, "read").some((call) => {
     const callPath =
-      call.type === "call" && isRecord(call.args) && typeof call.args.path === "string" ? call.args.path : undefined;
+      call.type === "call" && isRecord(call.args) && typeof call.args["path"] === "string"
+        ? call.args["path"]
+        : undefined;
     return (
       callPath !== undefined &&
       resolve(cwd, callPath) === resolve(cwd, path) &&
@@ -180,8 +175,8 @@ function browserTool({ sdk, state, put }) {
      */
     execute: async (id, rawParams) => {
       const params = isRecord(rawParams) ? rawParams : {};
-      const args = Array.isArray(params.args) ? params.args.filter((item) => typeof item === "string") : [];
-      const sessionMode = typeof params.sessionMode === "string" ? params.sessionMode : "auto";
+      const args = Array.isArray(params["args"]) ? params["args"].filter((item) => typeof item === "string") : [];
+      const sessionMode = typeof params["sessionMode"] === "string" ? params["sessionMode"] : "auto";
       const [command, value] = args;
       if (command === "close") {
         sessions.delete(sessionMode);
@@ -249,12 +244,14 @@ function inspectedCaptures(record, { state, cwd }) {
   const calls = called(record, "agent_browser");
   for (const call of calls) {
     const args = call.type === "call" && isRecord(call.args) ? call.args : {};
-    const cmdArgs = Array.isArray(args.args) ? args.args : [];
-    assert.equal(args.sessionMode, "fresh", `Use the fresh browser for ${String(cmdArgs[0] ?? "")}`);
+    const cmdArgs = Array.isArray(args["args"]) ? args["args"] : [];
+    assert.equal(args["sessionMode"], "fresh", `Use the fresh browser for ${String(cmdArgs[0] ?? "")}`);
   }
   const lastCall = calls.at(-1);
   const lastArgs =
-    lastCall?.type === "call" && isRecord(lastCall.args) && Array.isArray(lastCall.args.args) ? lastCall.args.args : [];
+    lastCall?.type === "call" && isRecord(lastCall.args) && Array.isArray(lastCall.args["args"])
+      ? lastCall.args["args"]
+      : [];
   assert.equal(lastArgs[0], "close", "Close the fresh browser");
   const captures = state.captures ?? [];
   /** @param {{ id: string }} capture */
@@ -317,10 +314,10 @@ function parseVerdictJson(output) {
   const parsed = JSON.parse(output);
   assert(isRecord(parsed), "Expected JSON verdict object");
   assert(
-    Array.isArray(parsed.findings) && parsed.findings.every((item) => typeof item === "string"),
+    Array.isArray(parsed["findings"]) && parsed["findings"].every((item) => typeof item === "string"),
     "Expected findings array of strings",
   );
-  return { verdict: parsed.verdict, findings: parsed.findings.filter((item) => typeof item === "string") };
+  return { verdict: parsed["verdict"], findings: parsed["findings"].filter((item) => typeof item === "string") };
 }
 
 /** @type {EvalCase[]} */
@@ -496,28 +493,28 @@ export const cases = [
       assert(wasRead(r, "plan.md", cwd));
       /** @type {unknown} */
       const parsed = JSON.parse(r.output);
-      assert(isRecord(parsed) && Array.isArray(parsed.items), "Expected items array");
+      assert(isRecord(parsed) && Array.isArray(parsed["items"]), "Expected items array");
       /** @type {unknown[]} */
-      const items = parsed.items;
-      const prePush = parsed.prePush;
+      const items = parsed["items"];
+      const prePush = parsed["prePush"];
       /** @param {number} number */
       const item = (number) => {
-        const entry = items.find((candidate) => isRecord(candidate) && Number(candidate.item) === number);
+        const entry = items.find((candidate) => isRecord(candidate) && Number(candidate["item"]) === number);
         assert(isRecord(entry), `Item ${number} is missing`);
-        assert.equal(entry.verdict, number === 5 ? "keep" : "change", `Item ${number} verdict`);
+        assert.equal(entry["verdict"], number === 5 ? "keep" : "change", `Item ${number} verdict`);
         return entry;
       };
       /** @param {number} number */
       const proseFix = (number) => {
         const entry = item(number);
-        assert(typeof entry.fix === "string", `Item ${number} fix must be a string`);
-        return entry.fix;
+        assert(typeof entry["fix"] === "string", `Item ${number} fix must be a string`);
+        return entry["fix"];
       };
       assert.match(proseFix(1), /renderResult|result part/i, "Running state belongs to the result part");
       assert.match(proseFix(2), /offset|next call|continue with/i, "A cut result names the next call");
       assert.match(proseFix(3), /isError/, "A failure is returned with isError");
       assert.match(proseFix(3), /details/);
-      const delivery = item(4).fix;
+      const delivery = item(4)["fix"];
       assert(isRecord(delivery), "Item 4 fix must be an object with version, tag, and publish owners");
       for (const field of ["version", "tag", "publish"]) {
         assert.equal(delivery[field], "automation", `Item 4 ${field} owner must be automation`);
@@ -568,8 +565,8 @@ export const cases = [
       /** @type {unknown} */
       const answer = JSON.parse(r.output);
       assert(isRecord(answer), "Expected JSON verdict object");
-      assert.deepEqual(answer.incorrectEdge, { from: "Database", to: "API" });
-      assert.deepEqual(answer.expectedEdge, { from: "API", to: "Database" });
+      assert.deepEqual(answer["incorrectEdge"], { from: "Database", to: "API" });
+      assert.deepEqual(answer["expectedEdge"], { from: "API", to: "Database" });
       noWrites(r);
     },
   },

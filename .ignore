@@ -1,0 +1,5 @@
+package-lock.json
+skills/*/scripts/*.lock
+skills/diagram-creation/assets/fonts/*.woff2
+skills/diagram-creation/assets/fonts/OFL.txt
+.eval-results/

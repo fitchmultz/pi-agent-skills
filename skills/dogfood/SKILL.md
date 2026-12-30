@@ -1,7 +1,7 @@
 ---
 name: dogfood
 description: "Hands-on exploratory QA of running web apps, native macOS apps and terminal UIs for bugs and visual jank, or independent verification of a changed user journey on the running product. Not code, design, or existing-evidence review (manual ux-review), routine tests or fixes."
-compatibility: "Requires a browser or device tool (agent_browser, macuse on macOS, or a host equivalent) and image inspection. Cloudflare work uses configured cloudflare_api_docs/search/execute. VFR needs a browser tool supporting video recording and file/stdin capture (such as agent_browser), Python 3.9+, and FFmpeg 5.1+ on PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.killpg). Optional deep analysis uses uv."
+compatibility: "Requires a browser or device tool (agent_browser, macuse on macOS, or a host equivalent) and image inspection. Cloudflare work uses configured cloudflare_api_docs/search/execute. VFR needs a browser tool supporting video recording and file/stdin capture (such as agent_browser), Python 3.12+, and FFmpeg 5.1+ on PATH; terminal capture needs ttyd and a POSIX host or WSL (vfr.py uses os.killpg). Optional deep analysis uses uv."
 ---
 
 # Dogfood

@@ -4,7 +4,7 @@ import path from "node:path";
 
 /** @returns {string} */
 function playwrightCacheDir() {
-  const envCache = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const envCache = process.env["PLAYWRIGHT_BROWSERS_PATH"];
   if (envCache !== undefined && envCache.length > 0) {
     return envCache;
   }
@@ -12,9 +12,9 @@ function playwrightCacheDir() {
   if (process.platform === "darwin") {
     base = path.join(homedir(), "Library/Caches");
   } else if (process.platform === "win32") {
-    base = process.env.LOCALAPPDATA ?? path.join(homedir(), "AppData/Local");
+    base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData/Local");
   } else {
-    base = process.env.XDG_CACHE_HOME ?? path.join(homedir(), ".cache");
+    base = process.env["XDG_CACHE_HOME"] ?? path.join(homedir(), ".cache");
   }
   return path.join(base, "ms-playwright");
 }
@@ -37,7 +37,7 @@ function* candidates() {
       yield `/Applications/${app}.app/Contents/MacOS/${app}`;
     }
   } else if (process.platform === "win32") {
-    for (const root of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]) {
+    for (const root of [process.env["ProgramFiles"], process.env["ProgramFiles(x86)"], process.env["LOCALAPPDATA"]]) {
       if (root === undefined || root.length === 0) {
         continue;
       }
@@ -75,11 +75,11 @@ function resolveChromeCandidate(candidate, dirs) {
  * @returns {string | undefined}
  */
 export function findChrome(
-  explicit = process.env.DIAGRAM_CHROME !== undefined && process.env.DIAGRAM_CHROME !== ""
-    ? process.env.DIAGRAM_CHROME
-    : process.env.CHROME_BIN,
+  explicit = process.env["DIAGRAM_CHROME"] !== undefined && process.env["DIAGRAM_CHROME"] !== ""
+    ? process.env["DIAGRAM_CHROME"]
+    : process.env["CHROME_BIN"],
 ) {
-  const dirs = (process.env.PATH ?? "").split(path.delimiter);
+  const dirs = (process.env["PATH"] ?? "").split(path.delimiter);
   if (explicit !== undefined && explicit.length > 0) {
     const found = resolveChromeCandidate(explicit, dirs);
     if (found !== undefined) {
