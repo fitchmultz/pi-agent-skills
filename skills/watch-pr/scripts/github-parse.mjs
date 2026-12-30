@@ -122,6 +122,19 @@ export function recordArray(value) {
 }
 
 /**
+ * @param {unknown} commits
+ * @param {string} head
+ * @returns {string[]}
+ */
+export function parseRecentCommits(commits, head) {
+  const nodes = isRecord(commits) ? recordArray(commits["nodes"]) : [];
+  return nodes.reverse().flatMap(({ commit }) => {
+    const oid = isRecord(commit) ? commit["oid"] : undefined;
+    return typeof oid === "string" && oid !== head ? [oid] : [];
+  });
+}
+
+/**
  * State of a check run or workflow run from its `status` and `conclusion`.
  * @param {{ status: string, conclusion: string | null }} item
  * @returns {"passed" | "skipped" | "pending" | "failed"}

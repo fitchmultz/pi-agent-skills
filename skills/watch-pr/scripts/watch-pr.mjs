@@ -1,32 +1,17 @@
 #!/usr/bin/env node
-// Waits until one pull request is ready to merge or blocked, then prints a
+// Watches pull requests for readiness, merge, or selected checks, then prints a
 // short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
 
-import { parseArgs } from "node:util";
 import {
   MAX_QUERY_FAILURES,
-  POLL_INTERVAL_HELP,
   QueryError,
-  clampInterval,
-  createGhClient,
   createProgressLogger,
   createRateLimitBackoff,
   nextPollAt,
   readTogether,
-  waitUntilElapsed,
 } from "./gh-client.mjs";
 import { createGitHub } from "./github.mjs";
-import {
-  ConfigError,
-  DEFAULT_WATCH_TIMEOUT_SECONDS,
-  configPath,
-  loadConfig,
-  parsePrTarget,
-  parseSeconds,
-  resolveGitHubCli,
-  resolveHeadCommit,
-  settingsFor,
-} from "./repo-config.mjs";
+import { ConfigError, DEFAULT_WATCH_TIMEOUT_SECONDS } from "./repo-config.mjs";
 import { actionableThreads, unaddressedIssueComments } from "./threads.mjs";
 import {
   EXIT,
@@ -39,16 +24,24 @@ import {
   stillWaiting,
   verdictFields,
 } from "./verdict.mjs";
+import { USAGE, UsageError, parseWatchArgsForCli } from "./watch-pr-args.mjs";
+import { assessSelectedChecks } from "./watch-pr-check-mode.mjs";
+import { watchPullRequests } from "./watch-pr-multi.mjs";
+import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
 
 /**
- * @typedef {import("./gh-client.mjs").GhClient} GhClient
+ * @typedef {import("./watch-pr-args.mjs").WatchOptions} WatchOptions
+ * @typedef {import("./watch-pr-multi.mjs").WatchResult} WatchResult
+ * @typedef {import("./watch-pr-multi.mjs").PollStep} PollStep
+ * @typedef {import("./watch-pr-multi.mjs").WatchSessionContext} WatchSessionContext
+ * @typedef {import("./watch-pr-multi.mjs").WatchSession} WatchSession
+ * @typedef {import("./verdict-checks.mjs").ReviewerContext} ReviewerContext
  * @typedef {import("./github.mjs").CheckItem} CheckItem
  * @typedef {import("./github.mjs").DiffIdentity} DiffIdentity
  * @typedef {import("./github.mjs").MergeQueueInfo} MergeQueueInfo
  * @typedef {import("./github.mjs").PrFacts} PrFacts
  * @typedef {import("./github.mjs").WorkflowRunItem} WorkflowRunItem
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
- * @typedef {import("./repo-config.mjs").RepoSettings} RepoSettings
  * @typedef {import("./repo-config.mjs").ReviewerRule} ReviewerRule
  * @typedef {import("./threads.mjs").IssueComment} IssueComment
  * @typedef {import("./threads.mjs").ThreadPartition} ThreadPartition
@@ -57,15 +50,6 @@ import {
  * @typedef {import("./verdict.mjs").ReadinessOutcome} ReadinessOutcome
  * @typedef {import("./verdict.mjs").ReviewerState} ReviewerState
  * @typedef {import("./verdict.mjs").VerdictFields} VerdictFields
- * @typedef {{
- *   prs: PrTarget[],
- *   timeout: number | null,
- *   interval: number | undefined,
- *   sha: string | undefined,
- *   requiredChecksOnly: boolean,
- *   once: boolean,
- *   json: boolean,
- * }} WatchOptions
  * @typedef {{
  *   pr: PrTarget,
  *   startHead: string | null,
@@ -86,37 +70,10 @@ import {
  *   unaddressedComments?: IssueComment[],
  *   expected?: ExpectedChecks,
  *   reviewers?: ReviewerState[],
+ *   reviewerContext?: ReviewerContext,
+ *   checkOutcome?: ReadinessOutcome,
  * }} ObservationView
- * @typedef {{
- *   fields: Record<string, unknown> & { exitCode: number, verdict: string, pr: string, head?: string, expectedHead?: string },
- *   text: string,
- * }} WatchResult
  */
-
-const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only] [--once]
-       watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
-
-Waits until the pull request is ready to merge or blocked. The last output is the verdict.
-
-  <number|url>            pull request number or URL (also --pr NUMBER)
-  --repo                  OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
-  --timeout               give up after this many seconds; defaults to configured timeoutSeconds
-                          or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
-  --interval              ${POLL_INTERVAL_HELP}
-  --sha                   evaluate only once the pull request head is this commit (HEAD, or 7 to 40 hex digits)
-  --required-checks-only  treat non-required checks as optional when pending or cancelled
-                          (requires branch protection or rulesets to declare required checks)
-  --once                  print the current verdict and exit; multiple PRs print one line each
-  --json                  with --once, print a verdict object (array for multiple PRs)
-  -h, --help              show this help and exit
-
-Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
-4 failed checks, 5 still waiting (timeout, --once, or --sha not reached / absent on GitHub), 6 draft,
-closed, changes requested, approval required or behind base, 7 GitHub query failed, 8 a required
-reviewer did not sign off, 9 unknown, 64 usage.
-`;
-
-class UsageError extends Error {}
 
 /**
  * @param {DiffIdentity} current
@@ -144,168 +101,6 @@ function changedIdentityReason(current, facts) {
     return "PR base changed during the read";
   }
   return null;
-}
-
-/**
- * @param {readonly string[]} argv
- */
-function parseWatchArgs(argv) {
-  try {
-    return parseArgs({
-      args: [...argv],
-      allowPositionals: true,
-      options: {
-        repo: { type: "string" },
-        owner: { type: "string" },
-        pr: { type: "string" },
-        timeout: { type: "string" },
-        interval: { type: "string" },
-        sha: { type: "string" },
-        "required-checks-only": { type: "boolean", default: false },
-        once: { type: "boolean", default: false },
-        json: { type: "boolean", default: false },
-        help: { type: "boolean", short: "h", default: false },
-      },
-    });
-  } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
-  }
-}
-
-/**
- * @param {string | undefined} rawSha
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<string | undefined>}
- */
-async function resolveShaOption(rawSha, env) {
-  if (rawSha === undefined) {
-    return;
-  }
-  if (rawSha === "HEAD") {
-    const resolved = await resolveHeadCommit({ env });
-    if (resolved.error !== undefined) {
-      throw new UsageError(resolved.error);
-    }
-    return resolved.sha;
-  }
-  const sha = rawSha.toLowerCase();
-  if (!/^[0-9a-f]{7,40}$/.test(sha)) {
-    throw new UsageError(`--sha must be HEAD or the 7 to 40 hex digits of a commit, not: ${rawSha}`);
-  }
-  return sha;
-}
-
-/**
- * @param {Record<string, string | boolean | undefined>} values
- * @param {readonly string[]} positionals
- * @returns {string[]}
- */
-function parseWatchTargets(values, positionals) {
-  if (positionals.length > 1 && values["once"] !== true) {
-    throw new UsageError("name one pull request when polling; multiple PRs require --once");
-  }
-  if (values["json"] === true && values["once"] !== true) {
-    throw new UsageError("--json requires --once");
-  }
-  if (positionals.length > 0 && values["pr"] !== undefined) {
-    throw new UsageError("name the pull request once");
-  }
-  const targets = typeof values["pr"] === "string" ? [values["pr"]] : [...positionals];
-  if (targets.length === 0) {
-    throw new UsageError("name the pull request: a number or a URL");
-  }
-  return targets;
-}
-
-/**
- * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<WatchOptions | null>}
- */
-async function parse(argv, env) {
-  const { values, positionals } = parseWatchArgs(argv);
-  if (values.help) {
-    return null;
-  }
-  const targets = parseWatchTargets(values, positionals);
-  /** @type {PrTarget[]} */
-  const prs = [];
-  for (const target of targets) {
-    const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
-    if (resolved.error !== undefined) {
-      throw new UsageError(resolved.error);
-    }
-    prs.push(resolved.pr);
-  }
-  const sha = await resolveShaOption(values.sha, env);
-  return {
-    prs,
-    timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
-    interval:
-      values.interval === undefined
-        ? undefined
-        : clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
-    sha,
-    requiredChecksOnly: values["required-checks-only"],
-    once: values.once,
-    json: values.json,
-  };
-}
-
-/**
- * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} env
- * @returns {Promise<number>}
- */
-async function main(argv, env) {
-  const options = await parse(argv, env);
-  if (options === null) {
-    process.stdout.write(USAGE);
-    return 0;
-  }
-  const settingsPath = configPath(env);
-  const config = loadConfig(settingsPath);
-  /** @type {WatchResult[]} */
-  const results = [];
-  /** @type {Map<string, GhClient>} */
-  const clients = new Map();
-  /**
-   * @param {string} executable
-   * @param {string | undefined} host
-   */
-  const clientFor = (executable, host) => {
-    const key = `${executable}\0${host ?? ""}`;
-    const existing = clients.get(key);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const created = createGhClient(executable, { env, host });
-    clients.set(key, created);
-    return created;
-  };
-  try {
-    for (const pr of options.prs) {
-      const settings = settingsFor(config, pr.owner, pr.repo);
-      results.push(await watch(pr, options, { settingsPath, settings, env, clientFor }));
-    }
-  } finally {
-    for (const client of clients.values()) {
-      client.close();
-    }
-  }
-  if (options.json) {
-    const verdicts = results.map((result) => result.fields);
-    process.stdout.write(`${JSON.stringify(verdicts.length === 1 ? verdicts[0] : verdicts, null, 2)}\n`);
-  } else if (results.length === 1 && results[0] !== undefined) {
-    process.stdout.write(results[0].text);
-  } else {
-    for (const { fields } of results) {
-      const head =
-        fields.head !== undefined && fields.expectedHead === undefined ? ` (${fields.head.slice(0, 7)})` : "";
-      process.stdout.write(`${fields.pr}  ${fields.verdict}${head}\n`);
-    }
-  }
-  return Math.max(...results.map(({ fields }) => fields.exitCode));
 }
 
 /**
@@ -424,21 +219,17 @@ function toOpenView(view) {
 /**
  * @param {PrTarget} pr
  * @param {WatchOptions} options
- * @param {{
- *   settingsPath: string,
- *   settings: RepoSettings,
- *   env: NodeJS.ProcessEnv,
- *   clientFor: (executable: string, host?: string) => GhClient,
- * }} context
- * @returns {Promise<WatchResult>}
+ * @param {WatchSessionContext} context
+ * @returns {WatchSession}
  */
-async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
-  const { interval, sha, requiredChecksOnly, once } = options;
-  const workflowRefs = !requiredChecksOnly;
+function createWatchSession(pr, options, { settingsPath, settings, env, shared, cli, elapsed }) {
+  const { interval, sha, requiredChecksOnly, once, selectedChecks, until } = options;
+  const checkOnly = selectedChecks.length > 0;
+  const workflowRefs = !requiredChecksOnly && !checkOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
-  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-  const client = clientFor(executable, pr.host);
-  const github = createGitHub(client);
+  const { executable, source } = cli;
+  const github = createGitHub(shared.client);
+  const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks);
   const reviewerChecks = settings.reviewers.flatMap((rule) => (rule.check !== undefined ? [rule.check] : []));
   const optionalChecks = settings.optionalChecks;
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
@@ -455,8 +246,6 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
   const headFirstSeenAt = new Map();
   /** @type {{ view: ObservationView, waiting: string[], expectedHead?: string | undefined } | null} */
   let lastWaiting = null;
-  /** @returns {{ view: ObservationView, waiting: string[], expectedHead?: string | undefined } | null} */
-  const getLastWaiting = () => lastWaiting;
   /** @type {{ startHead: string | null, initialObservedHead: string | null, supersededShaMove: { from: string, to: string } | null, activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null, headReached: boolean, checkedMissingCommit: boolean }} */
   const tracker = {
     startHead: null,
@@ -466,8 +255,6 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
     headReached: sha === undefined,
     checkedMissingCommit: false,
   };
-  const started = performance.now();
-  const elapsed = () => (performance.now() - started) / 1000;
   const remaining = () => (timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity);
   const timedOut = () => remaining() === 0;
 
@@ -497,7 +284,8 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
 
   /** @returns {Promise<ObservationView>} */
   async function observe() {
-    const facts = await github.pullRequest(pr, { workflowRefs });
+    const facts = await github.pullRequest(pr, { workflowRefs, checkOnly });
+    priorChecks.observe(facts.head);
     /** @type {ObservationView} */
     const view = {
       pr,
@@ -517,6 +305,33 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
     }
     tracker.startHead ??= facts.head;
     view.startHead = tracker.startHead;
+    if (checkOnly) {
+      view.checkOutcome = await observeSelectedChecks(facts);
+      return view;
+    }
+    return observeMergeReadiness(view);
+  }
+
+  /** @param {PrFacts} facts @returns {Promise<ReadinessOutcome>} */
+  async function observeSelectedChecks(facts) {
+    const [{ checks }, required] = await readTogether([
+      github.commitChecks(pr, facts.head, facts),
+      cachedRead(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
+    ]);
+    priorChecks.rememberWorkflows(facts.head, checks);
+    const names = selectedChecks;
+    const input = { facts, checks, names, required };
+    const current = assessSelectedChecks({ ...input, stale: new Map() });
+    if (current.kind !== "waiting") {
+      return current;
+    }
+    const stale = await priorChecks.find(facts, checks, names, required);
+    return assessSelectedChecks({ ...input, stale });
+  }
+
+  /** @param {ObservationView} view @returns {Promise<ObservationView>} */
+  async function observeMergeReadiness(view) {
+    const { facts } = view;
     const nowElapsed = elapsed();
     if (!headFirstSeenAt.has(facts.head)) {
       headFirstSeenAt.set(facts.head, nowElapsed);
@@ -532,6 +347,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       queue.queueChecksRead,
     ]);
     const { checks, runs } = commitCheckResult;
+    priorChecks.rememberWorkflows(facts.head, checks);
     view.checks = checks;
     view.runs = runs;
     view.buckets = partitionChecks(checks, {
@@ -550,7 +366,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       textReviewerRules,
     });
     view.expected = expectedChecks({ files: [], required, checks });
-    view.reviewers = reviewerStates(settings.reviewers, {
+    view.reviewerContext = {
       head: facts.head,
       baseRef: facts.baseRef,
       checks,
@@ -558,7 +374,8 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       elapsedOnHead,
       isDraft: facts.isDraft,
       required,
-    });
+    };
+    view.reviewers = reviewerStates(settings.reviewers, view.reviewerContext);
     return view;
   }
 
@@ -656,10 +473,10 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
     view.expected = nextExpected;
   }
 
-  /** @param {number} [deadline] */
-  const sleep = (deadline = nextPollAt(elapsed(), interval)) => waitUntilElapsed(deadline, { elapsed, remaining });
   /** @param {string} text */
-  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
+  const logPrefix = options.prs.length > 1 ? `${pr.owner}/${pr.repo}#${pr.number}: ` : "";
+  /** @param {string} text */
+  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${logPrefix}${text}\n`);
   const logProgress = createProgressLogger(log, elapsed);
   /**
    * @param {number} exitCode
@@ -682,11 +499,17 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
    */
   async function confirmReadyIdentity(view) {
     const current = await github.diffIdentity(pr, { workflowRefs });
+    priorChecks.observe(current.head);
     if (current.head !== view.facts.head) {
       if (once || timedOut()) {
         view.confirmedHead = current.head;
       }
       return { kind: "waiting", waiting: ["PR head changed during the read"] };
+    }
+    if (checkOnly) {
+      return current.state === "OPEN"
+        ? { kind: "ready", exitCode: EXIT.ready }
+        : { kind: "waiting", waiting: ["PR state changed during the read"] };
     }
     const identityReason = changedIdentityReason(current, view.facts);
     if (identityReason !== null) {
@@ -708,6 +531,9 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
    * @returns {Promise<ReadinessOutcome>}
    */
   async function evaluateObservation(view) {
+    if (view.checkOutcome !== undefined) {
+      return view.checkOutcome;
+    }
     const openView = toOpenView(view);
     if (openView === null) {
       return view.facts.state === "MERGED"
@@ -722,6 +548,14 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       await discoverWorkflows(view);
       if (view.expected !== undefined) {
         openView.expected = view.expected;
+      }
+    }
+    const context = view.reviewerContext;
+    if (context !== undefined) {
+      const staleChecks = await priorChecks.find(view.facts, context.checks, reviewerChecks, context.required ?? []);
+      if (staleChecks.size > 0) {
+        view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
+        openView.reviewers = view.reviewers;
       }
     }
     return assessReadiness(openView, { firstLook: !once && !seen.has(view.facts.head) });
@@ -794,7 +628,7 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
   }
 
   /**
-   * @returns {Promise<{ done: true, result: WatchResult } | { done: false, wake?: number }>}
+   * @returns {Promise<PollStep>}
    */
   async function runOnePoll() {
     const view = await observe();
@@ -809,66 +643,92 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       if (result !== null) {
         return { done: true, result };
       }
-      backoff.reset();
-      return { done: false };
+      return { done: false, wake: nextPollAt(elapsed(), interval) };
     }
     let outcome = await evaluateObservation(view);
     if (outcome.kind === "ready") {
       outcome = await confirmReadyIdentity(view);
-      if (
-        outcome.kind === "waiting" &&
-        outcome.waiting[0] === "PR head changed during the read" &&
-        !once &&
-        !timedOut()
-      ) {
-        backoff.reset();
-        return { done: false, wake: -1 };
+      if (retryChangedHead(outcome)) {
+        return { done: false, wake: elapsed() };
       }
     }
     seen.add(view.facts.head);
-    backoff.reset();
+    if (outcome.kind === "ready" && until === "merged") {
+      outcome = { kind: "waiting", waiting: ["ready, waiting for merge"] };
+    }
     return finalizeOutcome(view, outcome);
+  }
+
+  /** @param {ReadinessOutcome} outcome */
+  function retryChangedHead(outcome) {
+    return (
+      outcome.kind === "waiting" && outcome.waiting[0] === "PR head changed during the read" && !once && !timedOut()
+    );
   }
 
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   /** @type {Set<string>} */
   const seen = new Set();
-  /**
-   * @param {unknown} error
-   * @returns {Promise<WatchResult | null>}
-   */
-  async function handlePollError(error) {
+  /** @type {string | undefined} */
+  let lastQueryError;
+  /** @param {unknown} error @returns {PollStep} */
+  function handlePollError(error) {
     if (!(error instanceof QueryError)) {
       throw error instanceof Error ? error : new Error(String(error));
     }
+    const state = { once, timedOut: timedOut(), timeout };
     if (error.rateLimit !== undefined) {
-      const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+      const decision = shared.rateBackoff.onRateLimit(error.rateLimit, state);
       if (decision.action === "abort") {
-        return queryBlocked(EXIT[decision.kind], decision.message);
+        return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
       }
-      const wake = elapsed() + decision.waitSeconds;
+      shared.sawRateLimit = true;
+      shared.notBefore = elapsed() + decision.waitSeconds;
+      shared.limitDescription = decision.description;
+      lastQueryError = decision.description;
       log(
         `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
       );
-      await waitUntilElapsed(wake, { elapsed, remaining });
-      return timedOut() ? queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`) : null;
+      return { done: false, wake: shared.notBefore };
     }
-    const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
+    const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
-      return queryBlocked(EXIT[decision.kind], decision.message);
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
     }
     log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
-    await sleep();
-    if (timedOut()) {
-      return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; GitHub query failed: ${error.message}`);
-    }
-    return null;
+    lastQueryError = `GitHub query failed: ${error.message}`;
+    return { done: false, wake: nextPollAt(elapsed(), interval) };
   }
 
-  for (;;) {
-    const waiting = getLastWaiting();
-    if (timedOut() && waiting !== null) {
-      const outcome = stillWaiting(waiting.waiting, `timed out after ${timeout} s`);
+  return {
+    shared,
+    deadline: once || timeout === 0 ? Infinity : timeout,
+    async poll() {
+      try {
+        const step = await runOnePoll();
+        lastQueryError = undefined;
+        backoff.reset();
+        if (shared.sawRateLimit) {
+          shared.sawRateLimit = false;
+          shared.rateBackoff.reset();
+          shared.limitDescription = undefined;
+        }
+        return step;
+      } catch (error) {
+        return handlePollError(error);
+      }
+    },
+    onTimeout() {
+      const label = `timed out after ${timeout} s`;
+      const failure = lastQueryError ?? (shared.notBefore > elapsed() ? shared.limitDescription : undefined);
+      if (failure !== undefined) {
+        return queryBlocked(EXIT.timeout, `${label}; ${failure}`);
+      }
+      const waiting = lastWaiting;
+      if (waiting === null) {
+        return queryBlocked(EXIT.timeout, `${label}; waiting for a GitHub observation`);
+      }
+      const outcome = stillWaiting(waiting.waiting, label);
       const fields = {
         ...verdictFields(waiting.view, outcome),
         ...(waiting.expectedHead !== undefined ? { expectedHead: waiting.expectedHead } : {}),
@@ -876,22 +736,8 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
       const text =
         waiting.expectedHead !== undefined ? `${fields.verdict}\npr: ${fields.pr}\n` : render(fields, waiting.view);
       return { fields, text };
-    }
-    try {
-      const step = await runOnePoll();
-      if (step.done) {
-        return step.result;
-      }
-      if (step.wake !== -1) {
-        await sleep(step.wake);
-      }
-    } catch (error) {
-      const blocked = await handlePollError(error);
-      if (blocked !== null) {
-        return blocked;
-      }
-    }
-  }
+    },
+  };
 }
 
 /**
@@ -901,7 +747,12 @@ async function watch(pr, options, { settingsPath, settings, env, clientFor }) {
  */
 export async function runWatchPr(argv, env = process.env) {
   try {
-    return await main(argv, env);
+    const options = await parseWatchArgsForCli(argv, env);
+    if (options === null) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    return await watchPullRequests(options, env, createWatchSession);
   } catch (error) {
     if (!(error instanceof UsageError) && !(error instanceof ConfigError)) {
       throw error;

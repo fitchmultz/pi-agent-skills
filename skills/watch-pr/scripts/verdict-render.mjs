@@ -304,7 +304,7 @@ export function verdictFields(
     return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
   }
   if (facts.state !== "OPEN" || startHead === null || buckets === undefined) {
-    return identity;
+    return confirmedHead === null ? identity : { ...identity, confirmedHead };
   }
   const queueFailures = failedQueueChecks.map((check) => ({ ...check, name: `[merge queue] ${check.name}` }));
   /** @type {VerdictFields} */
@@ -331,9 +331,13 @@ export function verdictFields(
  * @param {string} head
  * @param {string | null | undefined} mergedAt
  * @param {string | null | undefined} mergeCommit
+ * @param {string | undefined} confirmedHead
  * @returns {string}
  */
-function closedCommitLine(state, head, mergedAt, mergeCommit) {
+function compactCommitLine(state, head, mergedAt, mergeCommit, confirmedHead) {
+  if (state === "OPEN" && confirmedHead !== undefined && confirmedHead !== head) {
+    return openCommitLine(head, head, confirmedHead);
+  }
   if (state !== "MERGED") {
     return `commit: ${head}`;
   }
@@ -401,7 +405,7 @@ export function render(fields, { pr, configPath }) {
   } = fields;
   const top = [verdict, `pr: ${url}`];
   if (state !== "OPEN" || buckets === undefined || expected === undefined || merge === undefined) {
-    top.push(closedCommitLine(state, head, mergedAt, mergeCommit));
+    top.push(compactCommitLine(state, head, mergedAt, mergeCommit, confirmedHead));
     return `${top.join("\n")}\n`;
   }
   top.push(openCommitLine(head, startHead, confirmedHead));

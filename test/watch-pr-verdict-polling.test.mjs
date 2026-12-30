@@ -51,7 +51,7 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   assert.equal(parseObject(single.out)["verdict"], (await watch([first])).lines[0]);
   const bothMerged = await watch([{ pullRequest: open({ state: "MERGED" }) }, second], { args: ["--once", secondUrl] });
   assert.equal(bothMerged.code, 0, bothMerged.err);
-  assert.equal((await watch([], { args: [secondUrl] })).code, 64);
+  assert.equal((await watch([], { args: [secondUrl, "--sha", HEAD] })).code, 64);
   assert.equal((await watch([], { args: ["--json"] })).code, 64);
 });
 

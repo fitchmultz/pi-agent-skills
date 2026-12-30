@@ -44,6 +44,7 @@ import {
   renderQueryError,
   renderRun,
 } from "./watch-run-assess.mjs";
+import { discoverDepotRun, discoverGitHubRun, parseRunDiscovery, rejectDiscoveryFlags } from "./watch-run-discover.mjs";
 
 /**
  * @typedef {import("./depot.mjs").DepotRun} DepotRun
@@ -53,9 +54,10 @@ import {
  * @typedef {import("./watch-run-assess.mjs").RawWorkflowRun} RawWorkflowRun
  * @typedef {import("./watch-run-assess.mjs").RunOutcome} RunOutcome
  * @typedef {import("./watch-run-assess.mjs").RunView} RunView
+ * @typedef {import("./watch-run-discover.mjs").RunDiscovery} RunDiscovery
+ * @typedef {RunTarget | DepotTarget | RunDiscovery} WatchTarget
  * @typedef {{
- *   target: RunTarget | DepotTarget,
- *   depot: DepotTarget | null,
+ *   target: WatchTarget,
  *   interval: number | undefined,
  *   timeout: number | null,
  *   untilJobs: string[],
@@ -80,11 +82,18 @@ const TRANSIENT_DEPOT_MESSAGE =
 const TRANSIENT_DEPOT_HTTP = /\b(?:HTTP[ /](?:408|429|5\d\d)|status(?: code)?\s*[:=]?\s*(?:408|429|5\d\d))\b/i;
 
 const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
+       watch-run.mjs [--commit SHA|HEAD] [--branch NAME] [--workflow NAME|FILE] [--event EVENT] [--org ORG] [--repo OWNER/NAME]
 
 Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a concise verdict.
+With --commit or --branch, waits for a matching run to register before watching it.
 
   <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
+  --commit           discover a run on this commit (HEAD, or 7 to 40 hex digits)
+  --branch           discover a run for this branch (Depot: resolve the branch tip)
+  --workflow         narrow discovery to this workflow name or file
+  --event            narrow discovery to this trigger, such as push
+  --org              discover Depot CI runs in this organization rather than GitHub Actions
   --interval         ${POLL_INTERVAL_HELP}
   --timeout          give up after configured timeoutSeconds (${DEFAULT_WATCH_TIMEOUT_SECONDS}s default); 0 waits without limit
   --until-job        repeatable job name (or "Workflow / Job"); settles with exit 0 once all succeed, even while downstream runs
@@ -164,7 +173,7 @@ function looksLikeDepotUrl(value) {
 /**
  * @param {string} rawTarget
  * @param {{ owner?: string, repo?: string, "stop-at-waiting": boolean, "wait-for-approval": boolean }} values
- * @returns {Promise<{ target: RunTarget | DepotTarget, depot: DepotTarget | null }>}
+ * @returns {Promise<RunTarget | DepotTarget>}
  */
 async function resolveWatchTarget(rawTarget, values) {
   const depot = parseDepotUrl(rawTarget);
@@ -177,20 +186,21 @@ async function resolveWatchTarget(rawTarget, values) {
     if (values["stop-at-waiting"] || values["wait-for-approval"]) {
       throw new UsageError("deployment approval options apply to GitHub Actions only");
     }
-    return { target: depot, depot };
+    return depot;
   }
   const resolved = await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
   if (resolved.error !== undefined) {
     throw new UsageError(resolved.error);
   }
-  return { target: resolved.target, depot: null };
+  return resolved.target;
 }
 
 /**
  * @param {readonly string[]} argv
+ * @param {NodeJS.ProcessEnv} env
  * @returns {Promise<WatchRunOptions | null>}
  */
-async function parse(argv) {
+async function parse(argv, env) {
   const parsed = (() => {
     try {
       return parseArgs({
@@ -200,6 +210,11 @@ async function parse(argv) {
           repo: { type: "string" },
           owner: { type: "string" },
           run: { type: "string" },
+          commit: { type: "string" },
+          branch: { type: "string" },
+          workflow: { type: "string" },
+          event: { type: "string" },
+          org: { type: "string" },
           interval: { type: "string" },
           timeout: { type: "string" },
           "until-job": { type: "string", multiple: true, default: [] },
@@ -224,17 +239,19 @@ async function parse(argv) {
     throw new UsageError("name the workflow run once");
   }
   const rawTarget = positionals[0] ?? values.run;
-  if (rawTarget === undefined) {
-    throw new UsageError("name the workflow run: an ID or URL");
+  if (rawTarget !== undefined) {
+    rejectDiscoveryFlags(values, UsageError);
   }
-  const { target, depot } = await resolveWatchTarget(rawTarget, values);
+  const target =
+    rawTarget === undefined
+      ? await parseRunDiscovery(values, env, UsageError)
+      : await resolveWatchTarget(rawTarget, values);
   const untilJobs = [...new Set(values["until-job"].map((name) => name.trim()))];
   if (untilJobs.some((name) => name.length === 0)) {
     throw new UsageError("--until-job must be a non-empty job name");
   }
   return {
     target,
-    depot,
     interval:
       values.interval === undefined
         ? undefined
@@ -392,23 +409,50 @@ async function fetchDepotState(target, resolved) {
  * @param {NodeJS.ProcessEnv} env
  */
 function initWatchContext(options, env) {
-  const { target, depot } = options;
+  const { target } = options;
   const settingsPath = configPath(env);
   const config = loadConfig(settingsPath);
-  if (depot === null && !("org" in target)) {
-    const settings = settingsFor(config, target.owner, target.repo);
-    const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-    const ghHost = (env["GH_HOST"] ?? "").trim();
-    if (target.host === undefined && ghHost.length > 0) {
-      target.host = ghHost;
-    }
-    const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
-    const client = createGhClient(executable, { env, host: target.host });
-    const base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
-    return { config, timeout, client, base, executable, source };
+  const discovery = "selector" in target ? target : null;
+  const repo = watchRepository(target);
+  if (repo === null || (discovery?.org !== undefined && discovery.commit !== undefined)) {
+    const timeout = options.timeout ?? settingsTimeout(config, repo) ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+    return { config, timeout, client: undefined, base: "", executable: "gh", source: "", host: undefined };
   }
-  const timeout = options.timeout ?? config.get("*")?.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
-  return { config, timeout, client: undefined, base: "", executable: "gh", source: "" };
+  const settings = settingsFor(config, repo.owner, repo.repo);
+  const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
+  const host = watchHost(target, env);
+  if ("runId" in target && host !== undefined) {
+    target.host = host;
+  }
+  const client = createGhClient(executable, { env, host });
+  const base = `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/actions`;
+  return { config, timeout, client, base, executable, source, host };
+}
+
+/** @param {WatchTarget} target */
+function watchRepository(target) {
+  if ("selector" in target) {
+    return target.repository;
+  }
+  return "org" in target ? null : target;
+}
+
+/** @param {WatchTarget} target @param {NodeJS.ProcessEnv} env */
+function watchHost(target, env) {
+  if ("runId" in target && target.host !== undefined) {
+    return target.host;
+  }
+  const ghHost = (env["GH_HOST"] ?? "").trim();
+  return ghHost.length > 0 ? ghHost : undefined;
+}
+
+/**
+ * @param {ReturnType<typeof loadConfig>} config
+ * @param {import("./repo-config.mjs").RepoRef | null} repo
+ */
+function settingsTimeout(config, repo) {
+  return repo === null ? config.get("*")?.timeoutSeconds : settingsFor(config, repo.owner, repo.repo).timeoutSeconds;
 }
 
 /**
@@ -429,20 +473,41 @@ function isRetryableDepotError(error) {
 }
 
 /**
- * @param {{ target: RunTarget | DepotTarget, executable: string, source: string }} ctx
+ * @param {{ target: WatchTarget, executable: string, source: string }} ctx
  * @param {string} prefix
  * @param {string} reason
  * @param {number} code
  * @returns {number}
  */
 function writeQueryError(ctx, prefix, reason, code) {
-  process.stdout.write(renderQueryError(ctx.target, ctx.executable, ctx.source, prefix, reason));
+  if ("selector" in ctx.target) {
+    const { owner, repo } = ctx.target.repository;
+    const cli = ctx.source.length > 0 ? `github cli: ${ctx.executable} (${ctx.source})\n` : "";
+    process.stdout.write(`${prefix}: ${reason}\nrepository: ${owner}/${repo}\n${cli}`);
+  } else {
+    process.stdout.write(renderQueryError(ctx.target, ctx.executable, ctx.source, prefix, reason));
+  }
+  return code;
+}
+
+/**
+ * @param {WatchTarget} target
+ * @param {string} prefix
+ * @param {string} reason
+ * @param {number} code
+ * @returns {number}
+ */
+function writeDepotError(target, prefix, reason, code) {
+  if ("selector" in target) {
+    return writeQueryError({ target, executable: "depot", source: "" }, prefix, reason, code);
+  }
+  process.stdout.write(renderDepotError(target, prefix, reason));
   return code;
 }
 
 /**
  * @param {{ kind: "timeout" | "queryFailed", message: string }} decision
- * @param {{ target: RunTarget | DepotTarget, executable: string, source: string }} ctx
+ * @param {{ target: WatchTarget, executable: string, source: string }} ctx
  * @returns {number}
  */
 function abortQueryError(decision, ctx) {
@@ -453,7 +518,7 @@ function abortQueryError(decision, ctx) {
 /**
  * @param {DepotError} error
  * @param {{
- *   target: RunTarget | DepotTarget,
+ *   target: WatchTarget,
  *   backoff: ReturnType<typeof createRateLimitBackoff>,
  *   once: boolean,
  *   timeout: number,
@@ -465,8 +530,7 @@ function abortQueryError(decision, ctx) {
  */
 async function handleDepotError(error, ctx) {
   if (!isRetryableDepotError(error)) {
-    process.stdout.write(renderDepotError(ctx.target, "UNKNOWN", error.message));
-    return EXIT.queryFailed;
+    return writeDepotError(ctx.target, "UNKNOWN", error.message, EXIT.queryFailed);
   }
   const decision = ctx.backoff.onFailure(new QueryError(error.message, { retryable: true }), {
     once: ctx.once,
@@ -476,22 +540,20 @@ async function handleDepotError(error, ctx) {
   if (decision.action === "abort") {
     const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
     const reason = decision.kind === "timeout" ? `timed out after ${ctx.timeout} s; ${error.message}` : error.message;
-    process.stdout.write(renderDepotError(ctx.target, prefix, reason));
-    return EXIT[decision.kind];
+    return writeDepotError(ctx.target, prefix, reason, EXIT[decision.kind]);
   }
   ctx.log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
   await ctx.sleep();
   if (!ctx.timedOut()) {
     return null;
   }
-  process.stdout.write(renderDepotError(ctx.target, "TIMEOUT", `timed out after ${ctx.timeout} s; ${error.message}`));
-  return EXIT.timeout;
+  return writeDepotError(ctx.target, "TIMEOUT", `timed out after ${ctx.timeout} s; ${error.message}`, EXIT.timeout);
 }
 
 /**
  * @param {unknown} error
  * @param {{
- *   target: RunTarget | DepotTarget,
+ *   target: WatchTarget,
  *   executable: string,
  *   source: string,
  *   backoff: ReturnType<typeof createRateLimitBackoff>,
@@ -553,15 +615,16 @@ async function handleWatchError(error, ctx) {
  * @returns {Promise<number>}
  */
 async function main(argv, env) {
-  const parsed = await parse(argv);
+  const parsed = await parse(argv, env);
   if (parsed === null) {
     process.stdout.write(USAGE);
     return 0;
   }
   const options = parsed;
-  const { target, depot, interval, waitForApproval, once } = options;
+  const { interval, waitForApproval, once } = options;
+  let { target } = options;
   const ctx = initWatchContext(options, env);
-  const { config, client, base, executable, source } = ctx;
+  const { config, client, base, executable, source, host } = ctx;
   let { timeout } = ctx;
   /** @type {{ run: DepotRun, workflowId: string | null } | undefined} */
   let depotRun;
@@ -575,10 +638,20 @@ async function main(argv, env) {
   const logProgress = createProgressLogger(log, elapsed);
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   /**
-   * @returns {Promise<{ view: RunView, outcome: RunOutcome }>}
+   * @returns {Promise<{ view: RunView | null, outcome: RunOutcome }>}
    */
   async function pollOnce() {
-    if (depot !== null) {
+    if ("selector" in target) {
+      const matched = await discoverTarget(target);
+      if (matched === null) {
+        return { view: null, outcome: { kind: "waiting", waiting: [`workflow run on ${target.selector}`] } };
+      }
+      target = matched.target;
+      const id = "org" in target ? `workflow ${target.id}` : `run ${target.runId}`;
+      log(`matched ${matched.name} (${id})`);
+    }
+    if ("org" in target) {
+      const depot = target;
       if (depotRun === undefined) {
         depotRun = await resolveDepotRun(depot);
         const repo = depotGitHubRepo(depotRun.run.repo);
@@ -592,14 +665,28 @@ async function main(argv, env) {
       const view = await fetchDepotState(depot, depotRun);
       return { view, outcome: assessRun(view, options) };
     }
-    if (client !== undefined && !("org" in target)) {
+    if (client !== undefined) {
       return assessGitHubTarget(client, base, target, options, waitForApproval);
     }
     throw new UsageError("invalid watch target");
   }
 
-  /** @param {RunView} view @param {RunOutcome} outcome */
+  /** @param {RunDiscovery} discovery @returns {Promise<{ target: RunTarget | DepotTarget, name: string } | null>} */
+  function discoverTarget(discovery) {
+    if (discovery.org !== undefined) {
+      return discoverDepotRun(discovery, discovery.org, client);
+    }
+    if (client === undefined) {
+      throw new UsageError("invalid GitHub discovery target");
+    }
+    return discoverGitHubRun(client, base, discovery, host);
+  }
+
+  /** @param {RunView | null} view @param {RunOutcome} outcome */
   function finishPoll(view, outcome) {
+    if (view === null) {
+      return finishDiscoveryWait(outcome);
+    }
     if (outcome.kind === "waiting" && (once || timedOut())) {
       const label = once ? "not finished" : `timed out after ${timeout} s`;
       return finishPoll(view, {
@@ -616,9 +703,20 @@ async function main(argv, env) {
     return outcome.exitCode ?? EXIT.unknown;
   }
 
-  /** @type {{ view: RunView, outcome: RunOutcome } | null} */
+  /** @param {RunOutcome} outcome */
+  function finishDiscoveryWait(outcome) {
+    const reason = `waiting for ${(outcome.waiting ?? []).join("; ")}`;
+    if (once || timedOut()) {
+      const detail = once ? reason : `timed out after ${timeout} s; ${reason}`;
+      return writeQueryError({ target, executable, source }, once ? "PENDING" : "TIMEOUT", detail, EXIT.timeout);
+    }
+    logProgress(reason);
+    return null;
+  }
+
+  /** @type {{ view: RunView | null, outcome: RunOutcome } | null} */
   let lastWaiting = null;
-  const errorBase = { target, executable, source, backoff, once, elapsed, remaining, timedOut, sleep, log };
+  const errorBase = { executable, source, backoff, once, elapsed, remaining, timedOut, sleep, log };
   try {
     for (;;) {
       if (lastWaiting !== null && timedOut()) {
@@ -627,7 +725,7 @@ async function main(argv, env) {
           return exitCode;
         }
       }
-      /** @type {RunView} */
+      /** @type {RunView | null} */
       let view;
       /** @type {RunOutcome} */
       let outcome;
@@ -635,7 +733,7 @@ async function main(argv, env) {
         ({ view, outcome } = await pollOnce());
         backoff.reset();
       } catch (error) {
-        const exitCode = await handleWatchError(error, { ...errorBase, timeout });
+        const exitCode = await handleWatchError(error, { ...errorBase, target, timeout });
         if (exitCode !== null) {
           return exitCode;
         }

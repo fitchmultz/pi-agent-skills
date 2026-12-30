@@ -41,8 +41,22 @@ import { classifyWorkflow } from "./triggers.mjs";
  *   timeoutSeconds?: number | undefined,
  *   timedOut?: boolean | undefined,
  *   elapsedSeconds?: number | undefined,
+ *   staleHead?: string | undefined,
  * }} ReviewerState
+ * @typedef {{ head: string, detail: string }} StaleCheck
+ * @typedef {{
+ *   head: string,
+ *   baseRef?: string | null | undefined,
+ *   checks: readonly CheckItem[],
+ *   texts: readonly ReviewText[],
+ *   elapsedOnHead?: number | undefined,
+ *   isDraft?: boolean | undefined,
+ *   required?: readonly string[] | undefined,
+ *   staleChecks?: ReadonlyMap<string, StaleCheck> | undefined,
+ * }} ReviewerContext
  */
+
+const STALE_CHECK_TIMEOUT_SECONDS = 300;
 
 /** @param {string} sha */
 const short = (sha) => sha.slice(0, 7);
@@ -151,6 +165,32 @@ function isSupersededReviewerCheck(check, checks, reviewerChecks, baseRef) {
           sameReviewerSource(check, active),
       ),
   );
+}
+
+/**
+ * @param {readonly CheckItem[]} checks
+ * @param {string} name
+ * @param {string | null} baseRef
+ * @param {readonly string[]} required
+ * @returns {CheckItem[]}
+ */
+export function matchingVerifiedChecks(checks, name, baseRef, required) {
+  const requiredSet = new Set(required);
+  return checks.filter(
+    (check) =>
+      check.unverified !== true &&
+      matchesReviewerCheckName(check, name, baseRef) &&
+      !(!matchesCheckName(check, requiredSet) && isSupersededReviewerDisposition(check, checks, [name], baseRef)),
+  );
+}
+
+/**
+ * @param {StaleCheck} stale
+ * @param {string} head
+ * @returns {string}
+ */
+export function staleCheckText(stale, head) {
+  return `${stale.detail} on ${short(stale.head)}, not on ${short(head)}`;
 }
 
 /**
@@ -354,25 +394,32 @@ function pendingOrTimedOut(rule, pendingReason, head, elapsedOnHead, isDraft) {
 
 /**
  * @param {Extract<ReviewerRule, { check: string }>} rule
- * @param {readonly CheckItem[]} checks
- * @param {string} head
- * @param {string | null} baseRef
- * @param {number} elapsedOnHead
- * @param {boolean} isDraft
- * @param {readonly string[]} required
+ * @param {ReviewerContext} context
  * @returns {ReviewerState}
  */
-function evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft, required) {
-  const requiredSet = new Set(required);
-  const matching = checks.filter(
-    (check) =>
-      check.unverified !== true &&
-      matchesReviewerCheckName(check, rule.check, baseRef) &&
-      !(!matchesCheckName(check, requiredSet) && isSupersededReviewerDisposition(check, checks, [rule.check], baseRef)),
-  );
+function checkNotStarted(rule, { head, elapsedOnHead = 0, isDraft = false, staleChecks }) {
+  const stale = staleChecks?.get(rule.check);
+  if (stale === undefined) {
+    return pendingOrTimedOut(rule, `not started on ${short(head)}`, head, elapsedOnHead, isDraft);
+  }
+  const timeoutSeconds = Math.min(rule.timeoutSeconds ?? STALE_CHECK_TIMEOUT_SECONDS, STALE_CHECK_TIMEOUT_SECONDS);
+  return {
+    ...pendingOrTimedOut({ ...rule, timeoutSeconds }, staleCheckText(stale, head), head, elapsedOnHead, isDraft),
+    staleHead: stale.head,
+  };
+}
+
+/**
+ * @param {Extract<ReviewerRule, { check: string }>} rule
+ * @param {ReviewerContext} context
+ * @returns {ReviewerState}
+ */
+function evaluateCheckReviewer(rule, context) {
+  const { checks, head, baseRef = null, elapsedOnHead = 0, isDraft = false, required = [] } = context;
+  const matching = matchingVerifiedChecks(checks, rule.check, baseRef, required);
   const on = `on ${short(head)}`;
   if (matching.length === 0) {
-    return pendingOrTimedOut(rule, `not started ${on}`, head, elapsedOnHead, isDraft);
+    return checkNotStarted(rule, context);
   }
   const failed = matching.find((check) => check.state === "failed");
   if (failed) {
@@ -404,32 +451,49 @@ function evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDra
  * @param {string} head
  * @param {number} elapsedOnHead
  * @param {boolean} isDraft
- * @returns {ReviewerState | null}
+ * @returns {{ kind: "excluded" | "status" | "current" | "other", result: ReviewerState } | null}
  */
 function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
   const isStatus = GREPTILE_STATUS_MARKER.test(text.body);
   if (isStatus && /\bexcluded authors list\b/i.test(text.body)) {
-    return { name: rule.name, state: "passed", text: "skipped (excluded author)" };
+    return { kind: "excluded", result: { name: rule.name, state: "passed", text: "skipped (excluded author)" } };
   }
   const verdict = rule.verdict.exec(text.body)?.[1];
   if (verdict === undefined) {
-    return isStatus ? pendingOrTimedOut(rule, "review in progress", head, elapsedOnHead, isDraft) : null;
+    return isStatus
+      ? { kind: "status", result: pendingOrTimedOut(rule, "review in progress", head, elapsedOnHead, isDraft) }
+      : null;
   }
   const commit = rule.commit.exec(text.body)?.[1] ?? text.commit;
   if (commit === null || commit.length === 0) {
-    return { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` };
+    return {
+      kind: "other",
+      result: { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` },
+    };
   }
   if (commit.length < 7 || !head.startsWith(commit)) {
-    return pendingOrTimedOut(rule, `${verdict} on ${short(commit)}, not on this commit`, head, elapsedOnHead, isDraft);
+    return {
+      kind: "other",
+      result: pendingOrTimedOut(
+        rule,
+        `${verdict} on ${short(commit)}, not on this commit`,
+        head,
+        elapsedOnHead,
+        isDraft,
+      ),
+    };
   }
   if (verdict === rule.pass) {
-    return { name: rule.name, state: "passed", text: `${verdict} on ${short(head)}` };
+    return { kind: "current", result: { name: rule.name, state: "passed", text: `${verdict} on ${short(head)}` } };
   }
   return {
-    name: rule.name,
-    state: "rejected",
-    text: `${verdict} on ${short(head)} (needs ${rule.pass})`,
-    link: text.link !== null && text.link.length > 0 ? text.link : null,
+    kind: "current",
+    result: {
+      name: rule.name,
+      state: "rejected",
+      text: `${verdict} on ${short(head)} (needs ${rule.pass})`,
+      link: text.link !== null && text.link.length > 0 ? text.link : null,
+    },
   };
 }
 
@@ -442,16 +506,29 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
  * @returns {ReviewerState}
  */
 function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
-  for (const text of texts) {
-    if (text.author !== login(rule.author)) {
+  const author = login(rule.author);
+  const entries = texts.filter((text) => text.author === author);
+  /** @type {ReviewerState | undefined} */
+  let fallback;
+  /** @type {ReviewerState | undefined} */
+  let status;
+  for (const text of entries) {
+    const matched = matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft);
+    if (matched === null) {
       continue;
     }
-    const matched = matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft);
-    if (matched !== null) {
-      return matched;
+    if (matched.kind === "excluded") {
+      return matched.result;
     }
+    if (matched.kind === "status") {
+      status ??= matched.result;
+    }
+    if (matched.kind === "current") {
+      return status ?? matched.result;
+    }
+    fallback ??= matched.result;
   }
-  return pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft);
+  return fallback ?? pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft);
 }
 
 /**
@@ -461,24 +538,14 @@ function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
  * new push. `rejected` cannot. `unknown` means the rule could not be evaluated.
  *
  * @param {readonly ReviewerRule[]} rules
- * @param {{
- *   head: string,
- *   baseRef?: string | null | undefined,
- *   checks: readonly CheckItem[],
- *   texts: readonly ReviewText[],
- *   elapsedOnHead?: number | undefined,
- *   isDraft?: boolean | undefined,
- *   required?: readonly string[] | undefined,
- * }} context
+ * @param {ReviewerContext} context
  * @returns {ReviewerState[]}
  */
-export function reviewerStates(
-  rules,
-  { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false, required = [] },
-) {
+export function reviewerStates(rules, context) {
+  const { head, texts, elapsedOnHead = 0, isDraft = false } = context;
   return rules.map((rule) =>
     rule.check !== undefined
-      ? evaluateCheckReviewer(rule, checks, head, baseRef, elapsedOnHead, isDraft, required)
+      ? evaluateCheckReviewer(rule, context)
       : evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft),
   );
 }
