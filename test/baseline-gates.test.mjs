@@ -1,85 +1,88 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const sizeGate = fileURLToPath(new URL("../test-support/check-size.sh", import.meta.url));
-const waiverGate = fileURLToPath(new URL("../test-support/check-waivers.mjs", import.meta.url));
+const repo = fileURLToPath(new URL("..", import.meta.url));
+const sizeGate = join(repo, "test-support/check-size.sh");
+const workflowGate = join(repo, "test-support/check-workflow-pins.mjs");
+const waiverGate = join(repo, "test-support/check-waivers.mjs");
 
-/** @import { TestContext } from "node:test" */
-
-/** @param {TestContext} context */
-function fixture(context) {
-  const temp = mkdtempSync(join(tmpdir(), "baseline-gates-"));
-  context.after(() => rmSync(temp, { recursive: true, force: true }));
-  const root = join(temp, "repository ");
-  mkdirSync(root);
-
-  /** @param {string} command @param {...string} args */
-  function run(command, ...args) {
-    const result = spawnSync(command, args, { cwd: root, encoding: "utf8" });
-    if (result.error !== undefined) {
-      throw result.error;
-    }
-    assert.equal(result.signal, null);
-    return result;
+/** @param {string} cwd @param {string} command @param {...string} args */
+function run(cwd, command, ...args) {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+  if (result.error !== undefined) {
+    throw result.error;
   }
-
-  /** @param {string} file @param {string} content */
-  function write(file, content) {
-    writeFileSync(join(root, file), content);
-  }
-
-  const initialized = run("git", "init", "-q");
-  assert.equal(initialized.status, 0, initialized.stderr);
-  return { root, run, write };
+  assert.equal(result.signal, null, result.stderr);
+  return result;
 }
 
-await test("size gate measures exact bytes and physical lines under the Git attribute policy", (context) => {
-  const { run, write } = fixture(context);
-  write(".gitattributes", "generated.mjs linguist-generated=yEs\nowned.mjs linguist-generated=false\n");
-  write("generated.mjs", "x".repeat(49_153));
-  write("owned.mjs", "é".repeat(24_576));
-  assert.equal(run("sh", sizeGate).status, 0);
-
-  write("owned.mjs", `${"é".repeat(24_576)}x`);
-  write("starter.html", "x".repeat(49_153));
-  write("line\nbreak.sh", `${"\n".repeat(600)}# no trailing newline`);
-  const over = run("sh", sizeGate);
-  assert.equal(over.status, 1);
-  assert.match(over.stderr, /owned\.mjs: 49153 bytes \(limit 49152\), 1 lines/u);
-  assert.match(over.stderr, /starter\.html: 49153 bytes \(limit 49152\)/u);
-  assert.match(over.stderr, /line\nbreak\.sh: .* 601 lines \(limit 600\)/u);
+await test("the size gate accepts exact limits and rejects one extra byte or physical line", async (t) => {
+  for (const over of [false, true]) {
+    await t.test(over ? "over limit" : "at limit", () => {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "size gate "));
+      const { path } = dir;
+      execFileSync("git", ["init", "-q"], { cwd: path });
+      writeFileSync(
+        join(path, ".gitattributes"),
+        "generated.mjs linguist-generated=yEs\nowned.mjs linguist-generated=false\n",
+      );
+      writeFileSync(join(path, "generated.mjs"), "x".repeat(49_153));
+      writeFileSync(join(path, "owned.mjs"), `${"é".repeat(24_576)}${over ? "x" : ""}`);
+      writeFileSync(join(path, "starter.html"), "x".repeat(over ? 49_153 : 49_152));
+      writeFileSync(join(path, "line\nbreak.sh"), `${"\n".repeat(600)}${over ? "# no trailing newline" : ""}`);
+      const result = run(path, "sh", sizeGate);
+      assert.equal(result.status, over ? 1 : 0, result.stderr);
+      if (over) {
+        assert.match(result.stderr, /owned\.mjs: 49153 bytes \(limit 49152\)/u);
+        assert.match(result.stderr, /starter\.html: 49153 bytes \(limit 49152\)/u);
+        assert.match(result.stderr, /line\nbreak\.sh: .* 601 lines \(limit 600\)/u);
+      }
+    });
+  }
 });
 
-await test("a compatibility caller cannot float or run scripts from a different commit", (context) => {
-  const { run, write } = fixture(context);
-  const gate = fileURLToPath(new URL("../test-support/check-workflow-pins.mjs", import.meta.url));
+await test("a compatibility caller must pin the workflow and its automation to the same commit", async (t) => {
   const sha = "a".repeat(40);
-  /** @param {string} ref @param {string} automation */
-  function check(ref, automation) {
-    write(
-      "ci.yml",
-      `permissions: { contents: read }
+  for (const { name, ref, automation, diagnostic } of [
+    { name: "matching pins", ref: sha, automation: sha },
+    { name: "floating workflow ref", ref: "main", automation: sha, diagnostic: /40-character commit SHA/u },
+    {
+      name: "different automation commit",
+      ref: sha,
+      automation: "b".repeat(40),
+      diagnostic: /automation-ref: must match/u,
+    },
+  ]) {
+    await t.test(name, () => {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "workflow-pins-"));
+      writeFileSync(
+        join(dir.path, "ci.yml"),
+        `name: Compatibility
+on: pull_request
+permissions: { contents: read }
 jobs:
   compatibility:
     uses: fitchmultz/.github/.github/workflows/pi-compatibility.yml@${ref}
     with: { automation-ref: "${automation}" }
 `,
-    );
-    return run(process.execPath, gate, "ci.yml");
+      );
+      const result = run(dir.path, process.execPath, workflowGate, "ci.yml");
+      assert.equal(result.status, diagnostic === undefined ? 0 : 1, result.stderr);
+      if (diagnostic !== undefined) {
+        assert.match(result.stderr, diagnostic);
+      }
+    });
   }
-  assert.equal(check(sha, sha).status, 0);
-  assert.match(check("main", sha).stderr, /40-character commit SHA/u);
-  assert.match(check(sha, "b".repeat(40)).stderr, /automation-ref: must match/u);
 });
 
-await test("compiler comments cannot silently opt checked files out of type checks", (context) => {
-  const { root, write } = fixture(context);
-  const lint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
+await test("lint rejects compiler directives that bypass checks and accepts type-test expectations", () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "compiler-comments-"));
+  const lint = join(repo, "node_modules/oxlint/bin/oxlint");
   const cases = {
     "checked.mjs": "// @ts-ignore",
     "triple.js": "/// @TS-NOCHECK",
@@ -89,38 +92,26 @@ await test("compiler comments cannot silently opt checked files out of type chec
     "paragraph.ts": "/* text\u2029 * @ts-ignore */",
     "bom.ts": "/* text\n * \ufeff@ts-ignore */",
   };
-  for (const [name, prefix] of Object.entries(cases)) {
-    write(name, `${prefix}\nexport const value = 1;\n`);
+  for (const [name, comment] of Object.entries(cases)) {
+    writeFileSync(join(dir.path, name), `${comment}\nexport const value = 1;\n`);
   }
-  write(
-    "allowed.test-d.ts",
+  writeFileSync(
+    join(dir.path, "allowed.test-d.ts"),
     '// @ts-expect-error: string is not a number\nexport const x: number = "// @ts-ignore";\n',
   );
-  const result = spawnSync(process.execPath, [lint, "-c", ".oxlintrc.json", "--format=unix", root], {
-    cwd: join(import.meta.dirname, ".."),
-    encoding: "utf8",
-  });
+  const result = run(repo, process.execPath, lint, "-c", ".oxlintrc.json", "--format=unix", dir.path);
   assert.equal(result.status, 1, result.stderr);
-  assert.doesNotMatch(result.stdout, /allowed\.test-d\.ts:/u);
-  for (const name of Object.keys(cases)) {
-    assert.ok(
-      result.stdout.split("\n").some((line) => line.includes(`${name}:`) && line.includes("compiler-comments")),
-      result.stdout,
-    );
-  }
+  const rejected = new Set([...result.stdout.matchAll(/[/\\]([^/\\\n]+):\d+:\d+:/gu)].map((match) => match[1]));
+  assert.deepEqual(rejected, new Set(Object.keys(cases)), result.stdout);
 });
 
-await test("waiver gate checks exact tracked workflow scope and delegated metadata before probing", (context) => {
-  const { root, run, write } = fixture(context);
-  mkdirSync(join(root, ".github/workflows"), { recursive: true });
-  write(".github/workflows/ci.yml", "name: Test\n");
-  const tracked = run("git", "add", ".github/workflows/ci.yml");
-  assert.equal(tracked.status, 0, tracked.stderr);
-
-  const waiver = {
+await test("workflow waivers validate scope and decision metadata before running removal probes", async (t) => {
+  const scope = ".github/workflows/ci.yml";
+  const untracked = ".github/workflows/untracked.yml";
+  const active = {
     id: "workflow-pin",
     rule: "agent-baseline/workflow-pin",
-    scope: ".github/workflows/ci.yml",
+    scope,
     approvedBy: "Owner",
     decidedBy: "Delegate",
     decisionRef: "decision-123",
@@ -129,33 +120,75 @@ await test("waiver gate checks exact tracked workflow scope and delegated metada
     reason: "Fixture",
     compensatingCheck: "Fixture",
     expiresOn: "2027-01-01",
-    removalCommand: "exit 1",
+    removalCommand: "touch probe-ran; exit 1",
   };
-
-  /** @param {Partial<typeof waiver>} changes @param {string} [url] */
-  function check(changes, url = "https://example.com/agent-baseline/v1.9.md") {
-    write(
-      "record.json",
-      JSON.stringify({
-        standards: [{ slug: "agent-baseline", version: "v1.9", url }],
-        waivers: [{ ...waiver, ...changes }],
-      }),
-    );
-    return run(process.execPath, waiverGate, "--file", "record.json", "--today", "2027-01-01", "--probe");
+  for (const { name, waivers, diagnostics, ran, url = "https://example.com/agent-baseline/v1.9.md" } of [
+    { name: "active on expiration date", waivers: [active], ran: true, diagnostics: [] },
+    {
+      name: "invalid records prevent even otherwise valid probes",
+      waivers: [
+        active,
+        { ...active, id: "directory", scope: ".github/workflows" },
+        { ...active, id: "untracked", scope: untracked },
+        { ...active, id: "delegated", decisionRef: undefined },
+        { ...active, id: "expired", expiresOn: "2026-12-31" },
+      ],
+      url: "https:example.com",
+      ran: false,
+      diagnostics: [
+        /requires an exact/u,
+        /not a Git-tracked workflow/u,
+        /decisionRef: required/u,
+        /must be a valid https:/u,
+        /expired on 2026-12-31/u,
+      ],
+    },
+    {
+      name: "stale and broken probes fail the gate",
+      waivers: [
+        { ...active, id: "stale", removalCommand: "touch probe-ran" },
+        { ...active, id: "failed", removalCommand: "exit 2" },
+        { ...active, id: "terminated", removalCommand: "kill -TERM $$" },
+      ],
+      ran: true,
+      diagnostics: [
+        /stale: removalCommand exited 0/u,
+        /broken removalCommand exited 2/u,
+        /broken removalCommand was terminated by SIGTERM/u,
+      ],
+    },
+  ]) {
+    await t.test(name, () => {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "workflow-waiver-"));
+      const { path } = dir;
+      execFileSync("git", ["init", "-q"], { cwd: path });
+      mkdirSync(join(path, ".github/workflows"), { recursive: true });
+      for (const file of [scope, untracked]) {
+        writeFileSync(join(path, file), "name: Test\n");
+      }
+      execFileSync("git", ["add", scope], { cwd: path });
+      writeFileSync(
+        join(path, "record.json"),
+        JSON.stringify({
+          standards: [{ slug: "agent-baseline", version: "v1.9", url }],
+          waivers,
+        }),
+      );
+      const result = run(
+        path,
+        process.execPath,
+        waiverGate,
+        "--file",
+        "record.json",
+        "--today",
+        "2027-01-01",
+        "--probe",
+      );
+      assert.equal(result.status, diagnostics.length === 0 ? 0 : 1, result.stderr);
+      for (const diagnostic of diagnostics) {
+        assert.match(result.stderr, diagnostic);
+      }
+      assert.equal(existsSync(join(path, "probe-ran")), ran, result.stderr);
+    });
   }
-
-  assert.equal(check({}).status, 0);
-
-  const invalidScope = check({ scope: ".github/workflows", removalCommand: "exit 0" });
-  assert.equal(invalidScope.status, 1);
-  assert.match(invalidScope.stderr, /requires an exact/u);
-  assert.doesNotMatch(invalidScope.stderr, /removalCommand exited 0/u);
-
-  assert.match(check({ scope: ".github/workflows/untracked.yml" }).stderr, /not a Git-tracked workflow file/u);
-  assert.match(check({ decisionRef: "" }).stderr, /decisionRef: must be a non-empty string/u);
-  assert.match(check({}, "https:example.com").stderr, /must be a valid https:/u);
-  assert.match(check({ expiresOn: "2026-12-31" }).stderr, /expired on 2026-12-31/u);
-  assert.match(check({ removalCommand: "exit 0" }).stderr, /stale: removalCommand exited 0/u);
-  assert.match(check({ removalCommand: "exit 2" }).stderr, /broken removalCommand exited 2/u);
-  assert.match(check({ removalCommand: "kill -TERM $$" }).stderr, /broken removalCommand was terminated by SIGTERM/u);
 });

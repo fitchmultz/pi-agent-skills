@@ -1,45 +1,39 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { compareStrings } from "./source-files.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const testDir = path.join(root, "test");
+const root = path.resolve(import.meta.dirname, "..");
 
-// Test suites that depend on the selected Pi host (PI_HOST_INDEX / PI_PACKAGE_DIR / PI_COMPAT_HOST).
-export const RUNTIME_TESTS = [
-  "discovery.test.mjs",
-  "durable-compat.test.mjs",
-  "evaluation-runtime.test.mjs",
-  "pi-development-facts.test.mjs",
-  "roam-compat.test.mjs",
-];
-
-const runtimeSet = new Set(RUNTIME_TESTS);
-
-/** @returns {string[]} */
-export function allTestFiles() {
-  return readdirSync(testDir)
-    .filter((name) => name.endsWith(".test.mjs"))
-    .sort((a, b) => a.localeCompare(b));
-}
+// The host matrix runs these same files one host at a time.
+export const hostTests = {
+  base: ["test/discovery.test.mjs", "test/evaluation-runtime.test.mjs", "test/pi-development-facts.test.mjs"],
+  durable: ["test/durable-compat.test.mjs"],
+  roam: ["test/roam-compat.test.mjs"],
+};
 
 /**
  * @param {string | undefined} lane
  * @returns {string[]}
  */
 export function laneFiles(lane) {
-  const all = allTestFiles();
+  const runtime = Object.values(hostTests).flat();
+  if (lane !== "static" && lane !== "runtime" && lane !== "all") {
+    throw new Error(`Unknown test lane "${String(lane)}"; expected "static", "runtime", or "all"`);
+  }
   if (lane === "runtime") {
-    return RUNTIME_TESTS.map((name) => path.join("test", name));
+    return runtime.sort(compareStrings);
   }
-  if (lane === "static") {
-    return all.filter((name) => !runtimeSet.has(name)).map((name) => path.join("test", name));
-  }
-  throw new Error(`Unknown test lane "${String(lane)}"; expected "static" or "runtime"`);
+  // Node assigns shards by file index. Use the same order regardless of OS locale.
+  return readdirSync(path.join(root, "test"))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `test/${name}`)
+    .filter((file) => lane === "all" || !runtime.includes(file))
+    .sort(compareStrings);
 }
 
-const usage = `Usage: node test-support/run-lane.mjs <static|runtime> [node --test options...]
+const usage = `Usage: node test-support/run-lane.mjs <all|static|runtime> [node --test options...]
+  all         Run all test files
   static      Run host-independent tests
   runtime     Run Pi-host-coupled tests
   -h, --help  Show this help`;
@@ -52,25 +46,18 @@ if (import.meta.main) {
     console.error(usage);
     process.exitCode = 1;
   } else {
-    /** @type {string[] | undefined} */
-    let files;
     try {
-      files = laneFiles(lane);
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    }
-    if (files !== undefined) {
-      const result = spawnSync(process.execPath, ["--test", ...extraArgs, ...files], {
+      const result = spawnSync(process.execPath, ["--test", ...extraArgs, ...laneFiles(lane)], {
         cwd: root,
         stdio: "inherit",
       });
       if (result.error) {
-        console.error(result.error.message);
-        process.exitCode = 1;
-      } else {
-        process.exit(result.status ?? 1);
+        throw result.error;
       }
+      process.exitCode = result.status ?? 1;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
     }
   }
 }

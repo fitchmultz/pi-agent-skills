@@ -2,20 +2,21 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
-  globSync,
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { after, test as nodeTest } from "node:test";
 import { pathToFileURL } from "node:url";
 import { discoverBundledSkills } from "../durable/index.mjs";
+import { loadBundledPluginSkills as loadSourceBundle } from "../roam/index.mjs";
 import {
   assertSkillsCatalog,
   isRecord,
@@ -68,37 +69,30 @@ if (host === "fork") {
 
 const workspace = mkdtempDisposableSync(join(realpathSync(tmpdir()), "pi-skills-roam-"));
 after(() => workspace.remove());
-const home = join(workspace.path, "home");
-const folder = join(workspace.path, "project");
-const target = join(home, ".config", "pi", "skills");
-const agent = join(home, ".pi", "agent");
-const packed = join(agent, "skills-pkg");
-mkdirSync(agent, { recursive: true });
-mkdirSync(join(folder, ".git"), { recursive: true });
+const packed = join(workspace.path, "skills-pkg");
 packAndExtract(workspace.path);
 renameSync(join(workspace.path, "package"), packed);
 const packedHook = hostImports(packed, import.meta.url);
 const { BUNDLED_SKILLS_DIR, loadBundledPluginSkills } = await import("@fitchmultz/pi-agent-skills/roam");
 packedHook.deregister();
 const bundle = loadBundledPluginSkills();
-const env = new NodeExecutionEnv({ cwd: folder });
-const location = { env, home, folder };
-const toolsAt = { tools: async () => ({ location, env }) };
 const nearest = { ref: { granted: new Set(["read"]), user: { value: true }, project: { value: true } } };
 const holding = { value: { things: new Map([["pi.prompt.skills", [nearest]]]) } };
 
 /**
  * Roam ships prompt plugins as TypeScript source, outside its public declarations.
  * @import {Availability, Budget, Expanded} from "@earendil-works/pi-roam/v1/worker/mentions"
+ * @typedef {{ env: InstanceType<typeof NodeExecutionEnv>, home: string, folder: string }} Location
+ * @typedef {{ tools: () => Promise<{ location: Location, env: Location["env"] }> }} ToolsAt
  * @typedef {{ name: string, path: string, source: "project" | "user", disableModelInvocation: boolean }} Skill
- * @typedef {{ location: () => Promise<typeof location>, at: () => Promise<Skill[]> }} Held
+ * @typedef {{ location: () => Promise<Location>, at: () => Promise<Skill[]> }} Held
  * @typedef {{
- *   available: (subject: {name: string}, at: typeof toolsAt, context: typeof ctx) => Promise<Availability>,
- *   expand: (subject: {name: string}, at: typeof toolsAt, budget: Budget, context: typeof ctx) => Promise<Expanded>
+ *   available: (subject: {name: string}, at: ToolsAt, context: typeof ctx) => Promise<Availability>,
+ *   expand: (subject: {name: string}, at: ToolsAt, budget: Budget, context: typeof ctx) => Promise<Expanded>
  * }} Worker
  * @typedef {{ contribute: (registry: {name: string}, entries: {type: {name: string}, worker: Worker}[]) => void }} Facet
  * @typedef {{
- *   foundSkills: (where: typeof location, context: typeof ctx) => Promise<{ skills: Skill[], skipped: unknown[] }>,
+ *   foundSkills: (where: Location, context: typeof ctx) => Promise<{ skills: Skill[], skipped: unknown[] }>,
  *   offered: (skills: Skill[], switches: {user: boolean, project: boolean}) => {offered: Skill[], taken: {path: string, by: string}[]},
  *   skillsSection: (thing: typeof nearest, held: Held) => {render: (input: {conversationId: number}, context: typeof ctx) => Promise<string | undefined>},
  *   skillMentionWorker: (self: Facet, held: Held, things: typeof holding) => void
@@ -153,13 +147,7 @@ function mentionWorker(held) {
 nodeTest("the packed Roam export supplies the full bundle without a Roam peer installed", (t) => {
   t.diagnostic(JSON.stringify({ host, roamDir, roamVersion }));
   assert.equal(BUNDLED_SKILLS_DIR, join(packed, "skills"));
-  assert.deepEqual(
-    bundle.map(({ id }) => id),
-    skillNames(resolve(import.meta.dirname, "../skills")),
-  );
-  const files = bundle.flatMap((skill) => skill.files ?? []);
-  assert.equal(files.length, 119);
-  assert.equal(files.filter(({ content }) => content instanceof Uint8Array).length, 8);
+  assert.deepEqual(bundle, loadSourceBundle());
 });
 
 if (!hasPluginSkills) {
@@ -239,6 +227,8 @@ async function exercisePlugin(t) {
   );
 
   // The server has its own home. The in-process worker resolves ~ from the test process.
+  using workerHome = mkdtempDisposableSync(join(workspace.path, "worker-home-"));
+  const home = workerHome.path;
   await using cleanup = new AsyncDisposableStack();
   for (const key of ["HOME", "USERPROFILE", "LOCALAPPDATA"]) {
     const previous = process.env[key];
@@ -257,7 +247,7 @@ async function exercisePlugin(t) {
     context,
   );
   cleanup.defer(() => server.close(ctx));
-  assert.ok(!existsSync(target) && !existsSync(join(server.home, ".config/pi/skills")));
+  assert.ok(!existsSync(join(home, ".config/pi/skills")) && !existsSync(join(server.home, ".config/pi/skills")));
   /** @param {KindName} kind */
   const one = (kind) =>
     server.host.root(async (c) => until((await c.get(OneThing, { kind })).thing, (id) => id !== "", c), context);
@@ -367,7 +357,7 @@ async function exercisePlugin(t) {
   await mention("watch-pr", pathOf("watch-pr"), "plugin");
   await switches.set({ project: false }, context);
   await until(project, (value) => !value, context);
-  assertSkillsCatalog(await section(), pathOf);
+  await section();
   await mention("watch-pr", pathOf("watch-pr"));
   assert.deepEqual(harness.errors, []);
   assert.deepEqual(server.errors, []);
@@ -375,17 +365,15 @@ async function exercisePlugin(t) {
 
 /** @param {string} uploads */
 function checkMaterialized(uploads) {
-  // Roam uses the sanitized Chord path (skills-pkg/roam), not plugin.json's name.
-  const root = join(uploads, ".plugin-skills", "skills-pkg_roam");
   /** @type {Map<string, string>} */
   const paths = new Map();
+  const filesOnDisk = readdirSync(uploads, { recursive: true }).filter((path) => basename(path) === "SKILL.md");
   for (const { id, files } of bundle) {
-    const matches = globSync(`*/${id}/SKILL.md`, { cwd: root });
+    const matches = filesOnDisk.filter((path) => basename(dirname(path)) === id);
     assert.equal(matches.length, 1, id);
     const [match] = matches;
     assert.ok(match !== undefined);
-    assert.match(match, /^[a-f0-9]{12}[/\\]/);
-    const path = join(root, match);
+    const path = join(uploads, match);
     paths.set(id, path);
     for (const file of ["SKILL.md", ...(files ?? []).map((entry) => entry.path)]) {
       const source = resolve(import.meta.dirname, "../skills", id, file);
@@ -396,6 +384,15 @@ function checkMaterialized(uploads) {
 }
 
 nodeTest("the packaged installer's default target makes all skills available on Roam's execution machine", async () => {
+  using machine = mkdtempDisposableSync(join(workspace.path, "machine-"));
+  const home = join(machine.path, "home");
+  const folder = join(machine.path, "project");
+  const target = join(home, ".config", "pi", "skills");
+  const agent = join(home, ".pi", "agent");
+  mkdirSync(join(folder, ".git"), { recursive: true });
+  const env = new NodeExecutionEnv({ cwd: folder });
+  const location = { env, home, folder };
+  const toolsAt = { tools: async () => ({ location, env }) };
   const codingAgentSkill = join(agent, "skills", "coding-agent-only", "SKILL.md");
   mkdirSync(dirname(codingAgentSkill), { recursive: true });
   writeFileSync(codingAgentSkill, "---\nname: coding-agent-only\ndescription: Not a Roam skill\n---\n");

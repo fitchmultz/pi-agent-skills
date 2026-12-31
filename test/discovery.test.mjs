@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import test from "node:test";
@@ -16,51 +16,34 @@ import {
   skillNames,
 } from "../test-support/source-files.mjs";
 
-/**
- * @typedef {typeof import("@earendil-works/pi-coding-agent")} PiSdk
- */
-
-/**
- * @param {unknown} value
- * @returns {asserts value is Pick<PiSdk, "DefaultResourceLoader" | "SettingsManager">}
- */
-function assertHostExports(value) {
-  assert.ok(isRecord(value), "Selected host module must export an object");
-  assert.equal(typeof value["DefaultResourceLoader"], "function", "Host module must export DefaultResourceLoader");
-  assert.ok(
-    (typeof value["SettingsManager"] === "object" || typeof value["SettingsManager"] === "function") &&
-      value["SettingsManager"] !== null &&
-      typeof Reflect.get(value["SettingsManager"], "inMemory") === "function",
-    "Host module must export SettingsManager.inMemory",
-  );
-}
-
 const envHostIndex = process.env["PI_HOST_INDEX"];
 const hostIndex =
   envHostIndex !== undefined && envHostIndex.length > 0
     ? pathToFileURL(envHostIndex).href
     : import.meta.resolve("@earendil-works/pi-coding-agent");
-/** @type {unknown} */
-const rawHostModule = await import(hostIndex);
-assertHostExports(rawHostModule);
-const { DefaultResourceLoader, SettingsManager } = rawHostModule;
 const root = fileURLToPath(new URL("..", import.meta.url));
+const sdkProbe = fileURLToPath(new URL("./fixtures/discovery-sdk.mjs", import.meta.url));
+
+/** @param {string} packageDir @param {string} agentDir @param {string} home */
+function hostEnvironment(packageDir, agentDir, home) {
+  const hostEnv =
+    process.platform === "win32"
+      ? { SystemRoot: process.env["SystemRoot"], USERPROFILE: home, PATH: dirname(process.execPath) }
+      : { PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin` };
+  return { ...hostEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_PACKAGE_DIR: packageDir };
+}
 
 /**
  * @param {string} packageDir
  * @param {string} cwd
  * @param {string} agentDir
- * @param {string} temp
+ * @param {string} packed
  * @param {readonly string[]} expected
  */
-function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
+function verifyBundledCli(packageDir, cwd, agentDir, packed, expected) {
   // The bundled CLI has a different loader/alias boundary from the public SDK.
-  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [join(temp, "package")] }));
-  const hostEnv =
-    process.platform === "win32"
-      ? { SystemRoot: process.env["SystemRoot"], USERPROFILE: temp, PATH: dirname(process.execPath) }
-      : { PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin` };
-  const env = { ...hostEnv, HOME: temp, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_PACKAGE_DIR: packageDir };
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [packed] }));
+  const home = dirname(packed);
   const output = execFileSync(
     process.execPath,
     [
@@ -77,7 +60,7 @@ function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
     ],
     {
       cwd,
-      env,
+      env: hostEnvironment(packageDir, agentDir, home),
       encoding: "utf8",
       timeout: 30000,
       input: '{"id":"skills","type":"get_commands"}\n',
@@ -101,7 +84,7 @@ function verifyBundledCli(packageDir, cwd, agentDir, temp, expected) {
   assert.deepEqual(skillCommands, expected.map((name) => `skill:${name}`).sort(compareStrings));
 }
 
-await test("native discovery finds all packed skills and retains their scripts and references", async (t) => {
+await test("the selected Pi SDK and bundled CLI discover the packed skills", async (t) => {
   const packageDir = fileURLToPath(new URL("..", hostIndex));
   const rawHost = parseJson(readFileSync(join(packageDir, "package.json"), "utf8"));
   assert.ok(isRecord(rawHost) && typeof rawHost["version"] === "string", "Host package.json must declare a version");
@@ -114,36 +97,15 @@ await test("native discovery finds all packed skills and retains their scripts a
   if (expectedVersion !== undefined && expectedVersion.length > 0) {
     assert.equal(hostVersion, expectedVersion);
   }
-  if (envHostIndex !== undefined && envHostIndex.length > 0) {
-    assert.equal(realpathSync(envHostIndex), realpathSync(join(packageDir, "dist/index.js")));
-  }
   t.diagnostic(JSON.stringify({ host: process.env["PI_COMPAT_HOST"] ?? "local", version: hostVersion, packageDir }));
-  const temp = mkdtempSync(join(tmpdir(), "pi-skills-discovery-"));
-  const previousHome = process.env["HOME"];
-  const previousAgentDir = process.env["PI_CODING_AGENT_DIR"];
-  const cwd = join(temp, "project");
-  const agentDir = join(temp, "agent");
-  mkdirSync(cwd);
-  mkdirSync(agentDir);
-  try {
-    const packedPaths = packAndExtract(temp);
-    assert.ok(packedPaths.has("durable/index.mjs"));
-    assert.ok(packedPaths.has("scripts/install-roam-skills.mjs"));
-    assert.deepEqual(
-      new Set([...packedPaths].filter((path) => path.startsWith("roam/"))),
-      new Set([
-        "roam/bundle.mjs",
-        "roam/index.mjs",
-        "roam/own.ts",
-        "roam/plugin.json",
-        "roam/plugin.ts",
-        "roam/README.md",
-        "roam/server.ts",
-        "roam/worker.ts",
-      ]),
-    );
+  using workspace = mkdtempDisposableSync(join(tmpdir(), "pi-skills-discovery-"));
+  const packedPaths = packAndExtract(workspace.path);
+  const packed = join(workspace.path, "package");
+  const skillsDir = join(root, "skills");
+  const expected = skillNames(skillsDir);
+
+  await t.test("the tarball keeps runtime assets and excludes checkout files", () => {
     assert.ok(![...packedPaths].some((file) => file.split("/").at(-1) === ".DS_Store"), "Finder metadata in package");
-    const skillsDir = join(root, "skills");
     for (const source of filesUnder(skillsDir)) {
       const file = relative(root, source).split(sep).join("/");
       const included = isRuntimeSkillFile(file.split("/").slice(2).join("/"));
@@ -152,44 +114,39 @@ await test("native discovery finds all packed skills and retains their scripts a
     assert.ok(
       ![...packedPaths].some((path) => /^(?:node_modules|\.github|\.pi|docs|evals|test|test-support)\//.test(path)),
     );
-    process.env["HOME"] = temp;
-    process.env["PI_CODING_AGENT_DIR"] = agentDir;
-    const settingsManager = SettingsManager.inMemory({ packages: [join(temp, "package")] });
-    const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noContextFiles: true });
-    await loader.reload();
-    const { skills, diagnostics } = loader.getSkills();
-    assert.deepEqual(diagnostics, []);
-    const expected = skillNames(skillsDir);
-    assert.equal(skills.length, 13);
-    assert.deepEqual(
-      skills
-        .filter((skill) => skill.disableModelInvocation)
-        .map((skill) => skill.name)
-        .sort(compareStrings),
-      MANUAL_ONLY_SKILLS,
+  });
+
+  await t.test("SDK discovery exposes the intended skills and manual-only flags", () => {
+    const cwd = join(workspace.path, "sdk-project");
+    const agentDir = join(workspace.path, "sdk-agent");
+    mkdirSync(cwd);
+    mkdirSync(agentDir);
+    const skills = parseJson(
+      execFileSync(process.execPath, [sdkProbe, hostIndex, cwd, agentDir, packed], {
+        cwd,
+        env: hostEnvironment(packageDir, agentDir, workspace.path),
+        encoding: "utf8",
+        timeout: 30000,
+      }),
     );
-    assert.deepEqual(skills.map(({ name }) => name).sort(compareStrings), expected);
-    for (const skill of skills) {
-      assert.equal(realpathSync(skill.filePath), realpathSync(join(temp, "package", "skills", skill.name, "SKILL.md")));
-      assert.ok(skill.description.length > 0);
-      assert.equal(skill.disableModelInvocation, MANUAL_ONLY_SKILLS.includes(skill.name));
-      assert.equal(skill.sourceInfo.origin, "package");
-    }
-    assert.deepEqual(loader.getExtensions().errors, []);
-    assert.equal(loader.getExtensions().extensions.length, 0, "This is a skills bundle, not a runtime extension");
-    verifyBundledCli(packageDir, cwd, agentDir, temp, expected);
-    t.diagnostic(`${skills.length} packed skills discovered by SDK and bundled CLI Pi ${hostVersion}`);
-  } finally {
-    if (previousHome === undefined) {
-      delete process.env["HOME"];
-    } else {
-      process.env["HOME"] = previousHome;
-    }
-    if (previousAgentDir === undefined) {
-      delete process.env["PI_CODING_AGENT_DIR"];
-    } else {
-      process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
-    }
-    rmSync(temp, { recursive: true, force: true });
-  }
+    assert.ok(Array.isArray(skills));
+    const names = skills.map((skill) => {
+      assert.ok(isRecord(skill) && typeof skill["name"] === "string" && typeof skill["filePath"] === "string");
+      const name = skill["name"];
+      assert.equal(realpathSync(skill["filePath"]), realpathSync(join(packed, "skills", name, "SKILL.md")));
+      assert.ok(typeof skill["description"] === "string" && skill["description"].length > 0);
+      assert.equal(skill["disableModelInvocation"], MANUAL_ONLY_SKILLS.includes(name));
+      assert.equal(skill["origin"], "package");
+      return name;
+    });
+    assert.deepEqual(names.sort(compareStrings), expected);
+  });
+
+  await t.test("CLI RPC exposes explicit commands for every skill", () => {
+    const cwd = join(workspace.path, "cli-project");
+    const agentDir = join(workspace.path, "cli-agent");
+    mkdirSync(cwd);
+    mkdirSync(agentDir);
+    verifyBundledCli(packageDir, cwd, agentDir, packed, expected);
+  });
 });

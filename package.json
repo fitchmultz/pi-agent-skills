@@ -20,7 +20,7 @@
   },
   "scripts": {
     "install:roam": "node scripts/install-roam-skills.mjs",
-    "test": "node --test \"test/*.test.mjs\"",
+    "test": "node test-support/run-lane.mjs all",
     "smoke": "node --test test/discovery.test.mjs",
     "lint": "oxlint --type-aware --deny-warnings .",
     "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.browser.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/diagram-creation/scripts/tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p skills/dogfood/assets/tsconfig.json && node node_modules/@typescript/native/bin/tsc --noEmit -p roam/tsconfig.json",

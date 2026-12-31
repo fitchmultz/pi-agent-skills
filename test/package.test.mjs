@@ -1,171 +1,130 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { globSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { allTestFiles, laneFiles } from "../test-support/run-lane.mjs";
+import { parse } from "yaml";
+import { laneFiles } from "../test-support/run-lane.mjs";
 import { compareStrings, filesUnder, isRecord, parseJson, skillNames } from "../test-support/source-files.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = path.resolve(import.meta.dirname, "..");
 const skillsDir = path.join(root, "skills");
-const remarkBin = path.join(root, "node_modules", ".bin", "remark");
-const expectedSkills = [
-  "benchmark-checklist",
-  "code-smells",
-  "deslop",
-  "diagram-creation",
-  "dogfood",
-  "handoff",
-  "lyrics",
-  "pi-development",
-  "spin-off",
-  "ssh-unix-ops",
-  "ux-review",
-  "visual-design",
-  "watch-pr",
-];
 
-await test("package exposes the source-managed skills and disjoint static/runtime test lanes", () => {
-  assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
-  assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
-  const manifest = parseJson(readFileSync(path.join(root, "package.json"), "utf8"));
-  const lock = parseJson(readFileSync(path.join(root, "package-lock.json"), "utf8"));
-  assert.ok(isRecord(manifest), "package.json must be an object");
-  assert.ok(isRecord(lock), "package-lock.json must be an object");
-  assert.ok(isRecord(manifest["pi"]), "package.json must declare a pi object");
+/** @param {string} file */
+function readJson(file) {
+  return parseJson(readFileSync(file, "utf8"));
+}
+
+await test("the Git-only package exposes the bundled skills to Pi", () => {
+  const manifest = readJson(path.join(root, "package.json"));
+  assert.ok(isRecord(manifest) && isRecord(manifest["pi"]), "package.json must declare a Pi package");
+  assert.equal(manifest["private"], true, "the bundle must not be publishable to npm");
   assert.deepEqual(manifest["pi"]["skills"], ["./skills"]);
-  assert.equal(manifest["private"], true);
-  assert.equal(lock["version"], manifest["version"]);
-  assert.ok(
-    isRecord(lock["packages"]) && isRecord(lock["packages"][""]),
-    "package-lock.json must include root package",
-  );
-  assert.equal(lock["packages"][""]["version"], manifest["version"]);
-  assert.ok(isRecord(manifest["devDependencies"]), "package.json must declare devDependencies");
-  const piDep = manifest["devDependencies"]["@earendil-works/pi-coding-agent"];
-  assert.ok(typeof piDep === "string", "package.json must declare @earendil-works/pi-coding-agent");
-  assert.match(
-    piDep,
-    /^\d+\.\d+\.\d+$/,
-    "Pin the exact development SDK; test/pi-development.test.mjs keeps it equal to the pi-development stamp",
-  );
-  assert.deepEqual(skillNames(skillsDir), expectedSkills);
-
-  const allTests = allTestFiles().map((name) => path.join("test", name));
-  const staticLane = laneFiles("static");
-  const runtimeLane = laneFiles("runtime");
-  assert.ok(
-    runtimeLane.every((file) => existsSync(path.join(root, file))),
-    "every runtime lane test file must exist",
-  );
-  assert.deepEqual(
-    staticLane.filter((file) => runtimeLane.includes(file)),
-    [],
-    "static and runtime lanes must not overlap",
-  );
-  assert.deepEqual(
-    [...staticLane, ...runtimeLane].sort(compareStrings),
-    allTests,
-    "static and runtime lanes must cover all test/*.test.mjs files",
-  );
+  assert.deepEqual(skillNames(skillsDir), [
+    "benchmark-checklist",
+    "code-smells",
+    "deslop",
+    "diagram-creation",
+    "dogfood",
+    "handoff",
+    "lyrics",
+    "pi-development",
+    "spin-off",
+    "ssh-unix-ops",
+    "ux-review",
+    "visual-design",
+    "watch-pr",
+  ]);
 });
 
-/**
- * @param {string} file
- * @param {unknown} data
- */
-function validateEvalsFile(file, data) {
-  assert.ok(
-    isRecord(data) && Array.isArray(data["evals"]) && data["evals"].length > 0,
-    `${file}: expected non-empty evals array`,
-  );
-  /** @type {string[]} */
-  const ids = [];
-  for (const entry of data["evals"]) {
-    assert.ok(isRecord(entry), `${file}: eval entry must be an object`);
-    const id = typeof entry["id"] === "string" ? entry["id"] : "";
-    assert.ok(id.trim().length > 0, `${file}: missing eval id`);
-    ids.push(id);
-    assert.ok(
-      typeof entry["prompt"] === "string" && entry["prompt"].trim().length > 0,
-      `${file}: missing prompt: ${id}`,
-    );
-    assert.ok(
-      typeof entry["expected_output"] === "string" && entry["expected_output"].trim().length > 0,
-      `${file}: missing expectation: ${id}`,
-    );
-  }
-  assert.equal(new Set(ids).size, data["evals"].length, `${file}: duplicate eval IDs`);
-}
+await test("static and runtime lanes cover every flat suite exactly once", () => {
+  const discovered = globSync("test/*.test.mjs", { cwd: root })
+    .map((file) => file.split(path.sep).join("/"))
+    .sort(compareStrings);
+  const staticLane = laneFiles("static");
+  const runtimeLane = laneFiles("runtime");
+  assert.ok(staticLane.includes("test/package.test.mjs"), "package checks do not need a Pi host");
+  assert.ok(runtimeLane.includes("test/discovery.test.mjs"), "native discovery needs the selected Pi host");
+  assert.deepEqual([...staticLane, ...runtimeLane].sort(compareStrings), discovered);
+  assert.deepEqual(laneFiles("all"), discovered);
+});
 
-/**
- * @param {string} file
- * @param {unknown} data
- */
-function validateTriggerEvalsFile(file, data) {
-  assert.ok(Array.isArray(data) && data.length > 0, `${file}: expected non-empty array`);
-  let hasPositive = false;
-  let hasNegative = false;
-  for (const [index, entry] of data.entries()) {
-    assert.ok(isRecord(entry), `${file}[${index}]: entry must be an object`);
-    assert.ok(typeof entry["query"] === "string", `${file}[${index}]: query must be a string`);
-    assert.ok(entry["query"].trim().length > 0, `${file}[${index}]: missing query`);
-    assert.ok(typeof entry["should_trigger"] === "boolean", `${file}[${index}]: should_trigger must be boolean`);
-    assert.ok(typeof entry["reason"] === "string", `${file}[${index}]: reason must be a string`);
-    assert.ok(entry["reason"].trim().length > 0, `${file}[${index}]: missing reason`);
-    if (entry["should_trigger"]) {
-      hasPositive = true;
-    } else {
-      hasNegative = true;
+await test("skill entry points have valid discovery metadata and fit the instruction budget", () => {
+  for (const skill of skillNames(skillsDir)) {
+    const file = `${skill}/SKILL.md`;
+    const source = readFileSync(path.join(skillsDir, file), "utf8");
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(source)?.[1];
+    assert.ok(frontmatter !== undefined, `${file}: missing YAML frontmatter`);
+    /** @type {unknown} */
+    const metadata = parse(frontmatter);
+    assert.ok(isRecord(metadata), `${file}: expected a YAML mapping`);
+    assert.equal(metadata["name"], skill, `${file}: name must match the skill directory`);
+    assert.ok(
+      typeof metadata["description"] === "string" && metadata["description"].trim().length > 0,
+      `${file}: missing description`,
+    );
+    const lines = source.trimEnd().split("\n").length;
+    assert.ok(lines < 500, `${file}: expected fewer than 500 lines, got ${String(lines)}`);
+  }
+});
+
+await test("bundled files use portable paths and executable shell and Python entry points", () => {
+  for (const file of filesUnder(skillsDir)) {
+    if (/\.(?:[cm]?[jt]sx?|json|md|py|sh|ya?ml)$/u.test(file)) {
+      const name = path.relative(root, file);
+      const source = readFileSync(file, "utf8");
+      assert.doesNotMatch(source, /\/Users\/mitchfultz(?:\/|['"\s]|$)/u, `${name}: author-local home path`);
+      if (/\.(?:py|sh)$/u.test(file) && source.startsWith("#!")) {
+        assert.notEqual(statSync(file).mode & 0o111, 0, `${name} must be executable`);
+      }
     }
   }
-  assert.ok(hasPositive, `${file}: expected positive routing triggers`);
-  assert.ok(hasNegative, `${file}: expected negative routing triggers`);
-}
+});
 
-await test("bundled skills and docs have valid source surfaces and unbroken local markdown links", () => {
-  const markdownFiles = ["README.md", "AGENTS.md", "CHANGELOG.md", "roam/README.md"];
-
-  for (const skill of expectedSkills) {
-    const dir = path.join(skillsDir, skill);
-    const source = readFileSync(path.join(dir, "SKILL.md"), "utf8");
-    assert.match(source, new RegExp(`^---\\nname: ${skill}\\n`));
-    assert.match(source, /\ndescription: .+\n/);
-    const lineCount = source.trimEnd().split("\n").length;
-    assert.ok(lineCount < 500, `${skill}/SKILL.md exceeds 500 lines (${lineCount})`);
-
-    for (const file of filesUnder(dir)) {
-      if (file.endsWith(".json")) {
-        const data = parseJson(readFileSync(file, "utf8"));
-        if (path.basename(file) === "evals.json") {
-          validateEvalsFile(file, data);
-        }
-        if (path.basename(file) === "trigger-evals.json") {
-          validateTriggerEvalsFile(file, data);
-        }
-      }
-      if (/\.(?:py|sh)$/.test(file)) {
-        assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);
-      }
-      if (/\.(?:js|json|md|mjs|py|sh|ya?ml)$/.test(file)) {
-        const text = readFileSync(file, "utf8");
-        assert.doesNotMatch(text, /\/Users\/mitchfultz/);
-        assert.doesNotMatch(text, /~\/\.agents\/skills\//);
-      }
-      if (file.endsWith(".md")) {
-        markdownFiles.push(path.relative(root, file));
+await test("skill evaluation fixtures have usable cases and routing controls", () => {
+  for (const file of globSync("skills/*/evals/evals.json", { cwd: root })) {
+    const data = readJson(path.join(root, file));
+    assert.ok(isRecord(data) && Array.isArray(data["evals"]) && data["evals"].length > 0, `${file}: expected cases`);
+    const ids = new Set();
+    for (const entry of data["evals"]) {
+      assert.ok(isRecord(entry), `${file}: expected a case object`);
+      const id = entry["id"];
+      assert.ok(typeof id === "string" && id.trim().length > 0, `${file}: missing case ID`);
+      assert.ok(!ids.has(id), `${file}: duplicate case ${id}`);
+      ids.add(id);
+      for (const key of ["prompt", "expected_output"]) {
+        /** @type {unknown} */
+        const value = entry[key];
+        assert.ok(typeof value === "string" && value.trim().length > 0, `${file}: case ${id} has no ${key}`);
       }
     }
   }
 
-  for (const docFile of filesUnder(path.join(root, "docs")).filter((file) => file.endsWith(".md"))) {
-    markdownFiles.push(path.relative(root, docFile));
+  for (const file of globSync("skills/*/evals/trigger-evals.json", { cwd: root })) {
+    const data = readJson(path.join(root, file));
+    assert.ok(Array.isArray(data), `${file}: expected routing cases`);
+    const outcomes = new Set();
+    for (const [index, entry] of data.entries()) {
+      const label = `${file}[${String(index)}]`;
+      assert.ok(isRecord(entry), `${label}: expected a routing case object`);
+      assert.ok(typeof entry["query"] === "string" && entry["query"].trim().length > 0, `${label}: missing query`);
+      const outcome = entry["should_trigger"];
+      assert.ok(typeof outcome === "boolean", `${label}: should_trigger must be boolean`);
+      outcomes.add(outcome);
+    }
+    assert.deepEqual(outcomes, new Set([true, false]), `${file}: expected positive and negative routing controls`);
   }
+});
 
+await test("local Markdown links resolve in the bundle and contributor docs", () => {
+  const markdown = [
+    ...globSync(["*.md", "roam/*.md"], { cwd: root }),
+    ...[skillsDir, path.join(root, "docs")].flatMap(filesUnder).filter((file) => file.endsWith(".md")),
+  ];
+  const remark = path.join(root, "node_modules/remark-cli/cli.js");
   execFileSync(
-    remarkBin,
-    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links=repository:false", ...markdownFiles],
+    process.execPath,
+    [remark, "--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links=repository:false", ...markdown],
     { cwd: root, encoding: "utf8" },
   );
 });

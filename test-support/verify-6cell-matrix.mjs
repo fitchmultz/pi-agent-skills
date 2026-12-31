@@ -7,6 +7,7 @@ import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
+import { hostTests } from "./run-lane.mjs";
 import { isRecord, parseJson } from "./source-files.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -15,11 +16,6 @@ const packages = /** @type {const} */ ({
   durable: "@earendil-works/pi-durable",
   roam: "@earendil-works/pi-roam",
 });
-const tests = {
-  base: ["test/discovery.test.mjs", "test/evaluation-runtime.test.mjs", "test/pi-development-facts.test.mjs"],
-  durable: ["test/durable-compat.test.mjs"],
-  roam: ["test/roam-compat.test.mjs"],
-};
 
 /**
  * Resolve dependencies relative to the selected host, including workspace links.
@@ -231,7 +227,7 @@ function qualify(host, layer, dirs, roamForFacts, durableForFacts) {
     if (layer === "base" && durableForFacts !== undefined) {
       env["PI_DURABLE_PACKAGE_DIR"] = realpathSync(durableForFacts);
     }
-    const result = spawnSync(process.execPath, ["--test", ...tests[layer]], { cwd: root, env, encoding: "utf8" });
+    const result = spawnSync(process.execPath, ["--test", ...hostTests[layer]], { cwd: root, env, encoding: "utf8" });
     if (result.error) {
       throw result.error;
     }
