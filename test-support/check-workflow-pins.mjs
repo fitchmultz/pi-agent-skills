@@ -2,51 +2,44 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { isRecord } from "./source-files.mjs";
 
-const SHA_PIN = /@[0-9a-f]{40}$/u;
-const DIGEST_PIN = /@sha256:[0-9a-f]{64}$/u;
-const FIRST_PARTY_WORKFLOW = /^fitchmultz\/\.github\/\.github\/workflows\/[^/@]+\.(?:yml|yaml)@main$/u;
-
-/**
- * @param {unknown} permissions
- * @returns {boolean}
- */
-function readOnly(permissions) {
-  return (
-    permissions === "read-all" ||
-    (isRecord(permissions) &&
-      Object.entries(permissions).every(
-        ([scope, access]) => access === "none" || (scope !== "id-token" && access === "read"),
-      ))
-  );
-}
-
-/**
- * @param {unknown} workflowPermissions
- * @param {Record<string, unknown>} job
- * @returns {boolean}
- */
-function allowsFirstPartyMain(workflowPermissions, job) {
-  const jobPermissions = job["permissions"];
-  return (
-    !Object.hasOwn(job, "secrets") &&
-    (workflowPermissions === undefined || readOnly(workflowPermissions)) &&
-    readOnly(jobPermissions === undefined ? workflowPermissions : jobPermissions)
-  );
-}
+const SHA_PIN = /^[^\s@]+@([0-9a-f]{40})$/u;
+const DIGEST_PIN = /^[^\s@]+@sha256:[0-9a-f]{64}$/u;
 
 /**
  * @param {unknown} uses
  * @param {string} location
- * @param {boolean} allowFirstPartyMain
+ * @returns {string | undefined}
  */
-function checkUses(uses, location, allowFirstPartyMain) {
+function checkUses(uses, location) {
   if (typeof uses !== "string" || uses.startsWith("./")) {
     return;
   }
   if (uses.startsWith("docker://")) {
-    checkImage(uses, location);
-  } else if (!SHA_PIN.test(uses) && !(allowFirstPartyMain && FIRST_PARTY_WORKFLOW.test(uses))) {
+    checkImage(uses.slice("docker://".length), location);
+    return;
+  }
+  const match = SHA_PIN.exec(uses);
+  if (match === null) {
     console.error(`${location}: pin ${uses} to a 40-character commit SHA.`);
+    process.exitCode = 1;
+    return;
+  }
+  return match[1];
+}
+
+/**
+ * @param {Record<string, unknown>} job
+ * @param {string | undefined} workflowSha
+ * @param {string} location
+ */
+function checkAutomationRef(job, workflowSha, location) {
+  const inputs = job["with"];
+  if (!isRecord(inputs) || !Object.hasOwn(inputs, "automation-ref")) {
+    return;
+  }
+  const automationRef = inputs["automation-ref"];
+  if (typeof automationRef !== "string" || workflowSha === undefined || automationRef !== workflowSha) {
+    console.error(`${location}.with.automation-ref: must match the pinned workflow commit SHA.`);
     process.exitCode = 1;
   }
 }
@@ -74,7 +67,8 @@ for (const file of process.argv.slice(2)) {
       continue;
     }
     const location = `${file}: jobs.${id}`;
-    checkUses(job["uses"], `${location}.uses`, allowsFirstPartyMain(workflow["permissions"], job));
+    const workflowSha = checkUses(job["uses"], `${location}.uses`);
+    checkAutomationRef(job, workflowSha, location);
     checkImage(job["container"], `${location}.container`);
     if (isRecord(job["services"])) {
       for (const [name, image] of Object.entries(job["services"])) {
@@ -84,7 +78,7 @@ for (const file of process.argv.slice(2)) {
     if (Array.isArray(job["steps"])) {
       job["steps"].forEach((/** @type {unknown} */ step, index) => {
         if (isRecord(step)) {
-          checkUses(step["uses"], `${location}.steps[${String(index)}].uses`, false);
+          checkUses(step["uses"], `${location}.steps[${String(index)}].uses`);
         }
       });
     }

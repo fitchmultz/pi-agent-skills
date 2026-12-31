@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { XMLParser } from "fast-xml-parser";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -115,10 +116,8 @@ export function assertSkillsCatalog(text, skillsDir) {
     assert.equal(entry["location"], expected);
     return entry["name"];
   });
-  assert.deepEqual(
-    listed.sort((a, b) => a.localeCompare(b)),
-    names,
-  );
+  listed.sort((a, b) => a.localeCompare(b));
+  assert.ok(isDeepStrictEqual(listed, names), `Expected ${names.join(", ")}; catalog lists ${listed.join(", ")}`);
 }
 
 /**

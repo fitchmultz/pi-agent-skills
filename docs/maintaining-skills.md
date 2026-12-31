@@ -31,6 +31,7 @@ Use Node 26 (at least 26.13.1) and install the development dependencies before r
 
 ```bash
 npm ci --ignore-scripts
+npm audit
 npm run lint
 npm run typecheck
 npm run format:check
@@ -44,9 +45,9 @@ The code-smell helper tests also require [uv](https://docs.astral.sh/uv/getting-
 
 `npm run check:compat` runs `npm test`. `npm run check:static` runs the host-independent suites once. `npm run check:runtime` checks coding-agent discovery, cited host facts, scripted sessions, the Durable harness, and Roam's prompt plugins. `npm run smoke` runs `test/discovery.test.mjs` alone, and `npm run pack:check` runs `npm pack --dry-run` manually.
 
-`check:static` runs lint, typecheck, format, shell, Python, workflow, size, and waiver checks before the host-independent tests. Oxlint runs type-aware checks with warnings denied and Oxfmt checks formatting across the repository, including JavaScript, JSON, Markdown, and YAML. See [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) for pinned standards and standing waivers, and [`docs/code-quality.md`](code-quality.md) for configuration boundaries. Use [ShellCheck 0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) or newer locally to catch [pipeline races](https://www.shellcheck.net/wiki/SC2337). CI verifies upstream tool archives against pinned SHA-256 checksums for both `x86_64` and `aarch64` Linux runners.
+`check:static` runs npm audit, lint, typecheck, format, shell, Python, workflow, size, and waiver checks before the host-independent tests. Oxlint runs type-aware checks with warnings denied and Oxfmt checks formatting across the repository, including JavaScript, JSON, Markdown, and YAML. See [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) for pinned standards and standing waivers, and [`docs/code-quality.md`](code-quality.md) for configuration boundaries. Use [ShellCheck 0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) or newer locally to catch [pipeline races](https://www.shellcheck.net/wiki/SC2337). CI verifies upstream tool archives against pinned SHA-256 checksums for both `x86_64` and `aarch64` Linux runners.
 
-The discovery check packs the real skills, verifies that every bundled helper, reference, and asset survives, and loads the skills through the selected Pi SDK and bundled CLI in an isolated profile. Offline evaluation tests also exercise native Pi sessions with a scripted model stream. These checks do not establish model-backed skill quality, and normal tests need no model credentials. CI installs D2 and librsvg and uses Chrome or Chromium from the [Ubuntu runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md). The live HTML rendering tests require a browser in CI and skip locally when none is found. Set `DIAGRAM_CHROME` to select an executable.
+The discovery check packs the real skills, verifies that every bundled helper, reference, and asset survives, and loads the skills through the selected Pi SDK and bundled CLI in an isolated profile. Offline evaluation tests also exercise native Pi sessions with a scripted model stream. These checks do not establish model-backed skill quality, and normal tests need no model credentials. CI installs D2, librsvg, and FFmpeg. The video tests use the analyzer’s locked Python environment from `npm run lint:python`, plus `ffmpeg` and `ffprobe`. HTML rendering uses Chrome or Chromium from the [Ubuntu runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md). The live HTML rendering tests require a browser in CI and skip locally when none is found. Set `DIAGRAM_CHROME` to select an executable.
 
 ### Six-host compatibility matrix
 

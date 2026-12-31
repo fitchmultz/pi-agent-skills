@@ -63,7 +63,7 @@ def load_dependencies() -> int:
     global cv2, Image, ImageDraw, ImageFont
     try:
         import cv2 as cv2_module
-    except (ImportError, OSError) as exc:  # pragma: no cover
+    except (ImportError, OSError) as exc:
         print(f"error: OpenCV import failed: {exc}", file=sys.stderr)
         print(
             "run with: uv run --script scripts/analyze-video.py --video RUN/video.webm --out-dir RUN",
@@ -74,7 +74,7 @@ def load_dependencies() -> int:
         from PIL import Image as Image_module
         from PIL import ImageDraw as ImageDraw_module
         from PIL import ImageFont as ImageFont_module
-    except (ImportError, OSError) as exc:  # pragma: no cover
+    except (ImportError, OSError) as exc:
         print(f"error: Pillow import failed: {exc}", file=sys.stderr)
         print(
             "run with: uv run --script scripts/analyze-video.py --video RUN/video.webm --out-dir RUN",

@@ -192,6 +192,9 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
     const parsed = JSON.parse(stdout);
     return parsed;
   } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
     throw new DepotError(`depot ci ${args.join(" ")} did not return valid JSON`, { cause: error });
   }
 }

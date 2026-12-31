@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `ssh-unix-ops` stops its local SSH transport when the CLI is terminated (PAS-278).
+
+- `watch-pr` rejects malformed pull request links instead of watching a different number or repository. `pi-development` explains how to pin release automation and verify host declarations (PAS-278).
+
 - Mark `code-smells`, `handoff`, and `ux-review` as manual-only (`disable-model-invocation: true`) so they are invoked explicitly with `/skill:<name>`, `@<name>`, or the Durable bridge alongside `lyrics`. Remove their description-routing prompts (`trigger-evals.json` and the held-out `handoff` and `ux-review` prompts), and run the `handoff-continue` behavior case through explicit invocation.
 
 - Remove the standalone `thermo-nuclear-code-quality-review` skill (PAS-263).

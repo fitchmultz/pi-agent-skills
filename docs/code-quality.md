@@ -1,43 +1,26 @@
 # Code quality and standards adoption
 
-This repository's pinned engineering standards (`agent-baseline v1.8`, `oxlint-oxfmt v6.4`, and `python v1.6`) and standing waivers live in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) and are validated by `npm run check:waivers`. Canonical latest links live in [`AGENTS.md`](../AGENTS.md). Executable configs and CI receipts own file lists, tool versions, and verification counts.
+[The standards record](../.fitchhub/standards-record.json) pins the adopted editions and holds standing waivers. [AGENTS.md](../AGENTS.md) links to the latest standards. Run `npm run check:static` for the connected gates and host-independent tests, then `npm run check:runtime` in each selected Pi host. See [Maintaining the skills](maintaining-skills.md#validation) for setup.
 
-## Owned paths and configurations
+## Source coverage
 
-- **Shared TypeScript base (`tsconfig.base.json`):** declares `strict` and the strict-family compiler options (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `skipLibCheck: false`, and `lib: ["ES2025", "ESNext.Disposable"]`), extended by both the Node and browser projects.
-- **Node JS/MJS (`durable/**/*.mjs`, `evals/**/*.mjs`, `roam/**/*.mjs`, `scripts/**/*.mjs`, `skills/**/*.mjs`, `test-support/**/*.mjs`, `test/**/*.mjs`):** `tsconfig.json` extends `tsconfig.base.json` with `allowJs`, `checkJs`, `noEmit`, and `types: ["node"]`. `test/fixtures/*.mjs` are real checked modules. Type-aware Oxlint (`.oxlintrc.json`, warnings denied) and Oxfmt (`.oxfmtrc.json`) cover the repository.
-- **Generated and vendored files:** `.gitattributes` marks the npm and Python lockfiles as generated and only `*.woff2` and `OFL.txt` in `skills/diagram-creation/assets/fonts/` as vendored. `.ignore` excludes the same files from searches. In `.oxfmtrc.json`, the only explicit exclusion is `package-lock.json`. The adjacent `fonts.css` is owned and checked by Oxfmt and `check-size.sh`.
-- **Roam plugin (`roam/*.ts`, `roam/*.mjs`):** `roam/tsconfig.json` extends `@earendil-works/pi-roam/tsconfig.plugin.json` while enforcing the same strict-family options as `tsconfig.base.json`, with `allowJs` and `checkJs`. Checked by `npm run typecheck` and discovered by type-aware Oxlint.
-- **Browser assets (`skills/dogfood/assets/*.js`):** `tsconfig.browser.json` extends `tsconfig.base.json` with DOM libraries and no Node globals. `skills/dogfood/assets/tsconfig.json` extends it for type-aware lint discovery.
-- **Node + DOM renderer (`skills/diagram-creation/scripts/render_html.mjs`):** `skills/diagram-creation/scripts/tsconfig.json` extends `tsconfig.browser.json` with Node types for the CLI and DOM types for its page script. The HTML test imports only the Node helpers in `html_setup.mjs`, so all tests use the root Node project.
-- **Python (`*.py`):** all scripts require Python `>=3.12`. `ruff.toml` targets `py312` with `S603` enabled and `T20` scoped strictly to the five CLI entry-point scripts. `test-support/lint-python.sh` discovers scripts through Git, runs `ty` (`ty.toml`) with `--extra-search-path` per script directory, verifies PEP 723 lockfiles, exports `pylock.toml` lockfiles, and runs `pip-audit --strict --locked` (pass `--offline` to skip network vulnerability queries).
-- **Shell (`*.sh`):** `test-support/lint-shell.sh` checks all shell scripts with ShellCheck. The shell and workflow checks share ShellCheck discovery and temporary tool cleanup in `test-support/lint-common.sh`.
-- **Workflows (`.github/workflows/pi-compatibility.yml`):** `test-support/lint-workflows.sh` runs actionlint (with ShellCheck) and `test-support/check-workflow-pins.mjs` (enforcing Baseline v1.8 §8 SHA/digest pinning).
-- **Size and waiver gates:** `test-support/check-size.sh` enforces the Baseline v1.8 §2.2 byte and line-length ceilings (currently zero `sizeOverrides` in `.fitchhub/standards-record.json`). `test-support/check-waivers.mjs --probe` enforces Baseline v1.8 Appendix B schema validity, expiration dates, tracked scopes, and active removal probes.
+- **JavaScript and TypeScript:** `npm run lint` runs type-aware Oxlint with warnings denied. The [compiler comment plugin](../test-support/compiler-comments.mjs) covers JavaScript and directive spellings the native rule misses. The `node:test` safe-call override names only the suites that register `nodeTest` synchronously: awaiting registration can deadlock module hooks or non-isolated execution. Nested `t.test` calls still require ownership. Oxfmt keeps the established 120-column width and leaves imports and package keys in place.
+- **Compiler:** `npm run typecheck` runs TypeScript 7 through `@typescript/native` on each leaf. The separate `typescript` dependency is the classic API used by `filing-cabinet`, `precinct`, the code-smells resolver, the Durable import check, and the Pi host fact reader. It never runs the compiler gate. Revisit when those consumers can use the native API.
+- **Standalone HTML:** The diagram starter keeps its script inline so it works when copied. The HTML tests check that script against the browser project and type-aware Oxlint, then render the actual starter in Chromium. The size gate measures the complete template against the JavaScript ceilings.
+- **Python:** `npm run lint:python` runs Ruff and ty, checks and syncs PEP 723 script environments, then exports each script lock independently, including new non-ignored files. Only a parsed `packages = []` skips the connected audit. `npm run lint:python -- --offline` checks exports without querying advisories locally. Ruff permits CLI output in the five entry points; operation-specific exceptions explain their argv or parser boundary inline.
+- **Shell and CI:** `npm run lint:shell` runs ShellCheck. `npm run lint:workflows` runs actionlint with ShellCheck, then checks immutable action, reusable workflow, and image references. The shared compatibility workflow uses its own pinned commit for automation, independently of the Pi host revisions selected for testing.
+- **Dependencies and assets:** `npm audit` covers the development lock. The npm overrides keep the Markdown tooling and Pi SDK dependency trees on fixed `glob`, `minimatch`, and `ws` releases until their upstream constraints permit those versions. Verify link validation and packed host compatibility when removing them. npm and uv own their generated locks. `.ignore` and `.gitattributes` also identify the vendored font files and license; the neighboring `fonts.css` is owned source. HTML rendering tests exercise the embedded fonts and license.
+- **Repository gates:** `npm run check:size` checks raw bytes and physical lines. `npm run check:waivers` validates the record, tracked scopes, expiry, and removal probes. The Pillow probe distinguishes an unfixed advisory on the exact locked dependency from a clean result, unrelated findings, and failed audits.
 
-## Verification commands
+## Host declaration checks
 
-```bash
-npm run format:check
-npm run lint
-npm run typecheck
-npm run lint:shell
-npm run lint:python
-npm run lint:workflows
-npm run check:size
-npm run check:waivers
-npm test
+The Node program (`tsconfig.json`) and the Roam plugin (`roam/tsconfig.json`) check all maintained implementations, including JavaScript, but skip semantic checks inside dependency declarations. The repository owns and ships no declaration files. Keep the browser projects (`tsconfig.browser.json`, `skills/dogfood/assets/tsconfig.json`) and the Node plus DOM renderer (`skills/diagram-creation/scripts/tsconfig.json`) strict with `skipLibCheck: false`. Any new maintained declarations need strict coverage with their real dependencies and globals.
+
+On every SDK review or update, rerun both checks independently and remove the setting from each program as soon as it passes:
+
+```sh
+node node_modules/@typescript/native/bin/tsc --noEmit --skipLibCheck false -p tsconfig.json
+node node_modules/@typescript/native/bin/tsc --noEmit --skipLibCheck false -p roam/tsconfig.json
 ```
 
-## Documented exceptions
-
-Standing waivers are machine-enforced in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json) (with scope, compensating checks, expiration dates, and removal probes verified by `npm run check:waivers`):
-
-- **`skip-lib-check-root-tsconfig` and `skip-lib-check-roam-tsconfig`:** `skipLibCheck: true` on `tsconfig.json` and `roam/tsconfig.json` while upstream Pi SDK and Roam 1.12.0 declarations fail under TypeScript 7.1.2. The repository owns zero `.d.ts` files, and `tsconfig.browser.json` and `skills/diagram-creation/scripts/tsconfig.json` keep `skipLibCheck: false`.
-- **`dual-typescript-6-analyzer-api`:** `typescript@6.0.3` alongside `@typescript/native` (`npm:typescript@7.1.2`) while `precinct` and `filing-cabinet` require TypeScript 6 compiler APIs absent from TypeScript 7. `npm run typecheck` runs `@typescript/native` exclusively across all five `tsconfig` projects.
-- **`pip-audit-pillow-cve-2026-137940`:** ignores `CVE-2026-137940` on `pillow==13.0.0` in `skills/dogfood/scripts/analyze-video.py.lock` (`analyze-video.py` does not use `PIL.ImageMath`), probed automatically for a patched Pillow release.
-
-Ordinary policy boundaries (no standing waiver required):
-
-- **Reusable workflow:** first-party read-only, non-secret `fitchmultz/.github` workflows track `@main` by policy (enforced by `test-support/check-workflow-pins.mjs`), so `.github/workflows/pi-compatibility.yml` calls `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main`.
-- **Inline Python lint rationales:** narrow `# noqa: BLE001` and `# noqa: S603` directives carry inline rationales beside the specific lines they govern.
+With the pinned official SDK, both encounter `TS2344` in Chord `dist/contracts/evolve.d.ts` (optional `keyed`) and Roam `dist/src/things/thing-value.d.ts` (`Principal.signIn`), `TS7016` for `ws` in Chord `dist/node/http/{router,upgrades}.d.ts` and Roam `dist/src/api/v1/server.d.ts`, and `TS2305` for `PlatformPath` in Pi Env `dist/remote-env.d.ts`. Node additionally encounters `TS2694` in the coding agent's `dist/core/tools/find.d.ts` and missing DOM types such as `ReferrerPolicy` (`TS2304` in `@types/react-dom/index.d.ts`). Adding browser globals to Node would misrepresent the runtime. The packed coding-agent, Durable, and Roam tests exercise the actual host contracts in CI.

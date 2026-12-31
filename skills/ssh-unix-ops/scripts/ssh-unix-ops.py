@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 from pathlib import Path
 from textwrap import dedent
+from types import FrameType
 from typing import NoReturn, TypedDict
 
 # runpy.run_path does not add the script directory to the import path.
@@ -585,5 +587,11 @@ def main() -> int:
     return result
 
 
+def terminate(signum: int, _frame: FrameType | None) -> NoReturn:
+    # Unwind subprocess.run and the tar/SSH pipeline before the owner cleans up.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     raise SystemExit(main())

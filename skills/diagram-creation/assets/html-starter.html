@@ -225,26 +225,54 @@
       </svg>
     </main>
     <script>
-      window.__DIAGRAM_READY = false;
-      window.addEventListener("load", async () => {
-        await document.fonts.ready;
-        const canvas = document.querySelector(".canvas");
-        const svg = canvas.querySelector(".connectors");
+      const diagram = Object.assign(window, { __DIAGRAM_READY: false });
+      window.addEventListener("load", () => {
+        document.fonts.ready.then(draw).catch((/** @type {unknown} */ error) => {
+          console.error(error);
+        });
+      });
+
+      /** @param {string} selector */
+      function element(selector) {
+        const match = document.querySelector(selector);
+        if (!match) {
+          throw new Error(`Missing diagram element: ${selector}`);
+        }
+        return match;
+      }
+
+      function draw() {
+        const canvas = element(".canvas");
+        const svg = element(".canvas .connectors");
         const bounds = svg.getBoundingClientRect();
         svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
 
+        /** @typedef {readonly [number, number]} Point */
+        /**
+         * @param {string} id
+         * @param {"t" | "b" | "l" | "r"} side
+         * @returns {Point}
+         */
         function port(id, side, ratio = 0.5) {
-          const r = document.getElementById(id).getBoundingClientRect();
+          const r = element(`#${CSS.escape(id)}`).getBoundingClientRect();
           const x = r.left - bounds.left,
             y = r.top - bounds.top;
-          if (side === "t" || side === "b") return [x + r.width * ratio, side === "t" ? y : y + r.height];
+          if (side === "t" || side === "b") {
+            return [x + r.width * ratio, side === "t" ? y : y + r.height];
+          }
           return [side === "l" ? x : x + r.width, y + r.height * ratio];
         }
+        /**
+         * @param {Point} start
+         * @param {Point} end
+         * @param {string} text
+         * @param {{dashed?: boolean, ground?: string}} [options]
+         */
         function wire(start, end, text, { dashed = false, ground = "var(--paper)" } = {}) {
           const d = `M${start[0]} ${start[1]} L${end[0]} ${end[1]}`;
-          for (const [stroke, width] of [
-            [ground, 7],
-            ["var(--accent)", 2],
+          for (const { stroke, width } of [
+            { stroke: ground, width: 7 },
+            { stroke: "var(--accent)", width: 2 },
           ]) {
             const path = document.createElementNS(svg.namespaceURI, "path");
             path.setAttribute("d", d);
@@ -253,7 +281,9 @@
             path.setAttribute("stroke-width", String(width));
             path.setAttribute("stroke-linecap", "butt");
             if (width === 2) {
-              if (dashed) path.setAttribute("stroke-dasharray", "7 7");
+              if (dashed) {
+                path.setAttribute("stroke-dasharray", "7 7");
+              }
               path.setAttribute("marker-end", "url(#arrow)");
             }
             svg.append(path);
@@ -271,8 +301,8 @@
           dashed: true,
           ground: "var(--band)",
         });
-        window.__DIAGRAM_READY = true;
-      });
+        diagram.__DIAGRAM_READY = true;
+      }
     </script>
   </body>
 </html>

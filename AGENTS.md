@@ -4,7 +4,7 @@
 
 Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 each support three paths: coding-agent discovery, the optional Durable bridge, and Roam (the bundled `fitchmultz.skills` plugin via `PluginSkills` on Fitch Pi Roam, and machine-local skills on official Pi Roam 1.12.0). The standalone `fitchmultz/pi-durable` Cloudflare app (`pi-durable-cloudflare`) has its own text-only skill bundle contract, distinct from the `@earendil-works/pi-durable` libraries tested here.
 
-- Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
+- Target Apple Silicon macOS, Linux, and Android/Termux. Verify macOS locally, Linux in shared CI, and Android/Termux on the device during rollout. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 
 ## Architecture and code map
 
@@ -31,11 +31,11 @@ Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 
 - Deliver each update as one complete pull request with the guidance, evaluations, tests, documentation, and dependency changes it requires, such as a Pi floor raise across every skill.
 - Preserve bundled scripts and references when changing a skill.
 - Check `pi-development` against the latest official release and `fitchmultz/pi` `main`. [Refresh](docs/refreshing-pi-development.md) only for changes to guidance, host facts, extension APIs or support floors. Never open a PR just to advance `metadata.last-verified-pi` or `metadata.fork-source` in `skills/pi-development/SKILL.md`. Keep the [fork-only marks and host fact checks](docs/refreshing-pi-development.md#facts-that-npm-test-checks) accurate.
-- `.npmrc` enforces `min-release-age=2` (exempting `@earendil-works/*` and `@fitchmultz/*`) and `ignore-scripts=true`; pass `--min-release-age=0` on a one-off install for urgent third-party fixes rather than weakening `.npmrc`.
+- `.npmrc` enforces `min-release-age=2` (except the Pi host family `@earendil-works/*`) and `ignore-scripts=true`. Recheck [host declarations](docs/code-quality.md#host-declaration-checks) on SDK reviews and updates.
 - Follow [`docs/maintaining-skills.md`](docs/maintaining-skills.md).
 
 ## Verification
 
 - Docs: `node --test test/package.test.mjs` checks Markdown links, skill structure, and packaging.
-- Static checks: `npm run lint`, `npm run typecheck`, `npm run format:check`, `npm run lint:shell`, `npm run lint:python`, `npm run lint:workflows`, `npm run check:size`, and `npm run check:waivers`.
+- Static checks: `npm audit`, `npm run lint`, `npm run typecheck`, `npm run format:check`, `npm run lint:shell`, `npm run lint:python`, `npm run lint:workflows`, `npm run check:size`, and `npm run check:waivers`.
 - Before shipping: `npm test` (already includes `test/discovery.test.mjs` and its real `npm pack` asset check; `npm run check:static` and `npm run check:runtime` split host-independent and Pi-host-coupled suites). These need no model credentials.

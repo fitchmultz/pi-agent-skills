@@ -30,7 +30,7 @@
     "format:check": "oxfmt --check .",
     "check:size": "sh test-support/check-size.sh",
     "check:waivers": "node test-support/check-waivers.mjs --probe",
-    "check:static": "npm run lint && npm run typecheck && npm run format:check && npm run lint:shell && npm run lint:python && npm run lint:workflows && npm run check:size && npm run check:waivers && node test-support/run-lane.mjs static",
+    "check:static": "npm audit && npm run lint && npm run typecheck && npm run format:check && npm run lint:shell && npm run lint:python && npm run lint:workflows && npm run check:size && npm run check:waivers && node test-support/run-lane.mjs static",
     "check:runtime": "node test-support/run-lane.mjs runtime",
     "check:compat": "npm test",
     "pack:check": "npm pack --dry-run --ignore-scripts",
@@ -41,18 +41,18 @@
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@earendil-works/pi-durable": "1.12.0",
     "@earendil-works/pi-roam": "1.12.0",
+    "@oxlint/plugins": "1.100.0",
     "@types/node": "26.6.12",
     "@typescript/native": "npm:typescript@7.1.2",
-    "fast-xml-parser": "5.12.1",
+    "fast-xml-parser": "5.12.2",
     "filing-cabinet": "6.0.0",
-    "iconv-lite": "0.7.3",
+    "iconv-lite": "1.1.0",
     "node-source-walk": "8.0.0",
     "oxfmt": "0.85.0",
     "oxlint": "1.100.0",
     "precinct": "13.0.1",
     "remark-cli": "12.0.1",
     "remark-validate-links": "13.1.0",
-    "semver": "7.8.6",
     "tsrs": "7.1.0",
     "typescript": "6.0.3",
     "yaml": "2.9.1"
@@ -66,9 +66,10 @@
     }
   },
   "overrides": {
-    "glob@>=10.0.0 <=14.0.5": "^14.0.9",
-    "minimatch@9": "^11.0.25",
-    "minimatch@>=11.0.0 <=11.0.24": "^11.0.25"
+    "glob@>=10.0.0 <15.0.14": "^15.0.18",
+    "minimatch@9": "^11.0.29",
+    "minimatch@>=11.0.0 <=11.0.24": "^11.0.29",
+    "ws@8.23.2": "^8.23.4"
   },
   "engines": {
     "node": ">=24.22.3 <25 || >=26.13.1"

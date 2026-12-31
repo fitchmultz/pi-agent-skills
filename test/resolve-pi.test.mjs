@@ -208,10 +208,11 @@ await test("resolver fails closed on an invalid PI_PACKAGE_DIR", () => {
 await test("resolver ignores PI_PACKAGE_DIR for an explicit --pi", (t) => {
   const explicit = path.join(root, "node_modules", ".bin", "pi");
   const probe = spawnSync(explicit, ["--version"], { encoding: "utf8" });
-  if (probe.error) {
+  if (probe.error && process.platform === "win32") {
     t.skip(`no pi executable at ${explicit}`);
     return;
   }
+  assert.ifError(probe.error);
   const result = resolvePi(["--pi", explicit], { PI_PACKAGE_DIR: overridePackage }, systemPath);
   assert.equal(result.status, 0, result.stderr);
   const output = parseResolveOutput(result.stdout);

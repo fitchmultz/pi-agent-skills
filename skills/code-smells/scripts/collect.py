@@ -300,6 +300,9 @@ def collect_file(root: Path, name: str, origin: str) -> dict[str, Any]:
         # The source API returns every function, unlike the warning-filtered CLI.
         with redirect_stderr(diagnostics):
             result = lizard.analyze_file.analyze_source_code(parser_name, text)
+    except Exception as error:  # noqa: BLE001 -- Lizard readers raise varied parser errors; report the file and continue.
+        record.update(status="parser_error", error=f"{type(error).__name__}: {error}")
+    else:
         record.update(
             status="analyzed",
             nloc=result.nloc,
@@ -321,8 +324,6 @@ def collect_file(root: Path, name: str, origin: str) -> dict[str, Any]:
                 for function in result.function_list
             ],
         )
-    except Exception as error:  # noqa: BLE001 -- Lizard readers raise varied parser errors; record per-file failure without aborting inventory.
-        record.update(status="parser_error", error=f"{type(error).__name__}: {error}")
     # Lizard can swallow RecursionError and return partial metrics with stderr.
     if diagnostics.getvalue():
         record.update(status="parser_error", diagnostics=diagnostics.getvalue())

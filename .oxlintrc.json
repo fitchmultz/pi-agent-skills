@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "promise"],
+  "jsPlugins": ["./test-support/compiler-comments.mjs"],
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -77,6 +78,7 @@
         "ts-nocheck": true
       }
     ],
+    "compiler-comments/ban-ts-comment": "error",
     "typescript/strict-boolean-expressions": [
       "error",
       {
@@ -320,23 +322,13 @@
         "**/__tests__/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
         "**/test/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
         "**/tests/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
-        "**/test-support/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
+        "test-support/{run-lane,verify-6cell-matrix,watch-pr-harness,watch-pr-verdict-fixtures}.mjs",
         "**/test-fixtures/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
         "**/*.test-fixtures.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
         "**/*.test-support.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"
       ],
       "rules": {
         "no-empty-function": "off",
-        "typescript/no-floating-promises": [
-          "error",
-          {
-            "checkThenables": true,
-            "ignoreIIFE": false,
-            "ignoreVoid": false,
-            "allowForKnownSafeCalls": [{ "from": "package", "package": "node:test", "name": ["nodeTest"] }],
-            "allowForKnownSafePromises": []
-          }
-        ],
         "typescript/no-unnecessary-condition": [
           "error",
           {
@@ -364,6 +356,31 @@
           }
         ],
         "max-lines": ["error", { "max": 2000, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      "files": [
+        "test/durable-compat.test.mjs",
+        "test/pr-logs.test.mjs",
+        "test/roam-compat.test.mjs",
+        "test/watch-pr-verdict-merge-gates.test.mjs",
+        "test/watch-pr-verdict-polling.test.mjs",
+        "test/watch-pr-verdict-threads.test.mjs",
+        "test/watch-pr-verdict-workflow-runs.test.mjs",
+        "test/watch-pr-verdict-workflow-triggers.test.mjs",
+        "test/watch-run.test.mjs"
+      ],
+      "rules": {
+        "typescript/no-floating-promises": [
+          "error",
+          {
+            "checkThenables": true,
+            "ignoreIIFE": false,
+            "ignoreVoid": false,
+            "allowForKnownSafeCalls": [{ "from": "package", "package": "node:test", "name": ["nodeTest"] }],
+            "allowForKnownSafePromises": []
+          }
+        ]
       }
     },
     {
