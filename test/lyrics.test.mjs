@@ -1,44 +1,22 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../skills/lyrics/scripts/lyrics.mjs", import.meta.url));
-const tmp = mkdtempSync(path.join(os.tmpdir(), "lyrics-test-"));
-const preloadFile = path.join(tmp, "preload.mjs");
-
-process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
-
-writeFileSync(
-  preloadFile,
-  `const routes = JSON.parse(process.env.LYRICS_TEST_ROUTES ?? "{}");
-globalThis.fetch = async (input) => {
-  const url = new URL(String(input));
-  const key = url.pathname + url.search;
-  const match = routes[key] ?? routes[url.pathname] ?? { status: 404, body: null };
-  return {
-    ok: match.status >= 200 && match.status < 300,
-    status: match.status,
-    async json() {
-      return match.body;
-    },
-  };
-};
-`,
-);
+const preload = new URL("./fixtures/lyrics-fetch.mjs", import.meta.url).href;
 
 /**
  * @param {readonly string[]} args
- * @param {Record<string, { status: number, body: unknown }>} routes
+ * @param {Record<string, { status: number, body: unknown }>} [routes]
  */
-function runLyrics(args, routes) {
-  return spawnSync(process.execPath, ["--import", pathToFileURL(preloadFile).href, script, ...args], {
+function runLyrics(args, routes = {}) {
+  const result = spawnSync(process.execPath, ["--import", preload, script, ...args], {
     encoding: "utf8",
     env: { ...process.env, LYRICS_TEST_ROUTES: JSON.stringify(routes) },
   });
+  assert.ifError(result.error);
+  return result;
 }
 
 /**
@@ -57,318 +35,246 @@ function lyricRecord(overrides = {}) {
   };
 }
 
-await test("lyrics CLI enforces artist matching, Unicode titles, free-text queries, and fallback contracts", () => {
-  // 1. Artist-specified fallback must not return a different artist's song when /get misses.
-  const wrongArtist = runLyrics(["--title", "Hurt", "--artist", "Johnny Cash"], {
-    "/api/get": { status: 404, body: null },
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 1,
-          trackName: "Hurt",
-          artistName: "Nine Inch Nails",
-          albumName: "The Downward Spiral",
-          duration: 373,
-          instrumental: false,
-          plainLyrics: "I hurt myself today",
-        },
-      ],
-    },
+await test("CLI help, invalid flag combinations, and leading-dash titles", async (t) => {
+  await t.test("--help prints usage to stdout and exits 0", () => {
+    const help = runLyrics(["--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /usage: lyrics\.mjs --title/);
+    assert.equal(help.stderr, "");
   });
-  assert.equal(wrongArtist.status, 1, wrongArtist.stdout);
-  assert.match(wrongArtist.stderr, /no confident match/);
-  assert.doesNotMatch(wrongArtist.stderr, /ambiguous/);
 
-  // 2. Non-Latin titles must retain Unicode letters and reject different-title superstrings.
-  const cyrillicSuperstring = runLyrics(["--title", "Жизнь"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 2,
-          trackName: "Жизнь в цвете",
-          artistName: "Артист",
-          albumName: "Альбом",
-          duration: 200,
-          instrumental: false,
-          plainLyrics: "Другая песня",
-        },
-      ],
-    },
+  /** @type {readonly { label: string, args: readonly string[] }[]} */
+  const invalidUsage = [
+    { label: "conflicting --lrc and --json", args: ["--title", "Hurt", "--lrc", "--json"] },
+    { label: "missing value before another known flag", args: ["--title", "--lrc"] },
+  ];
+  for (const { label, args } of invalidUsage) {
+    await t.test(`rejects ${label} with exit 2`, () => {
+      const result = runLyrics(args);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /usage:/);
+    });
+  }
+
+  await t.test("accepts a leading-dash title that is not a known flag", () => {
+    const result = runLyrics(["--title", "-Human"], {
+      "/api/search": { status: 200, body: [lyricRecord({ trackName: "-Human", artistName: "Artist" })] },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Title: -Human/);
   });
-  assert.equal(cyrillicSuperstring.status, 1, cyrillicSuperstring.stdout);
+});
 
-  const cyrillicDistinctMark = runLyrics(["--title", "Мой"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 4,
-          trackName: "Мои",
-          artistName: "Кино",
-          albumName: "Альбом",
-          duration: 210,
-          instrumental: false,
-          plainLyrics: "Другая песня",
+await test("title and artist lookup normalizes metadata, cleans repeated titles, and falls back safely", async (t) => {
+  /** @type {readonly { label: string, args: readonly string[], routes: Record<string, { status: number, body: unknown }>, expected: RegExp }[]} */
+  const matchCases = [
+    {
+      label: "diacritic and apostrophe normalization on /api/get",
+      args: ["--title", "Don't Stop", "--artist", "Beyoncé"],
+      routes: {
+        "/api/get": {
+          status: 200,
+          body: lyricRecord({ trackName: "Dont Stop", artistName: "Beyonce", plainLyrics: "normalized" }),
         },
-      ],
+      },
+      expected: /Title: Dont Stop\nArtist: Beyonce/,
     },
-  });
-  assert.equal(cyrillicDistinctMark.status, 1, cyrillicDistinctMark.stdout);
-
-  const cyrillicExact = runLyrics(["--title", "Жизнь"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 3,
-          trackName: "Жизнь",
-          artistName: "Кино",
-          albumName: "Альбом",
-          duration: 210,
-          instrumental: false,
-          plainLyrics: "Строка песни",
-        },
-      ],
+    {
+      label: "colon-repeated title cleanup",
+      args: ["--title", "Imagine", "--artist", "John Lennon"],
+      routes: {
+        "/api/get": { status: 200, body: lyricRecord({ trackName: "Imagine: Imagine", artistName: "John Lennon" }) },
+      },
+      expected: /Title: Imagine\n/,
     },
-  });
-  assert.equal(cyrillicExact.status, 0, cyrillicExact.stderr);
-  assert.match(cyrillicExact.stdout, /Title: Жизнь\nArtist: Кино/);
-
-  // 3. --q matches across track and artist, and ranks canonical records above artist-stuffed titles.
-  const qMultiWord = runLyrics(["--q", "hurt nine inch nails"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 10,
-          trackName: "Hurt",
-          artistName: "Johnny Cash",
-          albumName: "American IV",
-          duration: 216,
-          instrumental: false,
-          plainLyrics: "Cash version",
-        },
-        {
-          id: 11,
-          trackName: "Hurt",
-          artistName: "Nine Inch Nails",
-          albumName: "The Downward Spiral",
-          duration: 373,
-          instrumental: false,
-          plainLyrics: "NIN version",
-        },
-      ],
+    {
+      label: "unit-separator repeated title cleanup",
+      args: ["--title", "Hurt"],
+      routes: {
+        "/api/search": { status: 200, body: [lyricRecord({ trackName: "Hurt\u001fHurt" })] },
+      },
+      expected: /Title: Hurt\n/,
     },
-  });
-  assert.equal(qMultiWord.status, 0, qMultiWord.stderr);
-  assert.match(qMultiWord.stdout, /Artist: Nine Inch Nails[\s\S]*NIN version/);
+    {
+      label: "partial artist match after /api/get miss",
+      args: ["--title", "Hurt", "--artist", "Johnny"],
+      routes: {
+        "/api/get": { status: 404, body: null },
+        "/api/search": { status: 200, body: [lyricRecord({ artistName: "Johnny Cash" })] },
+      },
+      expected: /Title: Hurt\nArtist: Johnny Cash/,
+    },
+    {
+      label: "title legitimately starting with artist name remains exact match",
+      args: ["--title", "Heart of the Storm", "--artist", "Heart"],
+      routes: {
+        "/api/get": { status: 404, body: null },
+        "/api/search": {
+          status: 200,
+          body: [lyricRecord({ id: 50, trackName: "Heart of the Storm", artistName: "Heart", albumName: "Brigade" })],
+        },
+      },
+      expected: /Title: Heart of the Storm\nArtist: Heart/,
+    },
+    {
+      label: "space-prefixed '<Artist> <Title>' matches when no canonical record exists",
+      args: ["--title", "Hello", "--artist", "Adele"],
+      routes: {
+        "/api/get": { status: 404, body: null },
+        "/api/search": {
+          status: 200,
+          body: [lyricRecord({ id: 51, trackName: "Adele Hello", artistName: "Adele", albumName: "25" })],
+        },
+      },
+      expected: /Title: Adele Hello\nArtist: Adele/,
+    },
+    {
+      label: "empty 200 on first search form falls through to second URL form",
+      args: ["--title", "Everlong"],
+      routes: {
+        "/api/search?track_name=Everlong": { status: 200, body: [] },
+        "/api/search?q=Everlong": {
+          status: 200,
+          body: [lyricRecord({ id: 341098, trackName: "Everlong", artistName: "Foo Fighters" })],
+        },
+      },
+      expected: /Title: Everlong\nArtist: Foo Fighters/,
+    },
+  ];
 
-  const qStuffed = runLyrics(["--q", "hello adele"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
+  for (const { label, args, routes, expected } of matchCases) {
+    await t.test(label, () => {
+      const result = runLyrics(args, routes);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, expected);
+    });
+  }
+
+  await t.test("artist-specified fallback refuses a different artist's song when /api/get misses", () => {
+    const result = runLyrics(["--title", "Hurt", "--artist", "Johnny Cash"], {
+      "/api/get": { status: 404, body: null },
+      "/api/search": { status: 200, body: [lyricRecord()] },
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /no confident match/);
+    assert.doesNotMatch(result.stderr, /ambiguous/);
+  });
+});
+
+await test("non-Latin titles retain Unicode letters and combining marks", async (t) => {
+  /** @type {readonly { label: string, title: string, trackName: string, status: number, stdout?: RegExp }[]} */
+  const cases = [
+    {
+      label: "exact Cyrillic title matches",
+      title: "Жизнь",
+      trackName: "Жизнь",
+      status: 0,
+      stdout: /Title: Жизнь\nArtist: Кино/,
+    },
+    {
+      label: "different-title Cyrillic superstring is rejected",
+      title: "Жизнь",
+      trackName: "Жизнь в цвете",
+      status: 1,
+    },
+    { label: "distinct Cyrillic mark (й vs и) is rejected", title: "Мой", trackName: "Мои", status: 1 },
+  ];
+
+  for (const { label, title, trackName, status, stdout } of cases) {
+    await t.test(label, () => {
+      const result = runLyrics(["--title", title], {
+        "/api/search": {
+          status: 200,
+          body: [lyricRecord({ trackName, artistName: "Кино", albumName: "Альбом", plainLyrics: "Строка песни" })],
+        },
+      });
+      assert.equal(result.status, status, status === 0 ? result.stderr : result.stdout);
+      if (stdout !== undefined) {
+        assert.match(result.stdout, stdout);
+      }
+    });
+  }
+});
+
+await test("free-text --q disambiguates artists, prefers canonical titles, and refuses artist-only queries", async (t) => {
+  /** @type {readonly { label: string, query: string, records: Record<string, unknown>[], expected: RegExp }[]} */
+  const matchCases = [
+    {
+      label: "matches across track and multi-word artist",
+      query: "hurt nine inch nails",
+      records: [
+        lyricRecord({ id: 10, artistName: "Johnny Cash", plainLyrics: "Cash version" }),
+        lyricRecord({ id: 11, artistName: "Nine Inch Nails", plainLyrics: "NIN version" }),
+      ],
+      expected: /Artist: Nine Inch Nails[\s\S]*NIN version/,
+    },
+    {
+      label: "ranks canonical record above artist-stuffed title",
+      query: "hello adele",
+      records: [
+        lyricRecord({
           id: 99,
           trackName: "adele - hello",
           artistName: "adele",
           albumName: "junk",
-          duration: 295,
-          instrumental: false,
-          plainLyrics: "stuffed copy",
-        },
-        {
-          id: 1,
-          trackName: "Hello",
-          artistName: "Adele",
-          albumName: "25",
-          duration: 295,
-          instrumental: false,
-          plainLyrics: "Hello, it's me",
-        },
+          plainLyrics: "stuffed",
+        }),
+        lyricRecord({ id: 1, trackName: "Hello", artistName: "Adele", albumName: "25", plainLyrics: "Hello, it's me" }),
       ],
+      expected: /Title: Hello\nArtist: Adele\nAlbum: 25/,
     },
-  });
-  assert.equal(qStuffed.status, 0, qStuffed.stderr);
-  assert.match(qStuffed.stdout, /Title: Hello\nArtist: Adele\nAlbum: 25/);
-
-  // Titles that legitimately begin with the artist name (without an "Artist - Title" delimiter) remain exact matches.
-  const titleStartsWithArtist = runLyrics(["--title", "Heart of the Storm", "--artist", "Heart"], {
-    "/api/get": { status: 404, body: null },
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 50,
-          trackName: "Heart of the Storm",
-          artistName: "Heart",
-          albumName: "Brigade",
-          duration: 240,
-          instrumental: false,
-          plainLyrics: "Storm lyrics",
-        },
-      ],
+    {
+      label: "matches combined title and Unicode artist",
+      query: "Halo Beyoncé",
+      records: [lyricRecord({ trackName: "Halo", artistName: "Beyoncé", plainLyrics: "Remember those walls I built" })],
+      expected: /Title: Halo\nArtist: Beyoncé[\s\S]*Remember those walls I built/,
     },
-  });
-  assert.equal(titleStartsWithArtist.status, 0, titleStartsWithArtist.stderr);
-  assert.match(titleStartsWithArtist.stdout, /Title: Heart of the Storm\nArtist: Heart/);
+  ];
 
-  // Space-separated "<Artist> <Title>" records still match as a secondary candidate when no canonical record exists.
-  const spacePrefixedArtist = runLyrics(["--title", "Hello", "--artist", "Adele"], {
-    "/api/get": { status: 404, body: null },
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 51,
-          trackName: "Adele Hello",
-          artistName: "Adele",
-          albumName: "25",
-          duration: 295,
-          instrumental: false,
-          plainLyrics: "Hello from the other side",
-        },
-      ],
-    },
-  });
-  assert.equal(spacePrefixedArtist.status, 0, spacePrefixedArtist.stderr);
-  assert.match(spacePrefixedArtist.stdout, /Title: Adele Hello\nArtist: Adele/);
+  for (const { label, query, records, expected } of matchCases) {
+    await t.test(label, () => {
+      const result = runLyrics(["--q", query], { "/api/search": { status: 200, body: records } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, expected);
+    });
+  }
 
-  // Empty 200 on the first search form falls through to the second URL form in a single pass.
-  const emptyFirstSearchForm = runLyrics(["--title", "Everlong"], {
-    "/api/search?track_name=Everlong": { status: 200, body: [] },
-    "/api/search?q=Everlong": {
-      status: 200,
-      body: [
-        {
-          id: 341098,
-          trackName: "Everlong",
-          artistName: "Foo Fighters",
-          albumName: "The Colour and the Shape",
-          duration: 251,
-          instrumental: false,
-          plainLyrics: "Hello",
-        },
-      ],
-    },
-  });
-  assert.equal(emptyFirstSearchForm.status, 0, emptyFirstSearchForm.stderr);
-  assert.match(emptyFirstSearchForm.stdout, /Title: Everlong\nArtist: Foo Fighters/);
-
-  // 4. Bare-title ambiguity and synced-lyrics derivation.
-  const ambiguous = runLyrics(["--title", "Hurt"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        {
-          id: 10,
-          trackName: "Hurt",
-          artistName: "Nine Inch Nails",
-          albumName: "The Downward Spiral",
-          plainLyrics: "a",
-        },
-        { id: 11, trackName: "Hurt", artistName: "Johnny Cash", albumName: "American IV", plainLyrics: "b" },
-      ],
-    },
-  });
-  assert.equal(ambiguous.status, 1);
-  assert.match(ambiguous.stderr, /ambiguous/);
-  assert.doesNotMatch(ambiguous.stderr, /no confident match/);
-  assert.match(ambiguous.stderr, /Nine Inch Nails — Hurt/);
-  assert.match(ambiguous.stderr, /Johnny Cash — Hurt/);
-
-  const syncedFallback = runLyrics(["--title", "Everlong", "--artist", "Foo Fighters"], {
-    "/api/get": {
-      status: 200,
-      body: {
-        id: 341098,
-        trackName: "Everlong",
-        artistName: "Foo Fighters",
-        albumName: "The Colour and the Shape",
-        duration: 251,
-        instrumental: false,
-        plainLyrics: null,
-        syncedLyrics: "[00:31.73]Hello\n[00:34.43]I've waited here for you",
+  await t.test("artist-only query ranks matching artist first without returning lyrics", () => {
+    const result = runLyrics(["--q", "nine inch nails"], {
+      "/api/search": {
+        status: 200,
+        body: [
+          lyricRecord({ id: 1, artistName: "Johnny Cash" }),
+          lyricRecord({ id: 2, trackName: "Closer", artistName: "Nine Inch Nails" }),
+        ],
       },
-    },
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /no confident match/);
+    assert.ok(result.stderr.indexOf("Nine Inch Nails — Closer") < result.stderr.indexOf("Johnny Cash — Hurt"));
   });
-  assert.equal(syncedFallback.status, 0, syncedFallback.stderr);
-  assert.match(syncedFallback.stdout, /Hello\nI've waited here for you/);
+
+  await t.test("artist-only query with multiple tracks by the same artist reports no confident match", () => {
+    const result = runLyrics(["--q", "Beyoncé"], {
+      "/api/search": {
+        status: 200,
+        body: [
+          lyricRecord({ id: 1, trackName: "Halo", artistName: "Beyoncé" }),
+          lyricRecord({ id: 2, trackName: "Crazy in Love", artistName: "Beyoncé" }),
+        ],
+      },
+    });
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /no confident match/);
+    assert.doesNotMatch(result.stderr, /ambiguous/);
+    assert.match(result.stderr, /Beyoncé — Halo/);
+  });
 });
 
-await test("lyrics CLI handles help, flag conflicts, dash titles, normalized metadata, and repeated titles", () => {
-  const help = runLyrics(["--help"], {});
-  assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /usage: lyrics\.mjs --title/);
-  assert.equal(help.stderr, "");
-
-  const conflicting = runLyrics(["--title", "Hurt", "--lrc", "--json"], {});
-  assert.equal(conflicting.status, 2);
-  assert.match(conflicting.stderr, /usage:/);
-
-  const missingValue = runLyrics(["--title", "--lrc"], {});
-  assert.equal(missingValue.status, 2);
-  assert.match(missingValue.stderr, /usage:/);
-
-  const dashTitle = runLyrics(["--title", "-Human"], {
-    "/api/search": { status: 200, body: [lyricRecord({ trackName: "-Human", artistName: "Artist" })] },
-  });
-  assert.equal(dashTitle.status, 0, dashTitle.stderr);
-  assert.match(dashTitle.stdout, /Title: -Human/);
-
-  const normalizedExact = runLyrics(["--title", "Don't Stop", "--artist", "Beyoncé"], {
-    "/api/get": {
-      status: 200,
-      body: lyricRecord({ trackName: "Dont Stop", artistName: "Beyonce", plainLyrics: "normalized" }),
-    },
-  });
-  assert.equal(normalizedExact.status, 0, normalizedExact.stderr);
-  assert.match(normalizedExact.stdout, /Title: Dont Stop\nArtist: Beyonce/);
-
-  const repeatedColon = runLyrics(["--title", "Imagine", "--artist", "John Lennon"], {
-    "/api/get": {
-      status: 200,
-      body: lyricRecord({ trackName: "Imagine: Imagine", artistName: "John Lennon" }),
-    },
-  });
-  assert.equal(repeatedColon.status, 0, repeatedColon.stderr);
-  assert.match(repeatedColon.stdout, /Title: Imagine\n/);
-
-  const repeatedUnit = runLyrics(["--title", "Hurt"], {
-    "/api/search": {
-      status: 200,
-      body: [lyricRecord({ trackName: "Hurt\u001fHurt" })],
-    },
-  });
-  assert.equal(repeatedUnit.status, 0, repeatedUnit.stderr);
-  assert.match(repeatedUnit.stdout, /Title: Hurt\n/);
-
-  const whitespacePlain = runLyrics(["--title", "Hurt", "--artist", "Nine Inch Nails"], {
-    "/api/get": {
-      status: 200,
-      body: lyricRecord({
-        plainLyrics: " \n\t ",
-        syncedLyrics: "[00:01.00]Synced fallback",
-      }),
-    },
-  });
-  assert.equal(whitespacePlain.status, 0, whitespacePlain.stderr);
-  assert.match(whitespacePlain.stdout, /Synced fallback/);
-
-  const partialArtist = runLyrics(["--title", "Hurt", "--artist", "Johnny"], {
-    "/api/get": { status: 404, body: null },
-    "/api/search": {
-      status: 200,
-      body: [lyricRecord({ artistName: "Johnny Cash" })],
-    },
-  });
-  assert.equal(partialArtist.status, 0, partialArtist.stderr);
-  assert.match(partialArtist.stdout, /Title: Hurt\nArtist: Johnny Cash/);
-});
-
-await test("lyrics CLI deduplicates exact-title artists, flags ambiguity, and scores artist matches in --q", () => {
-  const dedupedAmbiguity = runLyrics(["--title", "Hurt"], {
+await test("bare-title ambiguity deduplicates case-variant artists before checking rivals", () => {
+  const result = runLyrics(["--title", "Hurt"], {
     "/api/search": {
       status: 200,
       body: [
@@ -379,65 +285,37 @@ await test("lyrics CLI deduplicates exact-title artists, flags ambiguity, and sc
       ],
     },
   });
-  assert.equal(dedupedAmbiguity.status, 1);
-  assert.match(dedupedAmbiguity.stderr, /ambiguous/);
-  assert.doesNotMatch(dedupedAmbiguity.stderr, /no confident match/);
-  assert.equal(dedupedAmbiguity.stderr.match(/Nine Inch Nails — Hurt/g)?.length, 1);
-  assert.match(dedupedAmbiguity.stderr, /Johnny Cash — Hurt/);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ambiguous/);
+  assert.doesNotMatch(result.stderr, /no confident match/);
+  assert.equal(result.stderr.match(/Nine Inch Nails — Hurt/g)?.length, 1);
+  assert.match(result.stderr, /Johnny Cash — Hurt/);
+});
 
-  const artistOnlyQuery = runLyrics(["--q", "nine inch nails"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        lyricRecord({ id: 1, artistName: "Johnny Cash" }),
-        lyricRecord({ id: 2, trackName: "Closer", artistName: "Nine Inch Nails" }),
-      ],
+await test("plain output derives lyrics from syncedLyrics when plainLyrics is absent or whitespace-only", async (t) => {
+  /** @type {readonly { label: string, plainLyrics: string | null, syncedLyrics: string, expected: RegExp }[]} */
+  const cases = [
+    {
+      label: "null plainLyrics",
+      plainLyrics: null,
+      syncedLyrics: "[00:31.73]Hello\n[00:34.43]I've waited here for you",
+      expected: /Hello\nI've waited here for you/,
     },
-  });
-  assert.equal(artistOnlyQuery.status, 1);
-  assert.match(artistOnlyQuery.stderr, /Nine Inch Nails — Closer/);
-  assert.ok(
-    artistOnlyQuery.stderr.indexOf("Nine Inch Nails — Closer") < artistOnlyQuery.stderr.indexOf("Johnny Cash — Hurt"),
-  );
+    {
+      label: "whitespace-only plainLyrics",
+      plainLyrics: " \n\t ",
+      syncedLyrics: "[00:01.00]Synced fallback",
+      expected: /Synced fallback/,
+    },
+  ];
 
-  const combinedQuery = runLyrics(["--q", "Halo Beyoncé"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        lyricRecord({
-          id: 1,
-          trackName: "Halo",
-          artistName: "Beyoncé",
-          plainLyrics: "Remember those walls I built",
-        }),
-      ],
-    },
-  });
-  assert.equal(combinedQuery.status, 0, combinedQuery.stderr);
-  assert.match(combinedQuery.stdout, /Title: Halo\nArtist: Beyoncé/);
-  assert.match(combinedQuery.stdout, /Remember those walls I built/);
-
-  const artistOnlyBeyonce = runLyrics(["--q", "Beyoncé"], {
-    "/api/search": {
-      status: 200,
-      body: [
-        lyricRecord({
-          id: 1,
-          trackName: "Halo",
-          artistName: "Beyoncé",
-          plainLyrics: "Remember those walls I built",
-        }),
-        lyricRecord({
-          id: 2,
-          trackName: "Crazy in Love",
-          artistName: "Beyoncé",
-          plainLyrics: "Look so crazy right now",
-        }),
-      ],
-    },
-  });
-  assert.equal(artistOnlyBeyonce.status, 1, artistOnlyBeyonce.stdout);
-  assert.equal(artistOnlyBeyonce.stdout, "");
-  assert.match(artistOnlyBeyonce.stderr, /no confident match/);
-  assert.match(artistOnlyBeyonce.stderr, /Beyoncé — Halo/);
+  for (const { label, plainLyrics, syncedLyrics, expected } of cases) {
+    await t.test(label, () => {
+      const result = runLyrics(["--title", "Hurt", "--artist", "Nine Inch Nails"], {
+        "/api/get": { status: 200, body: lyricRecord({ plainLyrics, syncedLyrics }) },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, expected);
+    });
+  }
 });
