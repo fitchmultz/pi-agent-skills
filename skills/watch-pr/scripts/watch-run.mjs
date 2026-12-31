@@ -5,7 +5,9 @@
 import { parseArgs } from "node:util";
 import {
   DepotError,
+  depotCommitMatches,
   depotGitHubRepo,
+  depotSameRepo,
   depotStatus,
   parseDepotUrl,
   resolveDepotRun,
@@ -433,6 +435,21 @@ function depotRunState(status) {
 
 /**
  * @param {DepotTarget} target
+ * @param {DepotRun} run
+ * @returns {void}
+ */
+function assertDepotIdentity(target, run) {
+  if (target.expectedRepo !== undefined && !depotSameRepo(run.repo, target.expectedRepo)) {
+    const { owner, repo } = target.expectedRepo;
+    throw new DepotError(`Depot returned a different repository than ${owner}/${repo} for ${target.id}`);
+  }
+  if (target.expectedCommit !== undefined && !depotCommitMatches(run.commit, target.expectedCommit)) {
+    throw new DepotError(`Depot returned a different commit than ${target.expectedCommit} for ${target.id}`);
+  }
+}
+
+/**
+ * @param {DepotTarget} target
  * @param {{ run: DepotRun, workflowId: string | null }} resolved
  * @returns {Promise<RunView>}
  */
@@ -722,7 +739,9 @@ async function main(argv, env) {
     if ("org" in target) {
       const depot = target;
       if (depotRun === undefined) {
-        depotRun = await resolveDepotRun(depot);
+        const resolved = await resolveDepotRun(depot);
+        assertDepotIdentity(depot, resolved.run);
+        depotRun = resolved;
         const repo = depotGitHubRepo(depotRun.run.repo);
         if (repo !== null) {
           timeout =

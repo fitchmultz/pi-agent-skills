@@ -626,6 +626,220 @@ await test("Depot discovery resolves a branch, filters the workflow list, and wa
   assert.equal(result.calls.filter(({ argv }) => argv[2] === "show").length, 1);
 });
 
+await test("Depot discovery rejects mismatched, invalid, or missing repository or commit on workflow show", async (t) => {
+  const samePrefix = `${HEAD.slice(0, 7)}${OLD.slice(7)}`;
+  const cases = /** @type {const} */ ([
+    ["changed repository", HEAD, { repo: "other/app", head_sha: HEAD }, /different repository/],
+    ["non-GitHub repository", HEAD, { repo: `et/${REPO}`, head_sha: HEAD }, /different repository/],
+    ["empty repository", HEAD, { repo: "", head_sha: HEAD }, /different repository/],
+    ["missing repository", HEAD, { head_sha: HEAD }, /different repository/],
+    ["changed head_sha", HEAD, { repo: REPO, head_sha: OLD }, /different commit/],
+    ["invalid head_sha string", HEAD, { repo: REPO, head_sha: "not-a-sha", sha: HEAD }, /different commit/],
+    ["invalid head_sha type", HEAD, { repo: REPO, head_sha: 123, sha: HEAD }, /different commit/],
+    ["truncated head_sha", HEAD.slice(0, 7), { repo: REPO, head_sha: HEAD.slice(0, 7) }, /different commit/],
+    ["missing SHAs", HEAD, { repo: REPO }, /different commit/],
+    ["empty SHAs", HEAD, { repo: REPO, head_sha: "", sha: "" }, /different commit/],
+    [
+      "pull_request without head_sha",
+      HEAD,
+      { repo: REPO, trigger: "pull_request", head_sha: "", sha: HEAD },
+      /different commit/,
+    ],
+    [
+      "pull_request_target base sha fallback",
+      HEAD,
+      { repo: REPO, trigger: "pull_request_target", head_sha: OLD, sha: HEAD },
+      /different commit/,
+    ],
+    ["short prefix swapped on show", HEAD.slice(0, 7), { repo: REPO, head_sha: samePrefix }, /different commit/],
+  ]);
+  for (const [label, requestedCommit, showRun, pattern] of cases) {
+    await t.test(label, async () => {
+      for (const flags of [["--timeout", "5"], ["--once"]]) {
+        const result = await watch(
+          ["--org", "team", "--commit", requestedCommit, "--workflow", "deploy.yml", ...flags],
+          (program, argv) => {
+            assert.equal(program, "depot");
+            if (argv[2] === "list") {
+              return json([
+                {
+                  workflow_id: "deploy",
+                  name: "Deploy",
+                  workflow_path: ".depot/workflows/deploy.yml",
+                  repo: REPO,
+                  trigger: "push",
+                  sha: HEAD,
+                  head_sha: HEAD,
+                },
+              ]);
+            }
+            if (argv[2] === "show") {
+              return json({
+                run: { run_id: "run-123", ...showRun },
+                workflow: { workflow_id: "deploy" },
+              });
+            }
+            assert.fail(`status must not be queried for unverified Depot run: ${argv.join(" ")}`);
+          },
+        );
+        assert.equal(result.code, 7, result.stdout + result.stderr);
+        assert.match(result.stdout, /^UNKNOWN:/m);
+        assert.match(result.stdout, pattern);
+        assert.equal(result.calls.filter(({ argv }) => argv[2] === "show").length, 1);
+      }
+    });
+  }
+});
+
+await test("Depot discovery accepts supported repo formats, push/PR SHA shapes, and unambiguous prefixes", async (t) => {
+  const mergeSha = "9999999999999999999999999999999999999999";
+  for (const [label, requestedCommit, listFields, showFields] of /** @type {const} */ ([
+    [
+      "owner/repo push with head_sha and sha",
+      HEAD,
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: HEAD },
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: HEAD },
+    ],
+    [
+      "case-insensitive repo and uppercase SHA",
+      HEAD,
+      { repo: REPO.toUpperCase(), trigger: "push", sha: HEAD.toUpperCase(), head_sha: HEAD.toUpperCase() },
+      { repo: REPO.toUpperCase(), trigger: "push", sha: HEAD.toUpperCase(), head_sha: HEAD.toUpperCase() },
+    ],
+    [
+      "gh/ prefixed repo",
+      HEAD,
+      { repo: `gh/${REPO}`, trigger: "push", sha: HEAD, head_sha: HEAD },
+      { repo: `gh/${REPO}`, trigger: "push", sha: HEAD, head_sha: HEAD },
+    ],
+    [
+      "push with empty head_sha falls back to execution sha",
+      HEAD,
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: "" },
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: "" },
+    ],
+    [
+      "pull_request with distinct merge sha matches head_sha",
+      HEAD,
+      { repo: REPO, trigger: "pull_request", sha: mergeSha, head_sha: HEAD },
+      { repo: REPO, trigger: "pull_request", sha: mergeSha, head_sha: HEAD },
+    ],
+    [
+      "unambiguous short prefix",
+      HEAD.slice(0, 7),
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: HEAD },
+      { repo: REPO, trigger: "push", sha: HEAD, head_sha: HEAD },
+    ],
+  ])) {
+    await t.test(label, async () => {
+      const result = await watch(
+        ["--org", "team", "--commit", requestedCommit, "--workflow", "deploy.yml", "--once"],
+        (program, argv) => {
+          assert.equal(program, "depot");
+          if (argv[2] === "list") {
+            return json([
+              {
+                workflow_id: "deploy",
+                name: "Deploy",
+                workflow_path: ".depot/workflows/deploy.yml",
+                ...listFields,
+              },
+            ]);
+          }
+          if (argv[2] === "show") {
+            return json({
+              run: { run_id: "run-123", ...showFields },
+              workflow: { workflow_id: "deploy" },
+            });
+          }
+          assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
+          return json({
+            run_id: "run-123",
+            status: "finished",
+            workflows: [{ workflow_id: "deploy", name: "Deploy", status: "finished", jobs: [] }],
+          });
+        },
+      );
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /^PASSED\nrun: https:\/\/depot\.dev\/orgs\/team\/workflows\/deploy$/m);
+    });
+  }
+});
+
+await test("Depot discovery filters mismatched list rows and fails closed on ambiguous short SHAs", async () => {
+  const samePrefix = `${HEAD.slice(0, 7)}${OLD.slice(7)}`;
+  const filtered = await watch(
+    ["--org", "team", "--commit", HEAD, "--workflow", "deploy.yml", "--once"],
+    (program, argv) => {
+      assert.equal(program, "depot");
+      if (argv[2] === "list") {
+        return json([
+          {
+            workflow_id: "wrong-repo",
+            name: "Deploy",
+            workflow_path: ".depot/workflows/deploy.yml",
+            repo: "other/app",
+            head_sha: HEAD,
+            created_at: "2026-12-30T15:00:00Z",
+          },
+          {
+            workflow_id: "wrong-sha",
+            name: "Deploy",
+            workflow_path: ".depot/workflows/deploy.yml",
+            repo: REPO,
+            trigger: "pull_request_target",
+            sha: HEAD,
+            head_sha: OLD,
+            created_at: "2026-12-30T14:00:00Z",
+          },
+          {
+            workflow_id: "real-deploy",
+            name: "Deploy",
+            workflow_path: ".depot/workflows/deploy.yml",
+            repo: REPO,
+            trigger: "push",
+            sha: HEAD,
+            head_sha: HEAD,
+            created_at: "2026-12-30T13:00:00Z",
+          },
+        ]);
+      }
+      if (argv[2] === "show") {
+        assert.equal(argv[3], "real-deploy");
+        return json({
+          run: { run_id: "run-123", repo: REPO, trigger: "push", sha: HEAD, head_sha: HEAD },
+          workflow: { workflow_id: "real-deploy" },
+        });
+      }
+      assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
+      return json({
+        run_id: "run-123",
+        status: "finished",
+        workflows: [{ workflow_id: "real-deploy", name: "Deploy", status: "finished", jobs: [] }],
+      });
+    },
+  );
+  assert.equal(filtered.code, 0, filtered.stdout + filtered.stderr);
+  assert.match(filtered.stdout, /^PASSED\nrun: https:\/\/depot\.dev\/orgs\/team\/workflows\/real-deploy$/m);
+
+  const ambiguous = await watch(["--org", "team", "--commit", HEAD.slice(0, 7), "--once"], (program, argv) => {
+    assert.equal(program, "depot");
+    assert.equal(argv[2], "list");
+    return json([
+      { workflow_id: "wf-1", name: "Deploy", workflow_path: ".depot/workflows/deploy.yml", repo: REPO, head_sha: HEAD },
+      {
+        workflow_id: "wf-2",
+        name: "Deploy",
+        workflow_path: ".depot/workflows/deploy.yml",
+        repo: REPO,
+        head_sha: samePrefix,
+      },
+    ]);
+  });
+  assert.equal(ambiguous.code, 7, ambiguous.stdout + ambiguous.stderr);
+  assert.match(ambiguous.stdout, /UNKNOWN: Depot matched multiple commits.*pass the full commit SHA/);
+});
+
 await test("Depot watches prefer a nonempty head SHA and otherwise report a nonempty execution SHA", async (t) => {
   for (const [label, fields, commit] of /** @type {const} */ ([
     ["empty head", { head_sha: "", sha: HEAD }, HEAD],
