@@ -1231,6 +1231,109 @@ nodeTest(
   },
 );
 
+nodeTest("minimizing an old Greptile exclusion does not hide a newer head rejection", async () => {
+  const author = { __typename: "Bot", login: "greptile-apps" };
+  const exclusion = {
+    author,
+    body: "<!-- greptile-status -->\nPR author is in the excluded authors list.",
+    createdAt: "2026-11-21T02:31:00Z",
+    updatedAt: "2026-11-21T02:34:00Z",
+    lastEditedAt: null,
+    isMinimized: true,
+  };
+  const rejection = {
+    author,
+    body: `Confidence Score: 2/5\nLast reviewed commit: /commit/${HEAD}`,
+    createdAt: "2026-11-21T02:32:00Z",
+    updatedAt: "2026-11-21T02:32:00Z",
+    lastEditedAt: null,
+  };
+  const state = { pullRequest: open(), checkRuns: [check("Review bot", "success")] };
+  const options = { repo: "acme/app" };
+  const blocked = await watch([{ ...state, issueComments: [exclusion, rejection] }], options);
+  assert.equal(blocked.code, 8, blocked.out);
+  assert.match(defined(blocked.lines[0]), /Greptile did not sign off: 2\/5 on abe04d4/);
+  assert.ok(blocked.calls.some(({ argv }) => argv.some((arg) => arg.includes("createdAt lastEditedAt isMinimized"))));
+
+  // Sticky review comments can predate another score but carry a newer verdict.
+  const sticky = {
+    ...rejection,
+    body: `Confidence Score: 5/5\nLast reviewed commit: /commit/${HEAD}`,
+    createdAt: "2026-11-21T02:30:00Z",
+    updatedAt: "2026-11-21T02:33:00Z",
+    lastEditedAt: "2026-11-21T02:33:00Z",
+  };
+  const ready = await watch(
+    [
+      {
+        ...state,
+        issueCommentsHasPreviousPage: true,
+        issueComments: [rejection],
+        allIssueComments: [sticky, rejection],
+      },
+    ],
+    options,
+  );
+  assert.equal(ready.code, 0, ready.out);
+  assert.ok(ready.lines.includes("  Greptile: 5/5 on abe04d4"));
+  assert.ok(
+    ready.calls.some(({ argv }) =>
+      argv.some((arg) => arg.includes("comments(first:100,after:$endCursor)") && arg.includes("lastEditedAt")),
+    ),
+  );
+});
+
+nodeTest("a dismissed review's retained score cannot sign off on the head", async () => {
+  const review = {
+    user: { login: "greptile-apps[bot]" },
+    commit_id: HEAD,
+    submitted_at: "2026-11-21T02:33:00Z",
+    body: "Confidence Score: 5/5",
+  };
+  const state = { pullRequest: open(), checkRuns: [check("Review bot", "success")] };
+  const options = { repo: "acme/app" };
+  const dismissed = await watch([{ ...state, reviews: [{ ...review, state: "DISMISSED" }] }], options);
+  assert.equal(dismissed.code, 5, dismissed.out);
+  assert.match(defined(dismissed.lines[0]), /Greptile: no review found/);
+
+  const rejection = {
+    ...review,
+    submitted_at: "2026-11-21T02:32:00Z",
+    body: "Confidence Score: 2/5",
+    state: "COMMENTED",
+  };
+  const blocked = await watch([{ ...state, reviews: [rejection, { ...review, state: "DISMISSED" }] }], options);
+  assert.equal(blocked.code, 8, blocked.out);
+  assert.match(defined(blocked.lines[0]), /Greptile did not sign off: 2\/5 on abe04d4/);
+
+  const commented = await watch([{ ...state, reviews: [rejection, { ...review, state: "COMMENTED" }] }], options);
+  assert.equal(commented.code, 0, commented.out);
+  assert.ok(commented.lines.includes("  Greptile: 5/5 on abe04d4"));
+});
+
+nodeTest("same-second inconclusive review evidence gives the same verdict in either order", async () => {
+  const author = { __typename: "Bot", login: "greptile-apps" };
+  const time = "2026-11-21T02:33:00Z";
+  const comment = { author, createdAt: time, updatedAt: time, lastEditedAt: null };
+  const unbound = { ...comment, body: "Confidence Score: 2/5" };
+  const stale = { ...comment, body: `Confidence Score: 2/5\nLast reviewed commit: /commit/${OLD}` };
+  const progress = { ...comment, body: "<!-- greptile-status -->\nReview in progress." };
+  const state = { pullRequest: open(), checkRuns: [check("Review bot", "success")] };
+  for (const [other, code, reason] of /** @type {const} */ ([
+    [stale, 9, /Greptile: 2\/5, but its text does not name a commit/],
+    [progress, 5, /Greptile: review in progress/],
+  ])) {
+    for (const issueComments of [
+      [unbound, other],
+      [other, unbound],
+    ]) {
+      const result = await watch([{ ...state, issueComments }], { repo: "acme/app" });
+      assert.equal(result.code, code, result.out);
+      assert.match(defined(result.lines[0]), reason);
+    }
+  }
+});
+
 nodeTest(
   "resolved review threads with newer non-author severity or human replies surface and clear on PR-author reply",
   async () => {

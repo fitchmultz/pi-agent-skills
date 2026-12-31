@@ -12,6 +12,7 @@ import {
   CI_SUITE,
   HEAD,
   OLD,
+  PI_WORKFLOWS,
   check,
   ciRun,
   defined,
@@ -28,6 +29,15 @@ import {
 const { watchPullRequests } = await import("../skills/watch-pr/scripts/watch-pr-multi.mjs");
 
 const REVIEW = "Review bot";
+const TIMED_CHECK_REVIEW = { name: REVIEW, check: REVIEW, timeoutSeconds: 45 };
+const TIMED_TEXT_REVIEW = {
+  name: "Greptile",
+  author: "greptile-apps[bot]",
+  verdict: "Confidence Score: (\\d+/\\d+)",
+  pass: "5/5",
+  commit: "/commit/([0-9a-f]{40})",
+  timeoutSeconds: 60,
+};
 const NEXT_HEAD = "c123456789abcdef0123456789abcdef01234567";
 const MERGE_SHA = "d123456789abcdef0123456789abcdef01234567";
 const READY = { pullRequest: open(), checkRuns: [check("CI", "success")] };
@@ -436,6 +446,72 @@ await test("a fast-forward after a force push keeps the newly displaced tip ahea
   }
 });
 
+await test("a second force push preserves intervening observed checks ahead of the previous force-push tip", async () => {
+  const first = historySha(1);
+  const second = historySha(2);
+  const pending = [check(REVIEW, null), check("CI", null)];
+  const firstPush = forcePush(OLD, NEXT_HEAD, 1);
+  const snapshots = [
+    { pullRequest: open({ headRefOid: OLD }), checkRuns: pending },
+    {
+      pullRequest: open({ headRefOid: first }),
+      checkRuns: pending,
+      forcePushes: [firstPush],
+      commits: [NEXT_HEAD, first],
+    },
+    {
+      pullRequest: open({ headRefOid: second }),
+      checkRuns: pending,
+      forcePushes: [firstPush],
+      commits: [NEXT_HEAD, first, second],
+    },
+    {
+      ...READY,
+      checkRuns: [check("CI", null)],
+      forcePushes: [firstPush, forcePush(second, HEAD, 2)],
+      checkRunsBySha: {
+        [first]: [check(REVIEW, "failure")],
+        [NEXT_HEAD]: [check(REVIEW, "success")],
+      },
+    },
+  ];
+  const config = { "*": { reviewers: [TIMED_CHECK_REVIEW] } };
+  for (const checkArgs of [[], ["--check", REVIEW, "--check", "CI"]]) {
+    const result = await watch(snapshots, { config, args: ["--timeout", "55", ...checkArgs] });
+    assert.equal(result.code, 5, result.out);
+    assert.match(result.out, /failure on 0101010, not on abe04d4/);
+    const at = defined(prReads(result)[3]).at;
+    assert.deepEqual(priorReads({ calls: result.calls.filter((call) => call.at === at) }), [second, first]);
+  }
+});
+
+await test("cold and warm readers prefer the force-push tip when it falls off the recent commit window", async () => {
+  const commits = Array.from({ length: 11 }, (_, index) => historySha(index + 1));
+  const heads = [NEXT_HEAD, ...commits, HEAD];
+  const snapshot = {
+    ...READY,
+    commits: heads.slice(-10),
+    forcePushes: [forcePush(OLD, NEXT_HEAD, 1)],
+    checkRunsBySha: {
+      [OLD]: [check(REVIEW, "failure")],
+      [NEXT_HEAD]: [check(REVIEW, "success")],
+    },
+  };
+  const observed = { pullRequest: open({ headRefOid: OLD }), checkRuns: [check(REVIEW, null)] };
+  const cold = await watch([snapshot], { args: ["--once", "--check", REVIEW] });
+  const warm = await watch([observed, snapshot], { args: ["--timeout", "25", "--check", REVIEW] });
+  const expectedReads = [...commits.slice(-9).reverse(), NEXT_HEAD];
+  for (const [result, poll] of /** @type {const} */ ([
+    [cold, 0],
+    [warm, 1],
+  ])) {
+    assert.equal(result.code, 5, result.out);
+    assert.match(result.out, /success on c123456, not on abe04d4/);
+    const at = defined(prReads(result)[poll]).at;
+    assert.deepEqual(priorReads({ calls: result.calls.filter((call) => call.at === at) }), expectedReads);
+  }
+});
+
 await test("a late older result can supersede terminal stale evidence without re-reading the terminal tip", async () => {
   const [primary, sooner, later, terminal] = [1, 2, 3, 4].map(historySha);
   const fallback = defined(terminal);
@@ -683,20 +759,160 @@ await test("the earlier deadline wins when an in-flight check poll oversteps the
   const delayed = { ...snapshot, latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds: 30_000 } };
   const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] } };
   for (const checkArgs of [[], ["--check", REVIEW]]) {
-    const watched = await watch([snapshot, delayed], {
+    for (const [interval, timeout, exitCode, sleep] of /** @type {const} */ ([
+      ["120", "50", 9, 45_000],
+      ["20", "50", 9, 20_000],
+      ["20", "45", 5, 20_000],
+      ["30", "40", 5, 30_000],
+    ])) {
+      const watched = await watch([snapshot, delayed], {
+        config,
+        args: ["--interval", interval, "--timeout", timeout, ...checkArgs],
+      });
+      assert.equal(watched.code, exitCode, watched.out);
+      assert.match(watched.out, exitCode === 9 ? /success on 11a9aa0, not on abe04d4/ : /BLOCKED: timed out after/);
+      assert.deepEqual(watched.sleeps, [sleep]);
+    }
+    const slowFacts = { ...snapshot, latency: { endpoint: "graphql", milliseconds: 30_000 } };
+    const tiedGlobal = await watch([snapshot, slowFacts], {
       config,
-      args: ["--interval", "120", "--timeout", "50", ...checkArgs],
+      args: ["--interval", "20", "--timeout", "45", ...checkArgs],
     });
-    assert.equal(watched.code, 9, watched.out);
-    assert.deepEqual(watched.sleeps, [45_000]);
+    assert.equal(tiedGlobal.code, 5, tiedGlobal.out);
+    assert.match(tiedGlobal.out, /BLOCKED: timed out after 45 s/);
+    assert.deepEqual(tiedGlobal.sleeps, [20_000]);
+  }
+});
 
-    const earlierGlobal = await watch([snapshot, delayed], {
-      config,
-      args: ["--interval", "30", "--timeout", "40", ...checkArgs],
-    });
-    assert.equal(earlierGlobal.code, 5, earlierGlobal.out);
-    assert.match(earlierGlobal.out, /timed out after 40 s/);
-    assert.deepEqual(earlierGlobal.sleeps, [30_000]);
+await test("a returning head gets a fresh reviewer window after moving away", async () => {
+  const firstPush = forcePush(OLD, HEAD, 1);
+  const moved = forcePush(HEAD, NEXT_HEAD, 2);
+  const returned = forcePush(NEXT_HEAD, HEAD, 3);
+  const first = {
+    ...READY,
+    forcePushes: [firstPush],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const next = { ...first, pullRequest: open({ headRefOid: NEXT_HEAD }), forcePushes: [firstPush, moved] };
+  const back = { ...first, forcePushes: [firstPush, moved, returned] };
+  const changedDuringRead = {
+    ...first,
+    checkRuns: [...first.checkRuns, check(REVIEW, "success")],
+    confirmHead: NEXT_HEAD,
+  };
+  const config = { "*": { reviewers: [TIMED_CHECK_REVIEW] } };
+  for (const [polls, intervals] of /** @type {const} */ ([
+    [[first, next, next, back], 6],
+    [[first, first, changedDuringRead, back], 5],
+  ])) {
+    for (const checkArgs of [[], ["--check", REVIEW]]) {
+      const result = await watch([...polls], {
+        config,
+        args: ["--timeout", "120", "--interval", "15", "--sha", HEAD, ...checkArgs],
+      });
+      assert.equal(result.code, 9, result.out);
+      assert.deepEqual(
+        result.sleeps,
+        Array.from({ length: intervals }, () => 15_000),
+        result.out,
+      );
+      assert.match(verdict(result)[0], /UNKNOWN: .*45 s/);
+    }
+  }
+});
+
+await test("a snapshot carries the last timed reviewer cap when stale check evidence is among the only waits", async () => {
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const reviewers = [TIMED_CHECK_REVIEW, TIMED_TEXT_REVIEW];
+  const config = { "*": { reviewers } };
+  const onceArgs = ["--once", "--json"];
+  const once = await watch([snapshot], { config, args: onceArgs, subprocess: true });
+  assert.equal(once.code, 5, once.out);
+  assert.equal(parseObject(once.out)["staleCheckTimeoutSeconds"], 60);
+
+  const watched = await watch([snapshot], { config, args: ["--interval", "20", "--timeout", "90"] });
+  assert.equal(watched.code, 9, watched.out);
+  assert.match(watched.out, /Review bot: no review on abe04d4 after 60 s/);
+  assert.match(watched.out, /Greptile: no review on abe04d4 after 60 s/);
+  assert.deepEqual(watched.sleeps, [20_000, 20_000, 20_000]);
+
+  const delayed = { ...snapshot, latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds: 30_000 } };
+  const overrun = await watch([snapshot, delayed], { config, args: ["--interval", "50", "--timeout", "70"] });
+  assert.equal(overrun.code, 9, overrun.out);
+  assert.match(overrun.out, /Greptile: no review on abe04d4 after 80 s/);
+  assert.deepEqual(overrun.sleeps, [50_000]);
+
+  const ciPending = { ...snapshot, checkRuns: [check("CI", null)] };
+  const missingWorkflow = { ...snapshot, workflows: PI_WORKFLOWS };
+  const mergeabilityPending = { ...snapshot, pullRequest: open({ mergeable: "UNKNOWN" }) };
+  const queuePending = {
+    ...snapshot,
+    pullRequest: open({ mergeQueueEntry: { id: "MQ_1", state: "AWAITING_CHECKS", headCommit: { oid: MERGE_SHA } } }),
+  };
+  for (const pending of [ciPending, missingWorkflow, mergeabilityPending, queuePending]) {
+    const stillWaiting = await watch([pending], { config, args: onceArgs });
+    assert.equal(stillWaiting.code, 5, stillWaiting.out);
+    assert.ok(!("staleCheckTimeoutSeconds" in parseObject(stillWaiting.out)));
+  }
+  const unboundedReviewer = await watch([snapshot], {
+    config: { "*": { reviewers: [...reviewers, { name: "Other bot", check: "Other bot" }] } },
+    args: onceArgs,
+  });
+  assert.equal(unboundedReviewer.code, 5, unboundedReviewer.out);
+  assert.ok(!("staleCheckTimeoutSeconds" in parseObject(unboundedReviewer.out)));
+});
+
+const RUNNING_REVIEW = { ...READY, checkRuns: [...READY.checkRuns, check(REVIEW, null)] };
+for (const [gate, snapshot, reviewers, cap, reason] of /** @type {const} */ ([
+  ["silent text", READY, [TIMED_TEXT_REVIEW], 60, /no review found/],
+  ["unregistered check", READY, [TIMED_CHECK_REVIEW], 45, /not started on abe04d4/],
+  ["running check", RUNNING_REVIEW, [TIMED_CHECK_REVIEW], 45, /running on abe04d4/],
+  ["mixed timed", RUNNING_REVIEW, [TIMED_CHECK_REVIEW, TIMED_TEXT_REVIEW], 60, /no review found/],
+])) {
+  await test(`a snapshot carries the ${gate} reviewer cap without a prior result`, async () => {
+    const config = { "*": { reviewers } };
+    const once = await watch([snapshot], { config, args: ["--once", "--json"] });
+    assert.equal(once.code, 5, once.out);
+    const fields = parseObject(once.out);
+    assert.match(String(fields["reason"]), reason);
+    assert.equal(fields["staleCheckTimeoutSeconds"], cap);
+    assert.ok(objects(fields["reviewers"]).every((reviewer) => !("staleHead" in reviewer)));
+
+    const watched = await watch([snapshot], { config, args: ["--interval", "120", "--timeout", "90"] });
+    assert.equal(watched.code, 9, watched.out);
+    assert.deepEqual(watched.sleeps, [cap * 1000]);
+
+    const delayed = { ...snapshot, latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds: cap * 1000 } };
+    for (const [deadline, exitCode] of /** @type {const} */ ([
+      [cap + 5, 9],
+      [cap, 5],
+    ])) {
+      const overrun = await watch([snapshot, delayed], {
+        config,
+        args: ["--interval", "20", "--timeout", String(deadline)],
+      });
+      assert.equal(overrun.code, exitCode, overrun.out);
+      assert.deepEqual(overrun.sleeps, [20_000]);
+    }
+  });
+}
+
+await test("timed check reviewers leave draft and selected current-check waits uncapped", async () => {
+  const config = { "*": { reviewers: [TIMED_CHECK_REVIEW] } };
+  const onceArgs = ["--once", "--json"];
+  const draft = { ...RUNNING_REVIEW, pullRequest: open({ isDraft: true }) };
+  const running = await watch([draft], { config, args: onceArgs });
+  assert.equal(running.code, 5, running.out);
+  assert.ok(!("staleCheckTimeoutSeconds" in parseObject(running.out)));
+
+  for (const snapshot of [READY, RUNNING_REVIEW]) {
+    const selected = await watch([snapshot], { config, args: [...onceArgs, "--check", REVIEW] });
+    assert.equal(selected.code, 5, selected.out);
+    assert.ok(!("staleCheckTimeoutSeconds" in parseObject(selected.out)));
   }
 });
 

@@ -5,6 +5,9 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
 /**
  * @typedef {import("./watch-pr-args.mjs").WatchOptions} WatchOptions
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
+ * @typedef {import("./gh-client.mjs").QueryError} QueryError
+ * @typedef {import("./gh-client.mjs").RateLimitInfo} RateLimitInfo
+ * @typedef {import("./gh-client.mjs").RateLimitDecision} RateLimitDecision
  * @typedef {{
  *   fields: Record<string, unknown> & { exitCode: number, verdict: string, pr: string, head?: string, expectedHead?: string },
  *   text: string,
@@ -13,8 +16,9 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
  * @typedef {{
  *   client: import("./gh-client.mjs").GhClient,
  *   rateBackoff: ReturnType<typeof createRateLimitBackoff>,
+ *   onRateLimit: (error: QueryError, limit: RateLimitInfo, startedAt: number) => RateLimitDecision,
  *   notBefore: number,
- *   rateLimit: { error: import("./gh-client.mjs").QueryError, description: string } | undefined,
+ *   rateLimit: { error: QueryError, description: string } | undefined,
  *   priorChecks: import("./watch-pr-stale-checks.mjs").PriorCheckCache,
  * }} SharedWatchClient
  * @typedef {{
@@ -184,7 +188,9 @@ export async function watchPullRequests(options, env, createSession) {
   /** @type {Map<string, SharedWatchClient>} */
   const clients = new Map();
   const started = performance.now();
-  const elapsed = () => (performance.now() - started) / 1000;
+  /** @param {number} at */
+  const sinceStart = (at) => (at - started) / 1000;
+  const elapsed = () => sinceStart(performance.now());
   /** @param {PrTarget} pr @returns {PendingWatch} */
   function prepare(pr) {
     const settings = settingsFor(config, pr.owner, pr.repo);
@@ -193,21 +199,49 @@ export async function watchPullRequests(options, env, createSession) {
     const clientKey = `${cli.executable}\0${host.length > 0 ? host : "github.com"}`;
     let shared = clients.get(clientKey);
     if (shared === undefined) {
-      shared = {
+      const rateBackoff = createRateLimitBackoff({ interval: options.interval, maxFailures: MAX_QUERY_FAILURES });
+      // One response can reach several draining polls or be rethrown by the outbound guard.
+      /** @type {WeakMap<QueryError, RateLimitDecision>} */
+      const decisions = new WeakMap();
+      /** @type {SharedWatchClient} */
+      const context = {
         client: createGhClient(cli.executable, {
           env,
           host: pr.host,
           beforeRequest() {
-            if (shared?.rateLimit !== undefined && elapsed() < shared.notBefore) {
-              throw shared.rateLimit.error;
+            if (context.rateLimit !== undefined && elapsed() < context.notBefore) {
+              throw context.rateLimit.error;
             }
           },
+          onRateLimit(error, limit, requestStartedAt) {
+            context.onRateLimit(error, limit, sinceStart(requestStartedAt));
+          },
         }),
-        rateBackoff: createRateLimitBackoff({ interval: options.interval, maxFailures: MAX_QUERY_FAILURES }),
+        rateBackoff,
+        onRateLimit(error, limit, startedAt) {
+          const previous = decisions.get(error);
+          if (previous !== undefined) {
+            return previous;
+          }
+          const now = elapsed();
+          const decision = rateBackoff.onRateLimit(limit, {
+            once: options.once,
+            overlapping: startedAt < context.notBefore,
+          });
+          const retryAt = now + (limit.notBefore - Date.now()) / 1000;
+          const notBefore = decision.action === "wait" ? Math.max(retryAt, now + decision.waitSeconds) : retryAt;
+          if (!options.once && notBefore > context.notBefore) {
+            context.notBefore = notBefore;
+            context.rateLimit = { error, description: decision.description };
+          }
+          decisions.set(error, decision);
+          return decision;
+        },
         notBefore: 0,
         rateLimit: undefined,
         priorChecks: new Map(),
       };
+      shared = context;
       clients.set(clientKey, shared);
     }
     return {

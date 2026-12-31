@@ -102,7 +102,7 @@ const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$
     comments(last:100){
       pageInfo{hasPreviousPage}
       nodes{
-        id fullDatabaseId author{__typename login} body url createdAt updatedAt isMinimized
+        id fullDatabaseId author{__typename login} body url createdAt lastEditedAt isMinimized
       }
     }
     reviewThreads(first:100,after:$endCursor){
@@ -129,7 +129,7 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
     comments(first:100,after:$endCursor){
       pageInfo{hasNextPage endCursor}
       nodes{
-        id fullDatabaseId author{__typename login} body url createdAt updatedAt isMinimized
+        id fullDatabaseId author{__typename login} body url createdAt lastEditedAt isMinimized
       }
     }
   }}
@@ -520,7 +520,7 @@ export function createGitHub(executableOrClient, options) {
      * @param {PrTarget} pr
      * @param {string} sha
      * @param {DiffIdentity} [facts]
-     * @returns {Promise<{ checks: CheckItem[], runs: WorkflowRunItem[] }>}
+     * @returns {Promise<{ checks: CheckItem[], scopedChecks: CheckItem[], runs: WorkflowRunItem[] }>}
      */
     async commitChecks(pr, sha, facts) {
       const base = `repos/${pr.owner}/${pr.repo}`;
@@ -540,9 +540,10 @@ export function createGitHub(executableOrClient, options) {
       const bySuite = new Map(runs.map((run) => [run.suite, run]));
       const latestRun = latestByKey(runs, workflowKey, (run) => run.suite, scope?.unverified);
       const jobs = checkRuns.filter((check) => scope?.excludedChecks.has(check) !== true);
-      const checks = buildCheckItems(jobs, runs, bySuite, latestRun, scope?.unverified);
+      const { checks, retained } = buildCheckItems(jobs, runs, bySuite, latestRun, scope?.unverified);
       checks.push(...parseCombinedStatuses(statusPages));
-      return { checks, runs };
+      const scopedChecks = retained.length > 0 ? [...checks, ...retained] : checks;
+      return { checks, scopedChecks, runs };
     },
 
     /**
@@ -657,6 +658,9 @@ export function createGitHub(executableOrClient, options) {
       }));
       for (const page of reviewPages) {
         for (const review of recordArray(page)) {
+          if (review["state"] === "DISMISSED") {
+            continue;
+          }
           texts.push({
             author: login(strOrNull(nestedRecord(review, ["user"])?.["login"])),
             body: strOrNull(review["body"]) ?? "",

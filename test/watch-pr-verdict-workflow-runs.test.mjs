@@ -428,6 +428,83 @@ nodeTest("shared commit: only a verified success can clear the watched PR's canc
   }
 });
 
+/** @type {[string, string | null][]} */
+const disputedDispositions = [
+  ["cancelled", "failure"],
+  ["skipped", "success"],
+  ["skipped", "failure"],
+  ["skipped", null],
+];
+for (const [first, next] of disputedDispositions) {
+  nodeTest(`--check retains verified ${first} over an unlinked ${next ?? "pending"} run`, async () => {
+    const state = sharedCommit(first, next, []);
+    const [unknown, verified] = state.runs;
+    const polls = {
+      ...state,
+      runs: [
+        { ...unknown, name: "CI" },
+        { ...verified, name: "CI" },
+      ],
+      runDetails: { [unknown.id]: unknown },
+    };
+    const confirmed = { [unknown.id]: { ...unknown, pull_requests: [watchedPr] } };
+    const args = ["--once", "--check", "CI / build"];
+    const result = await watch([polls], { args, subprocess: first === "cancelled" || next === "success" });
+    assert.equal(result.code, 4, result.out);
+    assert.ok(result.out.includes(`build (${first})`));
+
+    if (next === null) {
+      const noJob = { ...polls, checkRuns: polls.checkRuns.slice(1) };
+      const pending = await watch([noJob], { args });
+      assert.equal(pending.code, 4, pending.out);
+      assert.ok(pending.out.includes(`build (${first})`));
+      const confirmedRerun = await watch([{ ...noJob, runDetails: confirmed }], { args });
+      assert.equal(confirmedRerun.code, 5, confirmedRerun.out);
+    }
+    if (next === "success") {
+      const passed = await watch([{ ...polls, runDetails: confirmed }], { args });
+      assert.equal(passed.code, 0, passed.out);
+
+      const reviewed = await watch([polls], {
+        config: { "*": { reviewers: [{ name: "CI review", check: "CI / build" }] } },
+      });
+      assert.equal(reviewed.code, 8, reviewed.out);
+      assert.match(reviewed.out, /CI review did not sign off: skipped on abe04d4/);
+    }
+    if (next === "failure") {
+      const ordinary = await watch([polls], { config: { "*": { optionalChecks: ["CI / build"] } } });
+      assert.equal(ordinary.code, 4, ordinary.out);
+      assert.match(ordinary.out, /failed: build \(failure\)/);
+    }
+  });
+}
+
+nodeTest("a displaced verified check on a known prior workflow still explains the stale wait", async () => {
+  const oldPr = { ...watchedPr, head: { sha: OLD } };
+  const skipped = { ...ciRun("pull_request", "skipped", [oldPr]), name: "CI" };
+  const unlinked = { ...nextCiRun(skipped, "success", []), name: "CI" };
+  const observed = {
+    pullRequest: open({ headRefOid: OLD }),
+    runs: [{ ...skipped, status: "in_progress", conclusion: null }],
+    checkRuns: [check("build", null, skipped.check_suite_id)],
+  };
+  const moved = {
+    pullRequest: open(),
+    commits: [OLD, HEAD],
+    runsBySha: { [OLD]: [unlinked, skipped] },
+    checkRunsBySha: {
+      [OLD]: [check("build", "skipped", skipped.check_suite_id), check("build", "success", unlinked.check_suite_id)],
+    },
+    runDetails: { [unlinked.id]: unlinked },
+  };
+  const result = await watch([observed, moved], {
+    args: ["--interval", "0.05", "--timeout", "20", "--check", "CI / build"],
+    subprocess: true,
+  });
+  assert.equal(result.code, 5, result.out);
+  assert.match(verdict(result)[0], /CI \/ build: skipped on 11a9aa0, not on abe04d4/);
+});
+
 nodeTest("shared commit: a failure on a separate workflow can belong to another PR", async () => {
   const state = sharedCommit("success", "failure", []);
   const [run] = state.runs;
@@ -494,6 +571,76 @@ nodeTest("shared commit: push and manual workflows still count regardless of PR 
     assert.match(result.out, /failed: build \(failure\)/);
   }
 });
+
+for (const event of ["push", "workflow_dispatch"]) {
+  for (const source of ["branch", "repository"]) {
+    nodeTest(`same commit: a ${event} success from another ${source} cannot clear a job failure`, async () => {
+      const failed = {
+        ...ciRun(event, "failure", [watchedPr]),
+        head_sha: HEAD,
+        head_branch: "feature",
+        head_repository: { full_name: "fitchmultz/pi" },
+      };
+      const passed = {
+        ...nextCiRun(failed, "success", [siblingPr]),
+        head_sha: HEAD,
+        head_branch: "feature",
+        head_repository: { full_name: "Fitchmultz/pi" },
+      };
+      const other =
+        source === "branch"
+          ? { ...passed, head_branch: "another-feature" }
+          : { ...passed, head_repository: { full_name: "fork/pi" } };
+      const state = {
+        pullRequest: open(),
+        checkRuns: [check("build", "failure", failed.check_suite_id), check("build", "success", passed.check_suite_id)],
+        runs: [other, failed],
+      };
+      const options = { config: null, subprocess: event === "push" && source === "branch" };
+      const result = await watch([state], options);
+      assert.equal(result.code, 4, result.out);
+      assert.match(result.out, /failed: build \(failure\)/);
+
+      const rerun = await watch([{ ...state, runs: [passed, failed] }], { config: null });
+      assert.equal(rerun.code, 0, rerun.out);
+    });
+  }
+}
+
+for (const conclusion of ["cancelled", "skipped"]) {
+  for (const source of ["workflow file", "event"]) {
+    nodeTest(`a new check from another ${source} cannot hide a ${conclusion} CI / test`, async () => {
+      const first = { ...ciRun("pull_request", conclusion), name: "CI" };
+      const rerun = { ...nextCiRun(first, "success", [watchedPr]), name: "CI" };
+      const other =
+        source === "workflow file" ? { ...rerun, path: ".github/workflows/other.yml" } : { ...rerun, event: "push" };
+      const state = {
+        pullRequest: open(),
+        checkRuns: [
+          check("test", conclusion, first.check_suite_id),
+          check("test (main)", "success", rerun.check_suite_id),
+        ],
+        runs: [other, first],
+      };
+      const args = ["--once", "--check", "CI / test"];
+      const result = await watch([state], {
+        args,
+        config: null,
+        subprocess: conclusion === "cancelled" && source === "workflow file",
+      });
+      assert.equal(result.code, 4, result.out);
+      assert.ok(result.out.includes(`test (${conclusion})`));
+
+      const sameSource = { ...state, runs: [rerun, first] };
+      const superseded = await watch([sameSource], { args, config: null });
+      assert.equal(superseded.code, 0, superseded.out);
+
+      const branch = { protection: { required_status_checks: { contexts: ["CI / test"] } } };
+      const required = await watch([{ ...sameSource, branch }], { args, config: null });
+      assert.equal(required.code, 4, required.out);
+    });
+  }
+}
 
 // GitHub creates the check of a job that needs another job only when that job
 // ends, and a run that needs approval or has an invalid file ends with no job.
@@ -835,6 +982,33 @@ nodeTest("a newer unverified success cannot displace the PR's passing required c
   state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
   const result = await watch([state]);
   assert.equal(result.lines[0], "READY", result.out);
+});
+
+nodeTest("a newer unverified non-green run never signs off on the watched PR", async () => {
+  /** @type {[string | null, number, RegExp][]} */
+  const dispositions = [
+    ["failure", 4, /failed: build \(failure\)/],
+    [null, 5, /1 check pending/],
+    ["skipped", 5, /1 required check not reported \(build\)/],
+  ];
+  for (const [conclusion, code, reason] of dispositions) {
+    const state = sharedCommit("success", conclusion, []);
+    state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
+    const result = await watch([state]);
+    assert.equal(result.code, code, result.out);
+    assert.match(result.out, reason);
+
+    const selected = await watch([state], { args: ["--once", "--check", "build"] });
+    assert.equal(selected.code, 5, selected.out);
+  }
+});
+
+nodeTest("a displaced verified skip cannot satisfy an ordinary required check", async () => {
+  const state = sharedCommit("skipped", "success", []);
+  state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }];
+  const result = await watch([state]);
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.out, /1 required check not reported \(build\)/);
 });
 
 nodeTest("a required check from an unverified workflow run does not satisfy the requirement", async () => {

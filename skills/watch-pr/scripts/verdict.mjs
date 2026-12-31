@@ -55,7 +55,6 @@ export {
  * @typedef {{
  *   kind: "waiting",
  *   waiting: string[],
- *   onlyTimedWaits?: boolean | undefined,
  *   staleCheckTimeoutSeconds?: number | undefined,
  * }} WaitingOutcome
  * @typedef {{ kind: "unexplainedMergeBlock", reason: string }} UnexplainedMergeBlock
@@ -357,23 +356,6 @@ function isOnlyTimedWaits({
 }
 
 /**
- * @param {readonly ReviewerState[]} pending
- * @param {readonly MissingRequiredCheck[]} missing
- */
-function staleReviewerTimeout(pending, missing) {
-  if (
-    pending.length === 0 ||
-    pending.some((reviewer) => reviewer.staleHead === undefined) ||
-    missing.some(
-      ({ matching }) => !matching.some((reviewer) => reviewer.state === "pending" && reviewer.staleHead !== undefined),
-    )
-  ) {
-    return;
-  }
-  return Math.max(...pending.map((reviewer) => reviewer.timeoutSeconds ?? 0));
-}
-
-/**
  * @param {PrFacts} facts
  * @param {CheckBuckets} buckets
  * @param {ExpectedChecks} expected
@@ -453,9 +435,10 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
   return {
     kind: "waiting",
     waiting,
-    onlyTimedWaits,
     staleCheckTimeoutSeconds:
-      onlyTimedWaits && pending === 0 ? staleReviewerTimeout(pendingReviewers, activeMissingRequired) : undefined,
+      onlyTimedWaits && pendingReviewers.length > 0
+        ? Math.max(...pendingReviewers.map((reviewer) => reviewer.timeoutSeconds ?? 0))
+        : undefined,
   };
 }
 

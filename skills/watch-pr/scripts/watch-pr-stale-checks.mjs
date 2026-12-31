@@ -4,6 +4,7 @@ import { matchingVerifiedChecks } from "./verdict-checks.mjs";
 /**
  * @typedef {import("./github.mjs").CheckItem} CheckItem
  * @typedef {import("./github.mjs").PrFacts} PrFacts
+ * @typedef {PrFacts["forcePushes"][number]} ForcePush
  * @typedef {import("./verdict-checks.mjs").StaleCheck} StaleCheck
  * @typedef {{ checks: CheckItem[], checkedAt: number, generation: number }} PriorCheckEntry
  * @typedef {Map<string, PriorCheckEntry>} PriorCheckCache
@@ -13,20 +14,38 @@ import { matchingVerifiedChecks } from "./verdict-checks.mjs";
 // and its most recent predecessor are being watched at a shorter interval.
 const OLDER_TIP_REFRESH_SECONDS = 60;
 
-/** @param {PrFacts} facts @param {readonly string[]} observed */
+/** @param {ForcePush | undefined} push */
+function forcePushKey(push) {
+  return push === undefined || push.before === null || push.after === null
+    ? undefined
+    : JSON.stringify([push.before, push.after]);
+}
+
+/** @param {PrFacts} facts @param {readonly [string, string | undefined][]} observed */
 function priorHeads({ head, recentCommits, forcePushes }, observed) {
-  const pushed = forcePushes.flatMap(({ before, after }) => [after, before].filter((sha) => sha !== null));
+  const byPush = Map.groupBy(observed, ([, push]) => push);
+  const observedHeads = observed.map(([sha]) => sha);
+  const pushKeys = forcePushes.map(forcePushKey);
+  const pushed = forcePushes.flatMap(({ before, after }, index) => {
+    const key = pushKeys[index];
+    // A head observed after this push belongs between this and the next push.
+    // Without a unique event match, keep the observation as a fallback.
+    const newer =
+      key !== undefined && pushKeys.indexOf(key) === pushKeys.lastIndexOf(key)
+        ? (byPush.get(key) ?? []).map(([sha]) => sha)
+        : [];
+    return [...newer, after, before].filter((sha) => sha !== null);
+  });
   const lastPushHead = forcePushes[0]?.after ?? null;
   // A force push straight to this head gives its actual predecessor. When the
   // branch has advanced since the force push, the intervening commits are newer.
   const lastPushIndex = lastPushHead === null ? -1 : recentCommits.indexOf(lastPushHead);
-  const observedPushIndex = lastPushHead === null ? -1 : observed.indexOf(lastPushHead);
-  const newerCommits = lastPushIndex < 0 ? [] : recentCommits.slice(0, lastPushIndex);
-  const newerObserved = observedPushIndex < 0 ? [] : observed.slice(0, observedPushIndex);
+  const newerCommits =
+    lastPushHead === head ? [] : recentCommits.slice(0, lastPushIndex < 0 ? undefined : lastPushIndex);
   const prior = new Set(
-    lastPushHead === head || lastPushIndex >= 0
-      ? [...newerCommits, ...newerObserved, ...pushed, ...observed, ...recentCommits]
-      : [...(lastPushHead === null ? [] : recentCommits), ...observed, ...pushed, ...recentCommits],
+    lastPushHead === null
+      ? [...observedHeads, ...pushed, ...recentCommits]
+      : [...newerCommits, ...pushed, ...observedHeads, ...recentCommits],
   );
   prior.delete(head);
   return [...prior];
@@ -39,8 +58,8 @@ function priorHeads({ head, recentCommits, forcePushes }, observed) {
  * @param {() => number} elapsed
  */
 export function createPriorCheckReader(github, pr, cache, elapsed) {
-  /** @type {Set<string>} */
-  const observedHeads = new Set();
+  /** @type {Map<string, string | undefined>} */
+  const observedHeads = new Map();
   /** @type {Map<string, Map<number, string>>} */
   const workflowNames = new Map();
   /** @type {string | undefined} */
@@ -56,7 +75,7 @@ export function createPriorCheckReader(github, pr, cache, elapsed) {
     /** @type {CheckItem[]} */
     let checks = [];
     try {
-      ({ checks } = await github.commitChecks(pr, sha, { ...facts, head: sha }));
+      ({ scopedChecks: checks } = await github.commitChecks(pr, sha, { ...facts, head: sha }));
       checks.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
     } catch (error) {
       if (!(
@@ -87,15 +106,18 @@ export function createPriorCheckReader(github, pr, cache, elapsed) {
   }
 
   return {
-    /** @param {string} head */
-    observe(head) {
+    /** @param {string} head @param {ForcePush} [forcePush] */
+    observe(head, forcePush) {
       if (head === lastHead) {
+        if (forcePush !== undefined) {
+          observedHeads.set(head, forcePushKey(forcePush));
+        }
         return;
       }
       lastHead = head;
       generation++;
       observedHeads.delete(head);
-      observedHeads.add(head);
+      observedHeads.set(head, forcePushKey(forcePush));
     },
     /**
      * The check-runs API gives us the suite ID without the Actions workflow

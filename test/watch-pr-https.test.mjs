@@ -627,7 +627,7 @@ await test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 
   const fakeGh = writeFakeGh(temp, "gh-work", { stateFile, logFile });
 
   const restReset = 1_800_000_100;
-  const gqlReset = 1_800_000_900;
+  const gqlReset = Math.floor(Date.now() / 1000) + 40;
   const retryDate = "Wed, 21 Oct 2037 07:28:00 GMT";
   const ssoUrl = "https://github.com/orgs/workos/sso?authorization_request=REQ123";
 
@@ -690,7 +690,13 @@ await test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 
           200,
           {
             data: null,
-            errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user ID 1." }],
+            errors: [
+              {
+                type: "RATE_LIMIT",
+                code: "graphql_rate_limit",
+                message: "API rate limit already exceeded for user ID 1.",
+              },
+            ],
           },
           {
             "X-RateLimit-Resource": "graphql",
@@ -1051,6 +1057,63 @@ await test("CLI fallback for non-github.com GH_HOST and failing/malformed auth t
   assert.equal(calls3[0].env.ghHost, "github.enterprise.internal");
 });
 
+await test("normal and fallback CLI report HTTP 200 RATE_LIMIT before an enclosing read drains", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-cli-rate-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  const reset = Math.floor(Date.now() / 1000) + 40;
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      tokens: [{ code: 1 }],
+      cliResponses: [
+        {
+          pages: [
+            {
+              status: 200,
+              headers: { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(reset) },
+              body: { errors: [{ type: "RATE_LIMIT", message: "API rate limit already exceeded for user ID 1." }] },
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  for (const name of ["gh", "gh-wrapper"]) {
+    writeFileSync(logFile, "");
+    const executable = writeFakeGh(temp, name, { stateFile, logFile });
+    /** @type {QueryError | undefined} */
+    let observed;
+    const client = createGhClient(executable, {
+      env: { ...process.env, GH_HOST: "github.com" },
+      onRateLimit(error) {
+        observed = error;
+      },
+    });
+    /** @type {PromiseWithResolvers<void>} */
+    const sibling = Promise.withResolvers();
+    const request = client.graphql("query { viewer { login } }");
+    const drained = readTogether([request, sibling.promise]).catch((/** @type {unknown} */ error) => error);
+    try {
+      await assert.rejects(request, (error) => {
+        assert(error instanceof QueryError);
+        assert.equal(error, observed);
+        assert.deepEqual(error.rateLimit, { kind: "primary", notBefore: reset * 1000 });
+        return true;
+      });
+    } finally {
+      sibling.resolve();
+      assert.equal(await drained, observed);
+      client.close();
+    }
+    assert.deepEqual(
+      readLog(logFile).map(({ argv }) => argv[0]),
+      name === "gh" ? ["api"] : ["auth", "api"],
+    );
+  }
+});
+
 await test("a literal gh executable keeps repository-scoped CLI reads", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-literal-gh-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -1180,48 +1243,101 @@ await test("watch-pr --once reuses one HTTPS client across multiple PRs for a na
   assert.equal(cliCalls[0].env.hasGithubToken, false);
 });
 
-await test("an in-flight HTTPS GraphQL page cannot start another page during a sibling's Retry-After", async (t) => {
+await test("Retry-After stops HTTPS pagination before a rate-limited poll finishes draining", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-throttle-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const cert = createTestCert(temp);
   const stateFile = join(temp, "state.json");
   const logFile = join(temp, "calls.ndjson");
   const configFile = join(temp, "watch-pr.json");
+  const observeResponses = join(temp, "observe-responses.mjs");
+  writeFileSync(
+    observeResponses,
+    `import ${JSON.stringify(httpsRedirect)};
+import https from "node:https";
+const request = https.request;
+https.request = (url, options, receive) => request(url, options, (response) => {
+  receive(response);
+  const marker = response.headers["x-fixture-response"];
+  if (marker !== undefined) response.once("end", () => console.log(marker));
+});
+`,
+  );
   writeFileSync(configFile, JSON.stringify({ "*": { gh: "gh-work" } }));
   writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_throttle" }] }));
   writeFileSync(logFile, "");
   writeFakeGh(temp, "gh-work", { stateFile, logFile });
   /** @type {PromiseWithResolvers<void>} */
   const limited = Promise.withResolvers();
+  /** @type {PromiseWithResolvers<void>} */
+  const statusStarted = Promise.withResolvers();
+  /** @type {PromiseWithResolvers<void>} */
+  const otherPageReceived = Promise.withResolvers();
   const server = await startHttpsServer(cert, (req, res) => {
+    /** @param {unknown} error */
+    const closeResponse = (error) => res.destroy(error instanceof Error ? error : new Error(String(error)));
+    if (req.url.includes("/check-runs?")) {
+      statusStarted.promise
+        .then(() => {
+          sendJson(
+            res,
+            403,
+            { message: "You have exceeded a secondary rate limit." },
+            {
+              "Retry-After": "40",
+              "X-Fixture-Response": "received limit",
+            },
+          );
+        })
+        .catch(closeResponse);
+      return;
+    }
+    if (req.url.includes("/status?")) {
+      statusStarted.resolve();
+      otherPageReceived.promise
+        .then(() => sendJson(res, 200, { statuses: [] }, { "X-Fixture-Response": "received status" }))
+        .catch(closeResponse);
+      return;
+    }
+    if (req.url !== "/graphql") {
+      sendJson(res, 200, { workflow_runs: [], required_status_checks: { contexts: [] } });
+      return;
+    }
     const { variables } = graphqlBody(req);
     if (variables["number"] === 418) {
-      sendJson(res, 403, { message: "You have exceeded a secondary rate limit." }, { "Retry-After": "40" });
+      sendJson(res, 200, {
+        data: { repository: { pullRequest: { state: "OPEN", headRefOid: HEAD, baseRefName: "main" } } },
+      });
       return;
     }
     assert.equal(variables["number"], 419);
     const hasNextPage = variables["endCursor"] === undefined;
-    // Finish the first page only after the watcher has processed PR 418's limit.
+    // Deliver page one after the limit arrives, while PR 418's status is still in flight.
     limited.promise
       .then(() => {
-        sendJson(res, 200, {
-          data: {
-            repository: {
-              pullRequest: {
-                url: "https://github.com/acme/app/pull/419",
-                state: "MERGED",
-                headRefOid: HEAD,
-                reviewThreads: { pageInfo: { hasNextPage, endCursor: hasNextPage ? "next" : null }, nodes: [] },
+        sendJson(
+          res,
+          200,
+          {
+            data: {
+              repository: {
+                pullRequest: {
+                  url: "https://github.com/acme/app/pull/419",
+                  state: "MERGED",
+                  headRefOid: HEAD,
+                  reviewThreads: { pageInfo: { hasNextPage, endCursor: hasNextPage ? "next" : null }, nodes: [] },
+                },
               },
             },
           },
-        });
+          hasNextPage ? { "X-Fixture-Response": "received other first page" } : {},
+        );
       })
-      .catch((/** @type {unknown} */ error) => res.destroy(error instanceof Error ? error : new Error(String(error))));
+      .catch(closeResponse);
   });
   t.after(() => server.close());
   const result = await runNode(
-    ["--import", httpsRedirect, watchPrScript, "418", "419", "--repo", "acme/app", "--timeout", "1"],
+    ["--import", observeResponses, watchPrScript, "418", "419", "--repo", "acme/app", "--timeout", "1"],
     {
       ...process.env,
       PATH: `${temp}:${process.env["PATH"] ?? ""}`,
@@ -1229,22 +1345,36 @@ await test("an in-flight HTTPS GraphQL page cannot start another page during a s
       WATCH_PR_GH: "",
       WATCH_PR_TEST_API_BASE: server.baseUrl,
       NODE_EXTRA_CA_CERTS: cert.certPath,
+      GH_HOST: "github.com",
       GH_TOKEN: "ambient_ignored",
       GITHUB_TOKEN: "ambient_ignored_2",
     },
     {
       signal: AbortSignal.timeout(5000),
       onStdout(stdout) {
-        if (stdout.includes("GitHub secondary rate limit")) {
+        if (stdout.includes("received limit")) {
           limited.resolve();
+        }
+        if (stdout.includes("received other first page")) {
+          otherPageReceived.resolve();
         }
       },
     },
   );
-  assert.equal(server.requests.length, 2);
+  const queries = server.requests.filter(({ url }) => url === "/graphql").map(graphqlBody);
+  assert.deepEqual(
+    queries.map(({ variables }) => [variables["number"], variables["endCursor"]]),
+    [
+      [418, undefined],
+      [419, undefined],
+    ],
+  );
   assert.ok(server.requests.every(({ headers }) => headers.authorization === "Bearer tok_throttle"));
   assert.equal(result.code, 5, result.stdout + result.stderr);
-  assert.match(result.stdout, /pull\/419 +BLOCKED: timed out after 1 s; GitHub secondary rate limit/);
+  assert.match(
+    result.stdout,
+    /received status[\s\S]*pull\/419 +BLOCKED: timed out after 1 s; GitHub secondary rate limit/,
+  );
   const cliCalls = readLog(logFile);
   assert.equal(cliCalls.length, 1);
   assert(cliCalls[0]);

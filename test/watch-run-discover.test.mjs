@@ -241,6 +241,36 @@ await test("GitHub file selectors use native filtering while YAML-like display a
   }
 });
 
+await test("a qualified GitHub workflow path never matches another file's display name after a native 404", async () => {
+  const path = ".github/workflows/deploy.yml";
+  const alias = workflow(200, { name: path, path: ".github/workflows/preview.yml@main" });
+  const exact = workflow(201);
+  for (const found of [false, true]) {
+    const result = await watch(["--commit", HEAD, "--workflow", path, "--once"], (_program, argv) => {
+      switch (argv[1] ?? "") {
+        case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`:
+          return gitHubError(404, "Not Found");
+        case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+          return gitHubJson({ workflow_runs: found ? [alias, exact] : [alias] });
+        case `${ACTIONS}/runs/200`:
+          return gitHubJson(alias);
+        case `${ACTIONS}/runs/201`:
+          return gitHubJson(exact);
+        case `${ACTIONS}/runs/200/jobs?per_page=100`:
+        case `${ACTIONS}/runs/201/jobs?per_page=100`:
+          return gitHubJson({ jobs: [] });
+        default:
+          assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+      }
+    });
+    assert.equal(result.code, found ? 0 : 8, result.stdout + result.stderr);
+    assert.ok(result.calls.every(({ argv }) => argv[1]?.startsWith(`${ACTIONS}/runs/200`) !== true));
+    if (found) {
+      assert.match(result.stdout, /^PASSED\nrun: .*\/actions\/runs\/201$/m);
+    }
+  }
+});
+
 await test("GitHub filename discovery preserves access and rate-limit errors without alias fallback", async () => {
   for (const [failure, reason] of /** @type {const} */ ([
     [{ ...gitHubError(404, "Not Found"), code: 4 }, /GitHub query failed/],
@@ -390,6 +420,28 @@ await test("Depot discovery resolves a branch, filters the workflow list, and wa
   assert.match(result.stdout, /PASSED\nrun: https:\/\/depot\.dev\/orgs\/team\/workflows\/deploy/);
   assert.equal(lists, 2);
   assert.equal(result.calls.filter(({ argv }) => argv[2] === "show").length, 1);
+});
+
+await test("Depot watches report the execution commit when the run has no head SHA", async () => {
+  const url = "https://depot.dev/orgs/team/workflows/deploy";
+  const result = await watch([url, "--once"], (program, argv) => {
+    assert.equal(program, "depot");
+    if (argv[1] === "workflow" && argv[2] === "show") {
+      assert.equal(argv[3], "deploy");
+      return json({
+        run: { run_id: "run-123", repo: `gh/${REPO}`, trigger: "push", head_sha: "", sha: HEAD },
+        workflow: { workflow_id: "deploy" },
+      });
+    }
+    assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
+    return json({
+      run_id: "run-123",
+      status: "finished",
+      workflows: [{ workflow_id: "deploy", name: "Deploy", status: "finished", jobs: [] }],
+    });
+  });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.ok(result.stdout.split("\n").includes(`commit: ${HEAD}`), result.stdout);
 });
 
 await test("a Depot commit selector needs no GitHub authentication or branch lookup", async () => {

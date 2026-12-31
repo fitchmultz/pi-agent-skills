@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DEFAULT_REQUEST_TIMEOUT_MS } from "./gh-client.mjs";
+import { DEFAULT_REQUEST_TIMEOUT_MS, watcherCliSignal } from "./gh-client.mjs";
 
 const exec = promisify(execFile);
 
@@ -175,7 +175,12 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
   /** @type {string} */
   let stdout;
   try {
-    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer: Infinity, env: depotEnv() }));
+    ({ stdout } = await exec("depot", argv, {
+      timeout: timeoutMs,
+      maxBuffer: Infinity,
+      env: depotEnv(),
+      signal: watcherCliSignal(),
+    }));
   } catch (error) {
     const detail = formatExecDetail(error, timeoutMs);
     throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0] ?? ""}`, { cause: error });

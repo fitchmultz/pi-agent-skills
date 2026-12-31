@@ -21,6 +21,7 @@ import {
   createRateLimitBackoff,
   nextPollAt,
   readTogether,
+  runWatcherCli,
   waitUntilElapsed,
 } from "./gh-client.mjs";
 import {
@@ -143,7 +144,7 @@ async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {})
   /** @type {string | undefined} */
   let host;
   const url =
-    /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:[/?#].*)?$/.exec(
+    /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9]\d*)(?:\/(attempts)(?:\/([^/?#]*))?)?(?:[/?#].*)?$/.exec(
       runId,
     );
   let attempt;
@@ -151,7 +152,10 @@ async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {})
     parsedOwner = url[1];
     parsedRepo = url[2];
     runId = url[3];
-    attempt = url[4];
+    attempt = url[5];
+    if (url[4] !== undefined && (attempt === undefined || !/^[1-9]\d*$/.test(attempt))) {
+      return { error: `invalid workflow run attempt: expected a positive integer in ${target}` };
+    }
     host = "github.com";
   }
   if (!/^[1-9]\d*$/.test(runId)) {
@@ -449,7 +453,7 @@ async function fetchDepotState(target, resolved) {
     }),
   );
   const singleName = workflows.length === 1 ? workflows[0]?.name : undefined;
-  const sha = metadata.head_sha ?? metadata.sha;
+  const sha = metadata.head_sha === undefined || metadata.head_sha.length === 0 ? metadata.sha : metadata.head_sha;
   const failedWorkflow =
     jobs.length === 0 && status === "failed"
       ? workflows.find((workflow) => typeof workflow.error_message === "string" && workflow.error_message.length > 0)
@@ -457,7 +461,7 @@ async function fetchDepotState(target, resolved) {
   /** @type {RawWorkflowRun} */
   const run = {
     name: singleName !== undefined && singleName.length > 0 ? singleName : `Depot CI run ${snapshot.run_id}`,
-    ...(sha !== undefined ? { head_sha: sha } : {}),
+    ...(sha !== undefined && sha.length > 0 ? { head_sha: sha } : {}),
     ...(failedWorkflow !== undefined ? { error_message: failedWorkflow.error_message } : {}),
     html_url: target.url,
     ...depotRunState(status),
@@ -838,5 +842,5 @@ export async function runWatchRun(argv, env = process.env) {
 }
 
 if (import.meta.main) {
-  process.exitCode = await runWatchRun(process.argv.slice(2), process.env);
+  process.exitCode = await runWatcherCli(() => runWatchRun(process.argv.slice(2), process.env));
 }
