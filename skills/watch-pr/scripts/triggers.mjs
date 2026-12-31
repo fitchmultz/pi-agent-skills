@@ -499,10 +499,10 @@ function parseBlockMappingEntry(lines, index, text, mapping) {
   }
   const rest = (entry[2] ?? "").trim();
   // A list's anchor names it for reuse elsewhere; reading it here needs no alias resolution.
-  const anchored = key === "paths-ignore" && /^&[\w-]+$/.test(rest);
+  const anchored = (key === "paths" || key === "paths-ignore") && /^&[\w-]+$/.test(rest);
   const [value, nextIndex] = mappingValue(lines, index, anchored ? "" : rest);
   if (anchored && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) {
-    throw new Unreadable("expected an anchored paths-ignore list");
+    throw new Unreadable(`expected an anchored ${key} list`);
   }
   mapping[key] = value;
   return nextIndex;

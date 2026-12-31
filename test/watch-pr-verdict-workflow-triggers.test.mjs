@@ -710,20 +710,47 @@ nodeTest("an anchored paths-ignore list proves a skip only when every changed fi
   assert.equal(classify("on:\n  pull_request:\n    paths-ignore: &empty\n"), "unreadable");
 });
 
-nodeTest("a paths-only workflow with no run fetches PR files to prove whether it was skipped", async () => {
-  const state = {
-    pullRequest: open({ changedFiles: 1 }),
-    workflows: { "front.yml": "on:\n  pull_request:\n    paths: ['src/**']\n" },
-    checkRuns: reviewersPassed(),
-    runs: [],
-  };
-  const skipped = await watch([{ ...state, prFiles: [{ filename: "README.md" }] }]);
-  assert.equal(skipped.code, 0, skipped.out);
-  assert.ok(skipped.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
-  const needed = await watch([{ ...state, prFiles: [{ filename: "src/app.ts" }] }]);
-  assert.equal(needed.code, 5, needed.out);
-  assert.match(needed.lines[0], /no run of 1 workflow \(front\.yml\)/);
-});
+nodeTest(
+  "a workflow with anchored paths and no run uses the complete PR diff to decide if it was skipped",
+  async () => {
+    const front = `on:
+  pull_request:
+    paths: &front-paths
+      - 'src/**'
+  push:
+    paths: *front-paths
+`;
+    const state = {
+      pullRequest: open({ changedFiles: 1 }),
+      workflows: { "front.yml": front },
+      checkRuns: reviewersPassed(),
+      runs: [],
+    };
+    const skipped = await watch([{ ...state, prFiles: [{ filename: "README.md" }] }]);
+    assert.equal(skipped.code, 0, skipped.out);
+    assert.ok(skipped.calls.some(({ argv }) => defined(argv[1]).includes("/pulls/418/files")));
+    const needed = await watch([{ ...state, prFiles: [{ filename: "src/app.ts" }] }]);
+    assert.equal(needed.code, 5, needed.out);
+    assert.match(needed.lines[0], /no run of 1 workflow \(front\.yml\)/);
+    const partial = await watch([
+      { ...state, pullRequest: open({ changedFiles: 2 }), prFiles: [{ filename: "README.md" }] },
+    ]);
+    assert.equal(partial.code, 9, partial.out);
+
+    const workflow = { event: "pull_request", text: front };
+    const rename = { changedFiles: ["README.md"], renamedFrom: new Map([["README.md", "src/app.ts"]]) };
+    assert.equal(classifyWorkflow(workflow, "main", rename), "always");
+    assert.equal(classifyWorkflow(workflow, "main", { ...rename, pathLimit: 0 }), "filtered");
+    assert.equal(
+      classifyWorkflow({ ...workflow, text: front.replace("&front-paths", "*missing") }, "main"),
+      "unreadable",
+    );
+    assert.equal(
+      classifyWorkflow({ ...workflow, text: front.replace("'src/**'", "'src/[ab].ts'") }, "main", rename),
+      "filtered",
+    );
+  },
+);
 
 nodeTest("a green PR run does not prove that a missing paths workflow was skipped", async () => {
   const state = {
