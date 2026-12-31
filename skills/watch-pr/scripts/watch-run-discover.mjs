@@ -36,6 +36,7 @@ const GITHUB_PAGE_SIZE = 100;
 // GitHub returns at most 1,000 results for a filtered workflow run search.
 const GITHUB_MAX_PAGES = 1000 / GITHUB_PAGE_SIZE;
 const DEPOT_WORKFLOW_LIMIT = 200;
+const YAML_EXTENSION = /\.ya?ml$/i;
 
 /**
  * @param {DiscoveryArgs} args
@@ -158,6 +159,30 @@ function parseWorkflowSelector(workflow) {
 }
 
 /**
+ * @param {Record<string, unknown>} run
+ * @param {"path" | "workflow_path"} field
+ */
+function workflowPath(run, field) {
+  const path = strOrNull(run[field]);
+  if (path === null || field === "workflow_path") {
+    return path;
+  }
+  // GitHub can return a path with or without a trailing ref.
+  const branch = strOrNull(run["head_branch"]);
+  const suffix = branch === null ? null : `@${branch}`;
+  if (suffix !== null && path.endsWith(suffix)) {
+    const file = path.slice(0, -suffix.length);
+    if (YAML_EXTENSION.test(file)) {
+      return file;
+    }
+  }
+  if (YAML_EXTENSION.test(path)) {
+    return path;
+  }
+  return path.replace(/(\.ya?ml)@.*$/i, "$1");
+}
+
+/**
  * @param {Record<string, unknown>[]} runs
  * @param {ReturnType<typeof parseWorkflowSelector>} selector
  * @param {"path" | "workflow_path"} pathField
@@ -168,7 +193,7 @@ function selectWorkflowRun(runs, { key, filename, pathOnly }, pathField, require
     return { run: newestRun(runs), provisional: false };
   }
   const files = runs.filter((run) => {
-    const path = strOrNull(run[pathField])?.split("@")[0]?.toLowerCase();
+    const path = workflowPath(run, pathField)?.toLowerCase();
     if (path === undefined || path === "") {
       return false;
     }
@@ -354,7 +379,7 @@ export async function discoverDepotRun(discovery, org, client) {
     "--sha",
     sha,
   ];
-  if (workflow !== undefined && !workflow.includes("/") && !/\.ya?ml$/i.test(workflow)) {
+  if (workflow !== undefined && !workflow.includes("/") && !YAML_EXTENSION.test(workflow)) {
     args.push("--name", workflow);
   }
   if (event !== undefined) {

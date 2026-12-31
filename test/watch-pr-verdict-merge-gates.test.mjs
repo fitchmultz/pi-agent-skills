@@ -249,7 +249,9 @@ nodeTest("CLI invalidates READY when a PR enters the merge queue before confirma
   );
   assert.equal(moved.code, 5, moved.out + moved.err);
   const movedFields = parseObject(moved.out);
+  assert.equal(movedFields["head"], HEAD);
   assert.equal(movedFields["confirmedHead"], OLD);
+  assert.equal(movedFields["identityChanged"], true);
   assert.equal(object(movedFields["merge"])["mergeQueue"], undefined);
 });
 
@@ -268,6 +270,117 @@ nodeTest("CLI keeps queue history when the queue entry is only seen during READY
     assert.equal(object(fields["merge"])["queueFailure"], "ejected");
     assert.equal(object(fields["merge"])["queueChecksFailed"], failed);
   }
+});
+
+nodeTest("CLI tracks the queue for a new head first seen during READY confirmation", async () => {
+  const queueHead = "3".repeat(40);
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } };
+  const checkRuns = [check("CI", "success")];
+  const before = {
+    pullRequest: open(),
+    checkRuns,
+    confirmPullRequest: {
+      headRefOid: OLD,
+      potentialMergeCommit: merge("new-head-merge", undefined, OLD),
+      mergeQueueEntry: entry,
+    },
+  };
+  const options = { config: null, subprocess: true, args: ["--json", "--sha", HEAD, "--timeout", "30"] };
+  const next = { pullRequest: open({ headRefOid: OLD }), checkRuns, queueHead };
+  for (const failed of [true, false]) {
+    const result = await watch(
+      [before, { ...next, queueCheckRuns: failed ? [check("Queue CI", "failure")] : [] }],
+      options,
+    );
+    assert.equal(result.code, failed ? 4 : 6, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(fields["head"], OLD);
+    assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+    assert.equal(object(fields["merge"])["queueChecksFailed"], failed);
+  }
+
+  const selected = await watch([before, next], { ...options, args: [...options.args, "--check", "CI"] });
+  const otherHead = "4".repeat(40);
+  const unrelated = await watch([before, { ...next, pullRequest: open({ headRefOid: otherHead }) }], options);
+  for (const [result, head] of /** @type {const} */ ([
+    [selected, OLD],
+    [unrelated, otherHead],
+  ])) {
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.equal(parseObject(result.out)["head"], head);
+    assert.equal(
+      result.calls.some(({ argv }) => argv.some((arg) => arg.includes(queueHead))),
+      false,
+    );
+  }
+});
+
+nodeTest("CLI keeps queue membership through failed enrichment and skips obsolete confirmation lookups", async () => {
+  const queueHead = "3".repeat(40);
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } };
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const ejected = { ...ready, queueHead, queueCheckRuns: [check("Queue CI", "failure")] };
+  const failure = { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } };
+  const options = { config: null, subprocess: true, args: ["--json", "--interval", "10", "--timeout", "30"] };
+  const confirmation = {
+    ...ready,
+    confirmPullRequest: { mergeQueueEntry: entry },
+    confirmBaseHead: "2".repeat(40),
+    fail: { ...failure, query: "$expression:String!" },
+  };
+  const queued = { ...ready, pullRequest: open({ mergeQueueEntry: entry }) };
+  for (const before of [
+    confirmation,
+    { ...queued, issueCommentsHasPreviousPage: true, fail: { ...failure, query: "comments(first:100," } },
+    { ...queued, fail: { ...failure, endpoint: `/commits/${HEAD}/check-runs` } },
+  ]) {
+    const result = await watch([before, ejected], options);
+    assert.equal(result.code, 4, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+    assert.equal(object(fields["merge"])["queueChecksFailed"], true);
+  }
+
+  const snapshot = await watch([confirmation], { ...options, args: ["--once", "--json"] });
+  assert.equal(snapshot.code, 5, snapshot.out + snapshot.err);
+  assert.equal(
+    snapshot.calls.some(({ argv }) => argv.some((arg) => arg.includes("$expression:String!"))),
+    false,
+  );
+  const fields = parseObject(snapshot.out);
+  assert.equal(fields["identityChanged"], true);
+  assert.equal(object(object(fields["merge"])["mergeQueue"])["id"], entry.id);
+
+  const needsFallback = await watch([{ ...ready, confirmMerge: merge("stale", OLD), fail: confirmation.fail }], {
+    ...options,
+    args: ["--once", "--json"],
+  });
+  assert.equal(needsFallback.code, 7, needsFallback.out + needsFallback.err);
+  const fallbackFields = parseObject(needsFallback.out);
+  assert.match(String(fallbackFields["reason"]), /502: Bad Gateway/);
+  assert.equal(fallbackFields["merge"], undefined);
+});
+
+nodeTest("CLI remembers queue membership across an unqueued poll that fails on a different head", async () => {
+  const queueHead = "3".repeat(40);
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const queued = {
+    ...ready,
+    pullRequest: open({ mergeQueueEntry: { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } } }),
+  };
+  const failed = {
+    ...ready,
+    pullRequest: open({ headRefOid: OLD, mergeQueueEntry: null }),
+    fail: { endpoint: `/commits/${OLD}/check-runs`, status: 502, stderr: "gh: HTTP 502: Bad Gateway" },
+  };
+  const ejected = { ...ready, queueHead, queueCheckRuns: [check("Queue CI", "failure")] };
+  const result = await watch([queued, failed, ejected], {
+    config: null,
+    subprocess: true,
+    args: ["--json", "--interval", "10", "--timeout", "40"],
+  });
+  assert.equal(result.code, 4, result.out + result.err);
+  assert.equal(object(parseObject(result.out)["merge"])["queueFailure"], "ejected");
 });
 
 nodeTest(

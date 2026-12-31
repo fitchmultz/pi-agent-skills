@@ -178,8 +178,8 @@ export function createPriorCheckReader(github, pr, cache, elapsed) {
             if (
               due &&
               [...missing].some((name) => {
-                const match = matchingVerifiedChecks(priorChecks, name, baseRef, required)[0];
-                return match === undefined || match.state === "pending";
+                const matching = matchingVerifiedChecks(priorChecks, name, baseRef, required);
+                return matching.length === 0 || matching.some((check) => check.state === "pending");
               })
             ) {
               if (first) {

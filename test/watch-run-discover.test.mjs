@@ -274,6 +274,55 @@ await test("an existing GitHub workflow with no runs stays pending despite a suc
   assert.equal(result.calls.length, 1);
 });
 
+await test("GitHub keeps terminal YAML filenames unless the reported branch identifies a ref", async (t) => {
+  const path = ".github/workflows/deploy.yml";
+  const prod = workflow(200, { name: "Prod", path, head_branch: "main", created_at: "2026-12-30T13:00:00Z" });
+  const native = `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`;
+  const list = `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`;
+  for (const [scenario, branch, splitPages, expectedId] of /** @type {const} */ ([
+    ["unsuffixed filenames on one page", "main", false, 200],
+    ["unsuffixed filenames across pages", "main", true, 200],
+    ["a confirmed ref ending in YAML", "stage.yml", false, 300],
+  ])) {
+    await t.test(scenario, async () => {
+      const stage = workflow(300, {
+        name: "Stage",
+        path: `${path}@stage.yml`,
+        head_branch: branch,
+        created_at: "2026-12-30T14:00:00Z",
+      });
+      const result = await watch(["--commit", HEAD, "--workflow", path, "--once"], (_program, argv) => {
+        switch (argv[1] ?? "") {
+          case native:
+            return gitHubError(404, "Not Found");
+          case list:
+            return gitHubJson({
+              total_count: splitPages ? 101 : 2,
+              workflow_runs: splitPages
+                ? Array.from({ length: 100 }, (_, index) => ({ ...stage, id: stage.id - index }))
+                : [stage, prod],
+            });
+          case `${list}&page=2`:
+            assert.ok(splitPages);
+            return gitHubJson({ total_count: 101, workflow_runs: [prod] });
+          case `${ACTIONS}/runs/200`:
+            return gitHubJson(prod);
+          case `${ACTIONS}/runs/300`:
+            return gitHubJson(stage);
+          case `${ACTIONS}/runs/200/jobs?per_page=100`:
+          case `${ACTIONS}/runs/300/jobs?per_page=100`:
+            return gitHubJson({ jobs: [] });
+          default:
+            assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+        }
+      });
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      const expected = expectedId === prod.id ? prod : stage;
+      assert.ok(result.stdout.includes(`PASSED\nrun: ${expected.html_url}\n`), result.stdout);
+    });
+  }
+});
+
 await test("GitHub file selectors use native filtering while YAML-like display aliases still work after all 404s", async () => {
   for (const alias of [false, true]) {
     const run = alias ? workflow(200, { name: "Deploy.YML", path: ".github/workflows/other.yml" }) : workflow(200);
@@ -307,7 +356,14 @@ await test("workflow discovery prefers files to display aliases on both provider
     const isDepot = provider === "depot";
     const root = isDepot ? ".depot/workflows" : ".github/workflows";
     const otherRoot = isDepot ? ".github/workflows" : ".depot/workflows";
-    for (const [selector, includeFile, expectedId] of /** @type {const} */ ([
+    for (const [
+      selector,
+      includeFile,
+      expectedId,
+      filename = "deploy.yml",
+      ref = "main",
+      branch,
+    ] of /** @type {const} */ ([
       [`${root}/deploy.yml`, false, null],
       [`${root}/deploy.yml`, true, 201],
       ["workflows/deploy.yml", false, null],
@@ -316,15 +372,28 @@ await test("workflow discovery prefers files to display aliases on both provider
       ["deploy.yml", false, 200],
       ["deploy.yml", true, 201],
       ["Release/Train.yml", true, 200],
+      ["deploy@prod.yml", true, 201, "deploy@prod.yml"],
+      [`${root}/deploy@prod.yml`, true, 201, "deploy@prod.yml", "release/train@candidate"],
+      ...(isDepot
+        ? /** @type {const} */ ([
+            [`${root}/deploy.yml`, true, null, "deploy.yml@stage.yml"],
+            [`${root}/deploy.yml@stage.yml`, true, 201, "deploy.yml@stage.yml"],
+          ])
+        : /** @type {const} */ ([
+            [`${root}/deploy.yml`, true, null, "deploy.yml@stage.yml", "main", "main"],
+            [`${root}/deploy.yml@stage.yml`, true, 201, "deploy.yml@stage.yml", "main", "main"],
+          ])),
     ])) {
-      await t.test(`${provider}: ${selector}${includeFile ? " with file" : " with alias only"}`, async () => {
+      await t.test(`${provider}: ${selector}${includeFile ? ` with ${filename}` : " with alias only"}`, async () => {
         const candidates = [
           { id: 200, name: selector, path: `${root}/preview.yml`, created_at: "2026-12-30T14:00:00Z" },
           ...(includeFile
-            ? [{ id: 201, name: "Deploy", path: `${root}/deploy.yml`, created_at: "2026-12-30T13:00:00Z" }]
+            ? [{ id: 201, name: "Deploy", path: `${root}/${filename}`, created_at: "2026-12-30T13:00:00Z" }]
             : []),
         ];
-        const runs = candidates.map((entry) => workflow(entry.id, { ...entry, path: `${entry.path}@main` }));
+        const runs = candidates.map((entry) =>
+          workflow(entry.id, { ...entry, path: `${entry.path}@${ref}`, head_branch: branch }),
+        );
         const depotWorkflows = candidates.map(({ id, name, path, created_at }) => ({
           workflow_id: String(id),
           name,
@@ -351,7 +420,7 @@ await test("workflow discovery prefers files to display aliases on both provider
             return json({ run_id: "run-123", status: "finished", workflows: depotWorkflows });
           }
           switch (argv[1] ?? "") {
-            case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`:
+            case `${ACTIONS}/workflows/${encodeURIComponent(selector.split("/").at(-1) ?? "")}/runs?per_page=100&head_sha=${HEAD}`:
               assert.ok(![`${otherRoot}/deploy.yml`, "Release/Train.yml"].includes(selector));
               return gitHubError(404, "Not Found");
             case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:

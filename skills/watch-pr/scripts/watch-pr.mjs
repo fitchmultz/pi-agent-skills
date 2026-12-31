@@ -265,6 +265,8 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   let headFirstSeenAt = 0;
   /** @type {{ view: ObservationView, waiting: string[], expectedHead?: string | undefined } | null} */
   let lastWaiting = null;
+  /** @type {{ head: string, state: "OPEN", merge: { mergeQueue: MergeQueueInfo } } | undefined} */
+  let queueEvidence;
   /** @type {{ startHead: string | null, initialObservedHead: string | null, supersededShaMove: { from: string, to: string } | null, activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null, headReached: boolean, checkedMissingCommit: boolean }} */
   const tracker = {
     startHead: null,
@@ -287,33 +289,41 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   }
 
   /**
+   * @param {string} head
+   * @returns {{ kind: "reached" } | { kind: "waiting" } | { kind: "superseded", from: string }}
+   */
+  function targetHeadTransition(head) {
+    if (tracker.headReached || sha === undefined || head.startsWith(sha)) {
+      return { kind: "reached" };
+    }
+    const from = tracker.initialObservedHead;
+    return from === null || head === from ? { kind: "waiting" } : { kind: "superseded", from };
+  }
+
+  /**
    * @param {PrFacts} facts
    * @param {ObservationView} view
    * @returns {ObservationView | null}
    */
   function checkTargetHead(facts, view) {
-    if (tracker.headReached || sha === undefined) {
-      return null;
-    }
-    if (facts.head.startsWith(sha)) {
-      tracker.headReached = true;
-      return null;
-    }
-    if (tracker.initialObservedHead === null || facts.head === tracker.initialObservedHead) {
+    const transition = targetHeadTransition(facts.head);
+    if (transition.kind === "waiting") {
       const repeatedWaitingHead = tracker.initialObservedHead !== null;
       tracker.initialObservedHead ??= facts.head;
       return { ...view, waitingForHead: true, repeatedWaitingHead };
     }
     tracker.headReached = true;
-    tracker.supersededShaMove = { from: tracker.initialObservedHead, to: facts.head };
-    tracker.startHead ??= tracker.initialObservedHead;
+    if (transition.kind === "superseded") {
+      tracker.supersededShaMove = { from: transition.from, to: facts.head };
+      tracker.startHead ??= transition.from;
+    }
     return null;
   }
 
   /** @returns {Promise<ObservationView>} */
   async function observe() {
     const startedAt = elapsed();
-    const facts = await github.pullRequest(pr, { workflowRefs, checkOnly });
+    const facts = await github.pullRequest(pr, { workflowRefs, checkOnly, onIdentity: recordQueueMembership });
     observeHead(facts.head, facts.forcePushes[0]);
     /** @type {ObservationView} */
     const view = {
@@ -359,15 +369,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   }
 
   /** @param {DiffIdentity} facts */
-  function observeMergeQueue({ head, mergeQueue }) {
-    if (mergeQueue !== null) {
-      tracker.activeMergeQueue = { ...mergeQueue, prHead: head };
-    } else if (tracker.activeMergeQueue?.prHead === head) {
-      return tracker.activeMergeQueue;
-    } else {
-      tracker.activeMergeQueue = null;
+  function recordQueueMembership({ head, state, mergeQueue }) {
+    if (checkOnly || state !== "OPEN" || mergeQueue === null || targetHeadTransition(head).kind === "waiting") {
+      return null;
     }
-    return null;
+    tracker.activeMergeQueue = { ...mergeQueue, prHead: head };
+    queueEvidence = { head, state, merge: { mergeQueue } };
+    return mergeQueue;
   }
 
   /** @param {ObservationView} view @param {number} startedAt @returns {Promise<ObservationView>} */
@@ -377,7 +385,8 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     // Keep the pre-deadline reviewer state if the PR read itself crossed the watch deadline.
     const asOf = now < deadline ? now : startedAt;
     const elapsedOnHead = Math.max(0, asOf - headFirstSeenAt);
-    const ejectedMergeQueue = observeMergeQueue(facts);
+    const ejectedMergeQueue =
+      facts.mergeQueue === null && tracker.activeMergeQueue?.prHead === facts.head ? tracker.activeMergeQueue : null;
     view.ejectedMergeQueue = ejectedMergeQueue;
     const [commitCheckResult, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head, facts),
@@ -540,6 +549,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
         pr: url,
         githubCli: { executable, source },
         ...(exitCode === EXIT.queryFailed && nonRetryable ? { retryable: false } : {}),
+        ...(exitCode === EXIT.queryFailed && once && options.json ? queueEvidence : undefined),
       },
       text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
     };
@@ -550,6 +560,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    */
   async function confirmReadyIdentity(view) {
     const current = await github.diffIdentity(pr, { workflowRefs, mergeReadiness: !checkOnly });
+    const confirmedQueue = recordQueueMembership(current);
     observeHead(current.head);
     if (current.head !== view.facts.head) {
       if (once || timedOut()) {
@@ -560,21 +571,23 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     const identityReason =
       changedCheckScopeReason(current, view.facts) ??
       (checkOnly ? null : changedMergeReadinessReason(current, view.facts));
-    if (!checkOnly && current.state === "OPEN" && current.mergeQueue !== null) {
-      // Positive membership is usable even when the rest of the receipt needs a fresh read.
-      observeMergeQueue(current);
-      view.facts.mergeQueue = current.mergeQueue;
+    if (confirmedQueue !== null) {
+      view.facts.mergeQueue = confirmedQueue;
     }
     if (identityReason !== null) {
       return { kind: "waiting", waiting: [identityReason] };
     }
-    if (
-      workflowRefs &&
-      (current.mergeHead !== view.facts.mergeHead ||
-        current.defaultHead !== view.facts.defaultHead ||
-        (view.facts.workflowTree !== undefined && current.staleMerge !== view.facts.staleMerge))
-    ) {
-      return { kind: "waiting", waiting: ["workflow revision changed during the read"] };
+    if (workflowRefs) {
+      if (current.defaultHead !== view.facts.defaultHead) {
+        return { kind: "waiting", waiting: ["workflow revision changed during the read"] };
+      }
+      await github.resolveWorkflowRefs(pr, current);
+      if (
+        current.mergeHead !== view.facts.mergeHead ||
+        (view.facts.workflowTree !== undefined && current.staleMerge !== view.facts.staleMerge)
+      ) {
+        return { kind: "waiting", waiting: ["workflow revision changed during the read"] };
+      }
     }
     return { kind: "ready", exitCode: EXIT.ready };
   }
@@ -710,6 +723,10 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    * @returns {{ done: true, result: WatchResult } | { done: false, wake: number }}
    */
   function finalizeOutcome(view, outcome) {
+    // A failed poll must not clear previously observed membership.
+    if (tracker.activeMergeQueue !== null && tracker.activeMergeQueue.prHead !== view.facts.head) {
+      tracker.activeMergeQueue = null;
+    }
     if (outcome.kind === "unexplainedMergeBlock") {
       return recheckMergeBlock(view, outcome.reason);
     }
@@ -832,6 +849,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     deadline,
     async poll() {
       const startedAt = elapsed();
+      queueEvidence = undefined;
       try {
         const step = await runOnePoll();
         lastQueryError = undefined;

@@ -364,10 +364,14 @@ export function createGitHub(executableOrClient, options) {
     /**
      * State of the pull request and its review threads, in one snapshot per page.
      * @param {PrTarget} pr
-     * @param {{ workflowRefs?: boolean | undefined, checkOnly?: boolean }} [options]
+     * @param {{
+     *   workflowRefs?: boolean | undefined,
+     *   checkOnly?: boolean,
+     *   onIdentity?: (identity: DiffIdentity) => void,
+     * }} [options]
      * @returns {Promise<PrFacts>}
      */
-    async pullRequest(pr, { workflowRefs = false, checkOnly = false } = {}) {
+    async pullRequest(pr, { workflowRefs = false, checkOnly = false, onIdentity } = {}) {
       const rawPages = await client.graphql(checkOnly ? CHECK_WATCH_PR : pullRequestQuery(workflowRefs), pr, {
         paginate: !checkOnly,
       });
@@ -380,14 +384,16 @@ export function createGitHub(executableOrClient, options) {
       if (!last) {
         throw new QueryError(`GitHub returned no pull request for ${pr.owner}/${pr.repo}#${pr.number}`);
       }
-      const head = strOrNull(last["headRefOid"]) ?? "";
+      const identity = extractRevisions(lastPage, pr, workflowRefs);
+      onIdentity?.(identity);
+      const { head } = identity;
       const prAuthor = strOrNull(nestedRecord(last, ["author"])?.["login"]);
       const allThreads = nodes
         .flatMap((node) => recordArray(nestedRecord(node, ["reviewThreads"])?.["nodes"]))
         .map((thread) => normalizeThread(asRawThreadNode(thread), head, { prAuthor }));
       const issueComments = checkOnly ? [] : await loadIssueComments(pr, last, head);
       return {
-        ...extractRevisions(lastPage, pr, workflowRefs),
+        ...identity,
         url: strOrNull(last["url"]) ?? "",
         mergedAt: strOrNull(last["mergedAt"]),
         mergeCommit: strOrNull(nestedRecord(last, ["mergeCommit"])?.["oid"]),
@@ -409,11 +415,7 @@ export function createGitHub(executableOrClient, options) {
      */
     async diffIdentity(pr, { workflowRefs = false, mergeReadiness = workflowRefs } = {}) {
       const page = await client.graphql(diffIdentityQuery(workflowRefs, mergeReadiness), pr);
-      const current = extractRevisions(page, pr, workflowRefs);
-      if (workflowRefs) {
-        await resolveWorkflowRefs(pr, current, pr.number);
-      }
-      return current;
+      return extractRevisions(page, pr, workflowRefs);
     },
 
     /**

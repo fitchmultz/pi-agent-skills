@@ -785,6 +785,71 @@ await test("stale reviewer deadlines use all verified workflow identities, regar
   }
 });
 
+await test("any pending verified match refreshes a due stale selector regardless of check ID", async () => {
+  const passedName = "Passed workflow";
+  const pendingName = "Pending workflow";
+  const lateName = "Late workflow";
+  const reviewers = [passedName, pendingName, lateName].map((name, index) => ({
+    name,
+    check: `${name} / ${REVIEW}`,
+    timeoutSeconds: index === 2 ? 120 : 45,
+  }));
+  const config = { "*": { reviewers } };
+  const runs = reviewers.map(({ name }, index) =>
+    Object.assign(ciRun("push"), {
+      name,
+      id: index + 1,
+      path: `.github/workflows/reviewer-${index}.yml`,
+      check_suite_id: CI_SUITE + index,
+    }),
+  );
+  const passed = check(REVIEW, "success", CI_SUITE);
+  const pending = check(REVIEW, null, CI_SUITE + 1);
+  const late = check(REVIEW, "success", CI_SUITE + 2);
+  const completed = { ...pending, status: "completed", conclusion: "success" };
+  const onHead = { ...READY, checkRuns: [passed, completed, late], runs };
+  const priorPath = `repos/fitchmultz/pi/commits/${OLD}/check-runs?per_page=100`;
+  const observations = [];
+  for (const [passedId, pendingId] of [
+    [20, 10],
+    [10, 20],
+  ]) {
+    const first = {
+      ...READY,
+      forcePushes: [forcePush(OLD, HEAD, 1)],
+      checkRunsBySha: {
+        [OLD]: [
+          { ...passed, id: passedId },
+          { ...pending, id: pendingId },
+        ],
+      },
+      runsBySha: { [OLD]: runs.slice(0, 2) },
+    };
+    const afterRegistration = {
+      ...first,
+      checkRunsBySha: { [OLD]: [{ ...passed, id: passedId }, { ...completed, id: pendingId }, late] },
+      runsBySha: { [OLD]: runs },
+    };
+    const snapshots = [first, afterRegistration, afterRegistration, afterRegistration, onHead];
+    const args = ["--interval", "15", "--timeout", "150", "--json", "--check"];
+    const qualified = await watch(snapshots, { config, args: [...args, `${passedName} / ${REVIEW}`] });
+    assert.equal(qualified.code, 9, qualified.out);
+    assert.match(String(parseObject(qualified.out)["reason"]), /timed out after 45 s/);
+    assert.deepEqual(priorReads(qualified), [OLD]);
+
+    const broad = await watch(snapshots, { config, args: [...args, REVIEW] });
+    const polls = prReads(broad);
+    const start = defined(polls[0]).at;
+    observations.push({
+      code: broad.code,
+      at: (defined(polls.at(-1)).at - start) / 1000,
+      prior: broad.calls.flatMap(({ argv, at }) => (argv[1] === priorPath ? [(at - start) / 1000] : [])),
+    });
+  }
+  const ready = { code: 0, at: 60, prior: [0, 15] };
+  assert.deepEqual(observations, [ready, ready]);
+});
+
 await test("a verified stale workflow check caps its unqualified required context but cannot cover another workflow", async () => {
   const name = `CI / ${REVIEW}`;
   const snapshot = {
