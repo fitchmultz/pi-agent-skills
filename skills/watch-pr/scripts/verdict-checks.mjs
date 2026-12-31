@@ -499,6 +499,53 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
 
 /**
  * @param {import("./repo-config.mjs").TextReviewerRule} rule
+ * @param {readonly ReviewText[]} group
+ * @param {string} head
+ * @param {number} elapsedOnHead
+ * @param {boolean} isDraft
+ * @returns {{
+ *   current: ReviewerState | undefined,
+ *   excluded: ReviewerState | undefined,
+ *   status: ReviewerState | undefined,
+ *   fallback: ReviewerState | undefined,
+ * }}
+ */
+function summarizeTextGroup(rule, group, head, elapsedOnHead, isDraft) {
+  /** @type {ReviewerState | undefined} */
+  let rejected;
+  /** @type {ReviewerState | undefined} */
+  let passed;
+  /** @type {ReviewerState | undefined} */
+  let excluded;
+  /** @type {ReviewerState | undefined} */
+  let status;
+  /** @type {ReviewerState | undefined} */
+  let fallback;
+  for (const text of group) {
+    const matched = matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft);
+    if (matched === null) {
+      continue;
+    }
+    if (matched.kind === "current") {
+      if (matched.result.state === "rejected") {
+        rejected ??= matched.result;
+      } else {
+        passed ??= matched.result;
+      }
+    } else if (matched.kind === "excluded") {
+      excluded ??= matched.result;
+    } else {
+      if (matched.kind === "status") {
+        status ??= matched.result;
+      }
+      fallback ??= matched.result;
+    }
+  }
+  return { current: rejected ?? passed, excluded, status, fallback };
+}
+
+/**
+ * @param {import("./repo-config.mjs").TextReviewerRule} rule
  * @param {readonly ReviewText[]} texts
  * @param {string} head
  * @param {number} elapsedOnHead
@@ -507,23 +554,28 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
  */
 function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
   const author = login(rule.author);
-  const entries = texts.filter((text) => text.author === author);
+  const entries = texts
+    .filter((text) => text.author === author)
+    .sort((a, b) => {
+      if (a.at === b.at) {
+        return 0;
+      }
+      return a.at < b.at ? 1 : -1;
+    });
   /** @type {ReviewerState | undefined} */
   let fallback;
   /** @type {ReviewerState | undefined} */
   let status;
-  for (const text of entries) {
-    const matched = matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft);
-    if (matched === null) {
-      continue;
+  for (const group of Map.groupBy(entries, (text) => text.at).values()) {
+    const summary = summarizeTextGroup(rule, group, head, elapsedOnHead, isDraft);
+    status ??= summary.status;
+    if (summary.current !== undefined) {
+      return status ?? summary.current;
     }
-    if (matched.kind === "current" || matched.kind === "excluded") {
-      return status ?? matched.result;
+    if (summary.excluded !== undefined && fallback === undefined && summary.fallback === undefined) {
+      return summary.excluded;
     }
-    if (matched.kind === "status") {
-      status ??= matched.result;
-    }
-    fallback ??= matched.result;
+    fallback ??= summary.fallback;
   }
   return fallback ?? pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft);
 }

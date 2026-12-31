@@ -111,6 +111,110 @@ await test("a newer Greptile in-progress marker takes precedence over an older e
   assert.match(String(parseObject(result.out)["reason"]), /Greptile: review in progress/);
 });
 
+await test("an older Greptile exclusion notice does not mask newer stale or unbound verdicts", async () => {
+  const state = { pullRequest: open(), checkRuns: [check(REVIEW, "success")] };
+  const args = { repo: "acme/app", args: ["--once", "--json"] };
+  const notice = "<!-- greptile-status -->\nIn the excluded authors list.";
+
+  const stale = await watch([{ ...state, comments: [greptileComment(notice, 1), greptileScore(OLD, "2/5", 3)] }], args);
+  assert.equal(stale.code, 5, stale.out);
+  assert.match(String(parseObject(stale.out)["reason"]), /Greptile: 2\/5 on 11a9aa0, not on this commit/);
+  assert.equal(defined(objects(parseObject(stale.out)["reviewers"])[0])["state"], "pending");
+
+  const unbound = await watch(
+    [{ ...state, comments: [greptileComment(notice, 1), greptileScore(null, "2/5", 3)] }],
+    args,
+  );
+  assert.equal(unbound.code, 9, unbound.out);
+  assert.match(String(parseObject(unbound.out)["reason"]), /Greptile: 2\/5, but its text does not name a commit/);
+  assert.equal(defined(objects(parseObject(unbound.out)["reviewers"])[0])["state"], "unknown");
+
+  const currentStillWins = await watch(
+    [
+      {
+        ...state,
+        comments: [greptileScore(HEAD, "5/5", 1), greptileComment(notice, 2), greptileScore(OLD, "2/5", 3)],
+      },
+    ],
+    args,
+  );
+  assert.equal(currentStillWins.code, 0, currentStillWins.out);
+  assert.match(String(defined(objects(parseObject(currentStillWins.out)["reviewers"])[0])["text"]), /5\/5 on abe04d4/);
+
+  const freeformIgnored = await watch(
+    [{ ...state, comments: [greptileComment(notice, 1), greptileComment("Reviewed the pull request overview.", 3)] }],
+    args,
+  );
+  assert.equal(freeformIgnored.code, 0, freeformIgnored.out);
+  assert.equal(defined(objects(parseObject(freeformIgnored.out)["reviewers"])[0])["text"], "skipped (excluded author)");
+
+  const excludedWithThread = await watch(
+    [{ ...state, comments: [greptileComment(notice, 5)], threads: [thread("a", 1, "Fix this")] }],
+    args,
+  );
+  assert.equal(excludedWithThread.code, 3, excludedWithThread.out);
+});
+
+await test("same-timestamp text reviewer ties do not false-pass when evidence conflicts", async () => {
+  const state = { pullRequest: open(), checkRuns: [check(REVIEW, "success")] };
+  const args = { repo: "acme/app", args: ["--once", "--json"] };
+  const notice = greptileComment("<!-- greptile-status -->\nIn the excluded authors list.", 2);
+  const progress = greptileComment("<!-- greptile-status -->\nReview in progress.", 2);
+  const stale = greptileScore(OLD, "2/5", 2);
+  const unbound = greptileScore(null, "2/5", 2);
+  const passed = greptileScore(HEAD, "5/5", 2);
+  const rejected = greptileScore(HEAD, "3/5", 2);
+
+  for (const [first, second, code, pattern] of /** @type {const} */ ([
+    [notice, stale, 5, /2\/5 on 11a9aa0, not on this commit/],
+    [notice, unbound, 9, /2\/5, but its text does not name a commit/],
+    [notice, progress, 5, /review in progress/],
+    [notice, rejected, 8, /3\/5 on abe04d4/],
+    [passed, rejected, 8, /3\/5 on abe04d4/],
+    [passed, progress, 5, /review in progress/],
+  ])) {
+    for (const comments of [
+      [first, second],
+      [second, first],
+    ]) {
+      const result = await watch([{ ...state, comments }], args);
+      assert.equal(result.code, code, result.out);
+      assert.match(String(parseObject(result.out)["reason"]), pattern);
+    }
+  }
+
+  // Issue comments precede PR reviews on same-second ties in reviewTexts; exclusion must not mask a tied review.
+  const tiedReview = await watch(
+    [
+      {
+        ...state,
+        comments: [notice],
+        reviews: [
+          {
+            user: { login: "greptile-apps[bot]" },
+            submitted_at: "2026-12-30T12:02:00Z",
+            commit_id: HEAD,
+            body: "Confidence Score: 2/5",
+            html_url: "https://github.com/acme/app/pull/418#pullrequestreview-1",
+          },
+        ],
+      },
+    ],
+    args,
+  );
+  assert.equal(tiedReview.code, 8, tiedReview.out);
+  assert.match(String(parseObject(tiedReview.out)["reason"]), /2\/5 on abe04d4/);
+
+  for (const comments of [
+    [passed, stale],
+    [stale, passed],
+  ]) {
+    const currentWins = await watch([{ ...state, comments }], args);
+    assert.equal(currentWins.code, 0, currentWins.out);
+    assert.match(String(defined(objects(parseObject(currentWins.out)["reviewers"])[0])["text"]), /5\/5 on abe04d4/);
+  }
+});
+
 await test("a prior reviewer match uses the newest SHA, is read once, and caps the missing-review wait", async () => {
   const snapshot = {
     ...READY,
