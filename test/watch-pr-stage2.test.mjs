@@ -330,6 +330,147 @@ function forcePush(before, after, minute) {
   };
 }
 
+/** @param {number} n */
+const historySha = (n) => n.toString(16).padStart(2, "0").repeat(20);
+
+/** @param {number} forcePushCount */
+function longHistory(forcePushCount) {
+  const commits = Array.from({ length: 9 }, (_, index) => historySha(index + 1));
+  const forcePushes = Array.from({ length: forcePushCount }, (_, index) =>
+    forcePush(historySha(index * 2 + 10), historySha(index * 2 + 11), index + 1),
+  );
+  const restEtags = Object.fromEntries(
+    Array.from({ length: commits.length + forcePushes.length * 2 }, (_, n) => [
+      `repos/fitchmultz/pi/commits/${historySha(n + 1)}/check-runs?per_page=100`,
+      '"empty"',
+    ]),
+  );
+  return { ...READY, commits: [...commits, HEAD], forcePushes, restEtags };
+}
+
+for (const [forcePushes, coldShas, sustainedCalls] of /** @type {const} */ ([
+  [0, 9, 174],
+  [10, 29, 234],
+])) {
+  await test(`missing checks spend at most two warm reads per poll with ${coldShas} prior SHAs`, async () => {
+    const snapshot = longHistory(forcePushes);
+    const result = await watch([snapshot], { args: ["--check", REVIEW, "--timeout", "300"] });
+    assert.equal(result.code, 5, result.out);
+    const [coldCalls, ...warmCalls] = Array.from(Map.groupBy(result.calls, (call) => call.at).values());
+    const cold = priorReads({ calls: defined(coldCalls) });
+    const warm = warmCalls.map((calls) => priorReads({ calls }));
+    assert.equal(result.calls.length, sustainedCalls, `${coldShas} distinct historical SHAs, five-minute watch`);
+    assert.equal(new Set(cold).size, coldShas);
+    assert.equal(coldCalls?.length, 6 + coldShas * 3);
+    assert.equal(warm.length, 15);
+    assert.equal(Math.max(...warm.map((shas) => shas.length)), 2);
+    assert.equal(
+      warmCalls.flat().filter(({ argv }) => argv.includes('If-None-Match: "empty"')).length,
+      warm.flat().length,
+    );
+    const primary = historySha(9);
+    assert.equal(warm.filter((shas) => shas[0] === primary).length, 15);
+    const olderOrder = cold.slice(1);
+    assert.deepEqual(
+      warm.slice(3).flatMap((shas) => shas.slice(1, 2)),
+      [...olderOrder, ...olderOrder].slice(0, 12),
+    );
+  });
+}
+
+await test("long history rotates through every older tip at the slow polling cadence", async () => {
+  const result = await watch([longHistory(10)], {
+    args: ["--check", REVIEW, "--interval", "60", "--timeout", "1800"],
+  });
+  assert.equal(result.code, 5, result.out);
+  const byPoll = Array.from(Map.groupBy(result.calls, (call) => call.at).values(), (calls) => priorReads({ calls }));
+  const [cold, ...warm] = byPoll;
+  const olderOrder = defined(cold).slice(1);
+  assert.equal(olderOrder.length, 28);
+  assert.deepEqual(
+    warm.map((shas) => shas.slice(1)),
+    [...olderOrder, defined(olderOrder[0])].map((sha) => [sha]),
+  );
+});
+
+await test("a cold snapshot prefers the recent commit over the older force-push tip after a regular push", async () => {
+  const immediate = historySha(1);
+  const result = await watch(
+    [
+      {
+        ...READY,
+        commits: [NEXT_HEAD, immediate, HEAD],
+        forcePushes: [forcePush(OLD, NEXT_HEAD, 1)],
+        checkRunsBySha: {
+          [NEXT_HEAD]: [check(REVIEW, "failure")],
+          [immediate]: [check(REVIEW, "success")],
+        },
+      },
+    ],
+    { args: ["--once", "--check", REVIEW], subprocess: true },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.out, /success on 0101010, not on abe04d4/);
+  assert.deepEqual(priorReads(result), [immediate]);
+});
+
+await test("a late older result can supersede terminal stale evidence without re-reading the terminal tip", async () => {
+  const [primary, sooner, later, terminal] = [1, 2, 3, 4].map(historySha);
+  const fallback = defined(terminal);
+  const late = defined(later);
+  const snapshot = {
+    ...READY,
+    commits: [fallback, late, defined(sooner), defined(primary), HEAD],
+    checkRunsBySha: { [fallback]: [check(REVIEW, "success")] },
+  };
+  const result = await watch(
+    [
+      snapshot,
+      snapshot,
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, null)] } },
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, "success")] } },
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, "success")] } },
+      { ...snapshot, checkRuns: [check(REVIEW, "success")] },
+    ],
+    { args: ["--check", REVIEW, "--interval", "60", "--timeout", "320"] },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /success on 0404040, not on abe04d4/);
+  assert.match(result.out, /in_progress on 0303030, not on abe04d4/);
+  assert.match(result.out, /success on 0303030, not on abe04d4/);
+  const byPoll = Array.from(Map.groupBy(result.calls, (call) => call.at).values(), (calls) => priorReads({ calls }));
+  assert.deepEqual(byPoll, [
+    [primary, sooner, late, fallback],
+    [primary, sooner],
+    [primary, late],
+    [primary, sooner],
+    [primary, late],
+    [],
+  ]);
+});
+
+await test("a moved head invalidates a cached predecessor miss before the usual refresh interval", async () => {
+  const result = await watch(
+    [
+      { ...READY, forcePushes: [forcePush(OLD, HEAD, 1)] },
+      {
+        ...READY,
+        pullRequest: open({ headRefOid: NEXT_HEAD }),
+        forcePushes: [forcePush(HEAD, OLD, 2), forcePush(OLD, NEXT_HEAD, 3)],
+        checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+      },
+      {
+        ...READY,
+        pullRequest: open({ headRefOid: NEXT_HEAD }),
+        checkRuns: [check(REVIEW, "success")],
+      },
+    ],
+    { args: ["--check", REVIEW, "--interval", "10", "--timeout", "30"] },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /success on 11a9aa0, not on c123456/);
+});
+
 await test("cold snapshots find a dropped tip with a verified workflow or status after several force pushes", async () => {
   const shas = Array.from({ length: 6 }, (_, id) => String(id + 1).repeat(40));
   const newer = defined(shas.at(-1));
@@ -458,6 +599,25 @@ await test("the selected stale-check deadline honors reviewer config without pre
     });
     assert.equal(result.code, 0, result.out);
     assert.deepEqual(result.sleeps, [60_000, 60_000]);
+  }
+});
+
+await test("selected stale checks honor the longest matching reviewer cap, like normal readiness", async () => {
+  const name = `CI / ${REVIEW}`;
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success", CI_SUITE)] },
+    runsBySha: { [OLD]: [{ ...ciRun("push"), name: "CI" }] },
+  };
+  const config = {
+    "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] },
+    "fitchmultz/pi": { reviewers: [{ name, check: name, timeoutSeconds: 120 }] },
+  };
+  for (const checkArgs of [[], ["--check", name]]) {
+    const result = await watch([snapshot], { config, args: ["--once", "--json", ...checkArgs] });
+    assert.equal(result.code, 5, result.out);
+    assert.equal(parseObject(result.out)["staleCheckTimeoutSeconds"], 120);
   }
 });
 

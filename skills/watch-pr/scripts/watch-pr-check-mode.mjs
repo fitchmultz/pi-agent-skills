@@ -46,7 +46,7 @@ export function assessSelectedChecks({ facts, checks, names, required, stale, re
             ? [staleCheckCap(rule.timeoutSeconds)]
             : [],
         );
-        staleCaps.push(Math.min(staleCheckCap(undefined), ...configured));
+        staleCaps.push(configured.length === 0 ? staleCheckCap(undefined) : Math.max(...configured));
       }
     } else if (entry.checks.some((check) => check.state === "pending")) {
       waiting.push(`${entry.name}: pending on ${head.slice(0, 7)}`);
