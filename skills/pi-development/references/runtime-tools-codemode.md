@@ -12,6 +12,8 @@ Use native `namespace`, `defaultActive`, `exposure`, `prepareLoadout`, output sc
 
 **Selection.** `pi.setActiveTools()` preserves active order, appending additions. Fork `-name` modifiers can suppress automatic activation even on late registration, not revoke access. Official Pi needs `defaultActive: false` for initially inactive tools. See [CLI and SDK selection](runtime-cli-rpc-durable.md#cli-profiles-and-terminal-resume) for precedence, exclusions and reload.
 
+**Model declarations.** On the fork, probe `pi.getModelToolDeclarations()`<!-- fork-only --> after binding, for example in `session_start` or a command. It flushes pending loadout updates and returns prepared names, descriptions, and schemas without handlers, omitting declarations hidden by loadout even when the tools stay active. Distinguish an unavailable API (`undefined`) from an empty loadout (`[]`). This is the current session loadout, not a capture of the provider's final payload. On official Pi, use `pi.getActiveTools()` for active names and `pi.getAllTools()` for registry metadata. In `before_agent_start`, use `systemPromptOptions.selectedTools` minus `hiddenTools` for prompt decisions; don't label the active names or registry metadata as prepared declarations. Source: `FORK.md`.
+
 ### Native file paths
 
 Keep leading `@` and Unicode spaces. `write` uses literal spelling even for new files. `read`, `edit`, `ls`, `grep` and `find` try exact, macOS variants (narrow no-break space before AM/PM, NFD accents, curly apostrophe), then Unicode spaces replaced by plain spaces and variants again. Vary only supplied paths (decoded for `file://`), never cwd/home. Native `edit` reserves all candidates, looks up inside the queue and reports matched spelling in message and patch.

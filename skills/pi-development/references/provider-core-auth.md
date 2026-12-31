@@ -87,6 +87,14 @@ The [OpenAI latest-model guide](https://developers.openai.com/api/docs/guides/la
 
 Both hosts use native deferred `tool_search`, not instruction groups. Native search, provider search and gateway composition differ. Check [native discovery](runtime-tools-codemode.md#native-tools-and-deferred-tool-discovery) before changing exposure or instruction gates: native codemode/deferred tools remain callable when inactive.
 
+### Context accounting for routed chat models
+
+On the fork, set `Model.contextUsageApis`<!-- fork-only --> only for APIs that meter equivalent context. For a reply without a logical accounting identity, a cross-API match requires both APIs in the list and the same provider (`underlyingProvider`<!-- fork-only --> when set) and model ID.
+
+A router that returns native reply identity can set `AssistantMessage.contextModel`<!-- fork-only --> to the logical accounting `{ provider, api, model }`. The stamp must match exactly, with no aliasing or fallback to the native fields. Keep the native `provider`, `api`, and `model` intact. The stamp stays off the provider wire and changes neither recorded usage nor summary or replay eligibility. On official Pi, omit both fork fields and keep the native identities.
+
+For custom meters, the fork provides `matchesContextModel()`<!-- fork-only --> and `canBudgetAssistantReasoning()`<!-- fork-only -->. An identity match does not prove usage still measures the prefix, and counting reasoning does not authorize replay. See [Context meters](lifecycle-compaction-restart.md#context-meters) for safe optional loading and `docs/custom-provider.md#context-accounting-for-routed-chat-models`<!-- fork-only --> for the accounting contract.
+
 ## Shared provider contracts
 
 Inspect the active generated/fetched catalog on both hosts. Do not freeze counts.
