@@ -442,6 +442,6 @@ export async function discoverDepotRun(discovery, org, client) {
     throw new DepotError("Depot returned a workflow without a valid ID");
   }
   target.expectedRepo = repository;
-  target.expectedCommit = depotVerifiedCommit(run) ?? expectedCommit;
+  target.expectedCommit = expectedCommit;
   return { target, name: strOrNull(run["name"]) ?? strOrNull(run["workflow_path"]) ?? "Depot CI" };
 }
