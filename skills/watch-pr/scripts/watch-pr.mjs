@@ -7,6 +7,7 @@ import {
   QueryError,
   createProgressLogger,
   createRateLimitBackoff,
+  formatRateLimit,
   nextPollAt,
   readTogether,
 } from "./gh-client.mjs";
@@ -697,25 +698,45 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const seen = new Set();
   /** @type {string | undefined} */
   let lastQueryError;
-  /** @param {unknown} error @returns {PollStep} */
-  function handlePollError(error) {
+  /**
+   * @param {QueryError} error
+   * @param {import("./gh-client.mjs").RateLimitInfo} limit
+   * @param {number} startedAt
+   * @param {{ once: boolean, timedOut: boolean, timeout: number }} state
+   * @returns {PollStep}
+   */
+  function handleRateLimit(error, limit, startedAt, state) {
+    const now = elapsed();
+    // Errors from the same in-flight batch can extend the throttle, but they
+    // are not consecutive retries and must not multiply the shared backoff.
+    const overlapping = startedAt < shared.notBefore;
+    const decision = overlapping && !once && !state.timedOut ? undefined : shared.rateBackoff.onRateLimit(limit, state);
+    const description = decision?.description ?? formatRateLimit(limit);
+    const retryAt = now + (limit.notBefore - Date.now()) / 1000;
+    const notBefore = decision?.action === "wait" ? Math.max(retryAt, now + decision.waitSeconds) : retryAt;
+    if (!once && notBefore > shared.notBefore) {
+      shared.notBefore = notBefore;
+      shared.rateLimit = { error, description };
+    }
+    if (decision?.action === "abort") {
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
+    }
+    lastQueryError = description;
+    const waitSeconds = Math.max(0, shared.notBefore - now);
+    log(
+      `${description}; ${waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(waitSeconds)} s`}`,
+    );
+    return { done: false, wake: shared.notBefore };
+  }
+
+  /** @param {unknown} error @param {number} startedAt @returns {PollStep} */
+  function handlePollError(error, startedAt) {
     if (!(error instanceof QueryError)) {
       throw error instanceof Error ? error : new Error(String(error));
     }
     const state = { once, timedOut: timedOut(), timeout };
     if (error.rateLimit !== undefined) {
-      const decision = shared.rateBackoff.onRateLimit(error.rateLimit, state);
-      if (decision.action === "abort") {
-        return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
-      }
-      shared.sawRateLimit = true;
-      shared.notBefore = elapsed() + decision.waitSeconds;
-      shared.limitDescription = decision.description;
-      lastQueryError = decision.description;
-      log(
-        `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
-      );
-      return { done: false, wake: shared.notBefore };
+      return handleRateLimit(error, error.rateLimit, startedAt, state);
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
@@ -730,23 +751,23 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     shared,
     deadline: once || timeout === 0 ? Infinity : timeout,
     async poll() {
+      const startedAt = elapsed();
       try {
         const step = await runOnePoll();
         lastQueryError = undefined;
         backoff.reset();
-        if (shared.sawRateLimit) {
-          shared.sawRateLimit = false;
+        if (shared.rateLimit !== undefined && startedAt >= shared.notBefore) {
           shared.rateBackoff.reset();
-          shared.limitDescription = undefined;
+          shared.rateLimit = undefined;
         }
         return step;
       } catch (error) {
-        return handlePollError(error);
+        return handlePollError(error, startedAt);
       }
     },
     onTimeout() {
       const label = `timed out after ${timeout} s`;
-      const failure = lastQueryError ?? (shared.notBefore > elapsed() ? shared.limitDescription : undefined);
+      const failure = lastQueryError ?? (shared.notBefore > elapsed() ? shared.rateLimit?.description : undefined);
       if (failure !== undefined) {
         return queryBlocked(EXIT.timeout, `${label}; ${failure}`);
       }

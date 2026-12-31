@@ -26,7 +26,7 @@ Waits for pull request readiness, merge, or selected checks. The last output is 
   --timeout               give up after this many seconds; defaults to configured timeoutSeconds
                           or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --interval              ${POLL_INTERVAL_HELP}
-  --sha                   wait for this head commit (HEAD or 7 to 40 hex digits; one PR only)
+  --sha                   wait for this head commit (HEAD or 7 to 40 hex digits; one PR unless --once)
   --required-checks-only  treat non-required checks as optional when pending or cancelled
                           (requires branch protection or rulesets to declare required checks)
   --check                 watch only the named check on the PR head (repeatable)
@@ -107,8 +107,8 @@ function parseWatchTargets(values, positionals) {
   if (targets.length === 0) {
     throw new UsageError("name the pull request: a number or a URL");
   }
-  if (targets.length > 1 && values["sha"] !== undefined) {
-    throw new UsageError("--sha can only be used with one pull request");
+  if (targets.length > 1 && values["sha"] !== undefined && values["once"] !== true) {
+    throw new UsageError("--sha with multiple pull requests requires --once");
   }
   return targets;
 }

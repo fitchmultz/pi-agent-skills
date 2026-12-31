@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
 import {
   CI_SUITE,
@@ -322,6 +325,24 @@ await test("watch-pr help shows that several PRs can be watched without --once",
   assert.doesNotMatch(help.out, /^\s+watch-pr\.mjs --once/m);
 });
 
+await test("multi-PR --once applies the same requested SHA in text and JSON snapshots", async () => {
+  const older = open({ headRefOid: OLD });
+  const merged = open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" });
+  const polls = [{ pullRequest: older }, { pullRequest: merged }];
+  const args = ["419", "--once", "--sha", HEAD.slice(0, 7).toUpperCase()];
+  const text = await watch(polls, { config: null, args });
+  assert.equal(text.code, 5, text.err + text.out);
+  assert.match(text.out, /pull\/418 +BLOCKED:.*\nhttps:\/\/github\.com\/fitchmultz\/pi\/pull\/419 +MERGED/);
+  const json = await watch(polls, { config: null, args: [...args, "--json"] });
+  assert.equal(json.code, 5, json.err + json.out);
+  const [waiting, settled] = objects(JSON.parse(json.out));
+  assert.equal(defined(waiting)["pr"], older.url);
+  assert.equal(defined(waiting)["expectedHead"], HEAD.slice(0, 7));
+  assert.equal(defined(waiting)["head"], OLD);
+  assert.equal(defined(settled)["pr"], merged.url);
+  assert.equal(defined(settled)["verdict"], "MERGED");
+});
+
 await test("--until merged waits at readiness, preserves snapshots, and returns the actual merge metadata", async () => {
   const once = await watch([READY], { config: null, args: ["--once", "--json", "--until", "MeRgEd"] });
   assert.equal(once.code, 5, once.out);
@@ -434,17 +455,60 @@ await test("the multi-PR barrier keeps each settled result and waits for all rem
   ]);
 });
 
-await test("an independent GitHub host polls and reaches its deadline while another host's poll is in flight", async (t) => {
+await test("a slow same-host CLI read does not consume another PR's real one-second deadline", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-barrier-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cli = join(temp, "gh");
+  writeFileSync(
+    cli,
+    `#!${process.execPath}
+const { setTimeout } = require("node:timers/promises");
+async function main() {
+  if (process.argv[2] === "auth") {
+    process.exitCode = 1;
+    return;
+  }
+  if (process.argv.includes("number=418")) {
+    await setTimeout(1150);
+    console.error("gh: Bad Gateway (HTTP 502)");
+    process.exitCode = 1;
+    return;
+  }
+  if (!process.argv.includes("number=419")) throw new Error("unexpected query");
+  const pullRequest = ${JSON.stringify(open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }))};
+  console.log("HTTP/2.0 200 OK\\n\\n" + JSON.stringify({ data: { repository: { pullRequest } } }));
+}
+void main();
+`,
+    { mode: 0o755 },
+  );
+  const config = join(temp, "watch-pr.json");
+  writeFileSync(config, JSON.stringify({ "*": { gh: cli } }));
+  const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-pr.mjs", import.meta.url));
+  const run = promisify(execFile);
+  const opts = { env: { ...process.env, WATCH_PR_CONFIG: config, GH_HOST: "GITHUB.COM" }, timeout: 5000 };
+  const args = ["--repo", "fitchmultz/pi", "--timeout", "1"];
+  const single = await run(process.execPath, [script, "419", ...args], opts);
+  assert.match(single.stdout, /^MERGED/m);
+  await assert.rejects(run(process.execPath, [script, "418", "419", ...args], opts), {
+    code: 5,
+    stdout: /pull\/418 +BLOCKED: timed out after 1 s.*\nhttps:\/\/github\.com\/fitchmultz\/pi\/pull\/419 +MERGED/,
+  });
+});
+
+await test("a same-host PR reaches its deadline while its sibling's poll remains in flight", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-groups-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   /** @type {string[]} */
   const events = [];
   /** @type {PromiseWithResolvers<void>} */
   const independentTimeout = Promise.withResolvers();
+  /** @type {import("../skills/watch-pr/scripts/watch-pr-multi.mjs").SharedWatchClient[]} */
+  const clients = [];
   const prs = [
-    { owner: "acme", repo: "app", number: 1, host: "github.com" },
-    { owner: "acme", repo: "app", number: 2, host: "github.example.test" },
-    { owner: "acme", repo: "app", number: 3, host: "github.com" },
+    { owner: "acme", repo: "app", number: 1 },
+    { owner: "acme", repo: "app", number: 2, host: "github.com" },
+    { owner: "acme", repo: "app", number: 3, host: "github.example.test" },
   ];
   const options = {
     prs,
@@ -460,8 +524,9 @@ await test("an independent GitHub host polls and reaches its deadline while anot
   const result = await runWithHarness(() =>
     watchPullRequests(
       options,
-      { WATCH_PR_CONFIG: join(temp, "watch-pr.json") },
+      { WATCH_PR_CONFIG: join(temp, "watch-pr.json"), GH_HOST: "GITHUB.COM" },
       ({ owner, repo, host, number }, _options, { shared }) => {
+        clients.push(shared);
         const pr = `https://${host ?? "github.com"}/${owner}/${repo}/pull/${String(number)}`;
         return {
           shared,
@@ -469,8 +534,13 @@ await test("an independent GitHub host polls and reaches its deadline while anot
           async poll() {
             events.push(`poll ${String(number)}`);
             if (number === 1) {
-              // Yield one event-loop turn so a broken serial barrier fails without hanging.
-              await Promise.race([independentTimeout.promise, nextTurn()]);
+              // The real-time fallback ensures a broken serial barrier fails without hanging.
+              const controller = new AbortController();
+              try {
+                await Promise.race([independentTimeout.promise, delay(100, undefined, { signal: controller.signal })]);
+              } finally {
+                controller.abort();
+              }
               events.push("finish 1");
             }
             return number === 2
@@ -486,7 +556,9 @@ await test("an independent GitHub host polls and reaches its deadline while anot
       },
     ),
   );
-  assert.deepEqual(events, ["poll 1", "poll 2", "timeout 2", "finish 1", "poll 3"]);
+  assert.equal(clients[0], clients[1]);
+  assert.notEqual(clients[0], clients[2]);
+  assert.deepEqual(events, ["poll 1", "poll 2", "poll 3", "timeout 2", "finish 1"]);
   assert.equal(result.code, 5);
   assert.deepEqual(result.sleeps, [1000]);
   assert.match(result.stdout, /pull\/1 +READY\n.*pull\/2 +BLOCKED: timed out\n.*pull\/3 +READY/);
@@ -499,7 +571,7 @@ await test("the barrier honors a reviewer deadline without polling a different P
   const result = await watch(
     [
       stillReviewing,
-      { pullRequest: other, checkRuns: [check("CI", null)] },
+      { pullRequest: other, checkRuns: stillReviewing.checkRuns },
       stillReviewing,
       { pullRequest: { ...other, state: "MERGED" } },
     ],
@@ -531,19 +603,13 @@ await test("multi-PR timeout preserves a settled result and shared rate limits d
   );
   assert.deepEqual(timeout.sleeps, [5000]);
 
-  const limited = {
-    pullRequest: READY.pullRequest,
-    fail: {
-      query: "commits(last:10)",
-      status: 403,
-      headers: { "Retry-After": "40" },
-      stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
-      body: { message: "You have exceeded a secondary rate limit." },
-    },
-  };
+  const limited = { pullRequest: READY.pullRequest, fail: secondaryLimit("40") };
   const other = open({ url: "https://github.com/acme/app/pull/420", state: "CLOSED" });
   const recovered = await watch(
-    { "gh-personal": [limited, MERGED, merged], "gh-work": [{ pullRequest: other }] },
+    {
+      "gh-personal": [limited, { ...pending, pullRequest: open({ url: merged.pullRequest.url }) }, MERGED, merged],
+      "gh-work": [{ pullRequest: other }],
+    },
     {
       config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
       args: ["419", defined(other.url), "--timeout", "100"],
@@ -553,37 +619,78 @@ await test("multi-PR timeout preserves a settled result and shared rate limits d
   const calls = prReads(recovered);
   assert.deepEqual(
     calls.map(({ number }) => number),
-    ["418", "420", "418", "419"],
+    ["418", "419", "420", "418", "419"],
   );
   assert.equal(defined(calls[1]).at, defined(calls[0]).at);
+  assert.equal(defined(calls[2]).at, defined(calls[0]).at);
   assert.equal(defined(calls[3]).at - defined(calls[0]).at, 40_000);
+  assert.equal(defined(calls[4]).at - defined(calls[0]).at, 40_000);
+  assert.equal(
+    recovered.calls.filter(({ program, at }) => program === "gh-personal" && at < defined(calls[3]).at).length,
+    2,
+    "only the two initial reads were sent before Retry-After expired",
+  );
   assert.deepEqual(recovered.sleeps, [40_000]);
 });
 
-await test("a different PR resets the shared backoff when the rate-limited PR times out", async () => {
-  const b = open({ url: "https://github.com/acme/app/pull/419", state: "MERGED" });
-  const c = open({ url: "https://github.com/acme/app/pull/420", state: "MERGED" });
-  /** @param {string} seconds */
-  const failure = (seconds) => ({
+/** @param {string} seconds */
+function secondaryLimit(seconds) {
+  return {
     query: "commits(last:10)",
     status: 403,
     headers: { "Retry-After": seconds },
     stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
     body: { message: "You have exceeded a secondary rate limit." },
-  });
+  };
+}
+
+await test("a successful poll after cooldown resets the shared backoff even when the rate-limited PR times out", async () => {
+  const other = open({ url: "https://github.com/acme/app/pull/419" });
+  const pending = { pullRequest: other, checkRuns: [check("CI", null)] };
+  const merged = { pullRequest: { ...other, state: "MERGED" } };
   const result = await watch(
     [
-      { pullRequest: READY.pullRequest, fail: failure("40") },
-      { pullRequest: b },
-      { pullRequest: c, fail: failure("1") },
-      { pullRequest: c },
+      { pullRequest: READY.pullRequest, fail: secondaryLimit("40") },
+      pending,
+      pending,
+      { ...merged, fail: secondaryLimit("1") },
+      merged,
     ],
     {
       config: { "*": { timeoutSeconds: 60 }, "fitchmultz/pi": { timeoutSeconds: 5 } },
-      args: [defined(b.url), defined(c.url)],
+      args: [defined(other.url)],
     },
   );
   assert.equal(result.code, 5, result.out);
-  assert.match(result.out, /2\/3 pull requests passed/);
-  assert.deepEqual(result.sleeps, [5000, 35_000, 1000]);
+  assert.match(result.out, /1\/2 pull requests passed/);
+  assert.deepEqual(result.sleeps, [5000, 35_000, 15_000, 1000]);
+});
+
+await test("an already in-flight success cannot reset a newer shared rate limit", async () => {
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
+  const result = await watch(
+    [{ ...MERGED, fail: secondaryLimit("40") }, merged, { ...MERGED, fail: secondaryLimit("1") }, MERGED],
+    { config: null, args: ["419", "--timeout", "125"] },
+  );
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.deepEqual(result.sleeps, [40_000, 80_000]);
+  assert.deepEqual(
+    prReads(result).map(({ number }) => number),
+    ["418", "419", "418", "418"],
+  );
+});
+
+await test("overlapping rate limits honor the latest Retry-After without multiplying the backoff", async () => {
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
+  for (const [first, second] of /** @type {const} */ ([
+    ["10", "40"],
+    ["40", "10"],
+  ])) {
+    const result = await watch(
+      [{ ...MERGED, fail: secondaryLimit(first) }, { ...merged, fail: secondaryLimit(second) }, MERGED, merged],
+      { config: null, args: ["419", "--timeout", "45"] },
+    );
+    assert.equal(result.code, 0, result.err + result.out);
+    assert.deepEqual(result.sleeps, [40_000]);
+  }
 });

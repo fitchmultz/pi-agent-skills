@@ -7,7 +7,7 @@ import * as realChildProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
 import { PassThrough } from "node:stream";
-import { setTimeout as realDelay } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as realDelay } from "node:timers/promises";
 import { format, promisify } from "node:util";
 
 /**
@@ -26,6 +26,7 @@ import { format, promisify } from "node:util";
  *   baseDateMs: number,
  *   offsetMs: number,
  *   sleeps: number[],
+ *   readyCliCallbacks: number,
  *   cliHandler: MockCliHandler | null,
  *   stdout: string,
  *   stderr: string,
@@ -132,12 +133,20 @@ console.error = (/** @type {unknown[]} */ ...parts) => {
  * @template [T=void]
  * @param {number | undefined} ms
  * @param {T} [value]
+ * @param {import("node:timers").TimerOptions} [options]
  * @returns {Promise<T | undefined>}
  */
-async function hookedSetTimeout(ms, value) {
+async function hookedSetTimeout(ms, value, options) {
   const store = harnessStorage.getStore();
   if (!store || !store.fastClock) {
-    return realDelay(ms, value);
+    return realDelay(ms, value, options);
+  }
+  // A cancellable watcher wake must allow already queued mock CLI responses to finish first.
+  const signal = options?.signal;
+  if (signal !== undefined) {
+    do {
+      await nextTurn(undefined, { signal });
+    } while (store.readyCliCallbacks > 0);
   }
   const parsed = Number(ms);
   const delta = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -160,8 +169,9 @@ function isRecord(value) {
  * @param {Record<string, unknown>} [options]
  */
 function hookedSpawn(command, args = [], options = {}) {
-  const handler = harnessStorage.getStore()?.cliHandler;
-  if (!handler || !handler.accept(command, args, options)) {
+  const current = harnessStorage.getStore();
+  const handler = current?.cliHandler;
+  if (!current || !handler || !handler.accept(command, args, options)) {
     return realChildProcess.spawn(command, args, options);
   }
 
@@ -195,6 +205,15 @@ function hookedSpawn(command, args = [], options = {}) {
     signal.addEventListener("abort", onAbort, { once: true });
   }
 
+  /** @param {() => void} callback */
+  const finish = (callback) => {
+    current.readyCliCallbacks++;
+    setImmediate(() => {
+      current.readyCliCallbacks--;
+      callback();
+    });
+  };
+
   const runChild = async () => {
     /** @type {string | undefined} */
     let stdinText;
@@ -223,7 +242,7 @@ function hookedSpawn(command, args = [], options = {}) {
       stderrStream.write(stderr);
     }
     stderrStream.end();
-    setImmediate(() => {
+    finish(() => {
       child.emit("close", code);
     });
   };
@@ -232,7 +251,7 @@ function hookedSpawn(command, args = [], options = {}) {
       return;
     }
     settled = true;
-    setImmediate(() => {
+    finish(() => {
       child.emit("error", error);
     });
   });
@@ -396,6 +415,7 @@ export async function runWithHarness(fn, { fastClock = true, cliHandler = null }
     baseDateMs: origDateNow(),
     offsetMs: 0,
     sleeps: [],
+    readyCliCallbacks: 0,
     cliHandler,
     stdout: "",
     stderr: "",
