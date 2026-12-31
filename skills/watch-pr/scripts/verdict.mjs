@@ -385,7 +385,7 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
         // A required context may omit the workflow. Use the verified check's real name and workflow to link it.
         return stale === undefined
           ? matchesReviewerCheckName({ name, workflow: null }, ruleCheck, facts.baseRef)
-          : matchesCheckName(stale.check, names);
+          : stale.checks.some((check) => matchesCheckName(check, names));
       }),
     };
   };

@@ -190,9 +190,10 @@ export function createPriorCheckReader(github, pr, cache, elapsed) {
             }
           }
           for (const name of missing) {
-            const check = matchingVerifiedChecks(priorChecks, name, baseRef, required)[0];
+            const [check, ...otherMatches] = matchingVerifiedChecks(priorChecks, name, baseRef, required);
             if (check !== undefined) {
-              matches.set(name, { head: sha, check });
+              // ID order picks the display result, not which verified sources count.
+              matches.set(name, { head: sha, checks: [check, ...otherMatches] });
               missing.delete(name);
             }
           }

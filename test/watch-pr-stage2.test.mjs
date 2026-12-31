@@ -719,6 +719,72 @@ await test("selected stale checks honor the longest matching reviewer cap, like 
   }
 });
 
+await test("stale reviewer deadlines use all verified workflow identities, regardless of check ID", async () => {
+  const fast = { name: "Fast", check: `Fast / ${REVIEW}`, timeoutSeconds: 45 };
+  const slow = { name: "Slow", check: `Slow / ${REVIEW}`, timeoutSeconds: 120 };
+  const fastRun = { ...ciRun("push"), name: fast.name };
+  const slowRun = {
+    ...ciRun("push"),
+    name: slow.name,
+    id: fastRun.id + 1,
+    path: ".github/workflows/slow.yml",
+    check_suite_id: fastRun.check_suite_id + 1,
+  };
+  const runs = [fastRun, slowRun];
+  const fastCheck = check(REVIEW, "success", fastRun.check_suite_id);
+  const slowCheck = check(REVIEW, "success", slowRun.check_suite_id);
+  const config = { "*": { reviewers: [fast, slow] } };
+  const settled = { ...READY, checkRuns: [fastCheck, slowCheck], runs };
+
+  for (const [fastId, slowId] of /** @type {const} */ ([
+    [20, 10],
+    [10, 20],
+  ])) {
+    const stale = {
+      ...READY,
+      forcePushes: [forcePush(OLD, HEAD, 1)],
+      checkRunsBySha: {
+        [OLD]: [
+          { ...fastCheck, id: fastId },
+          { ...slowCheck, id: slowId },
+        ],
+      },
+      runsBySha: { [OLD]: runs },
+    };
+    const broad = await watch([stale, stale, stale, settled], {
+      config,
+      args: ["--check", REVIEW, "--json", "--interval", "30", "--timeout", "180"],
+    });
+    assert.equal(broad.code, 0, broad.out);
+    assert.deepEqual(broad.sleeps, [30_000, 30_000, 30_000]);
+    assert.deepEqual(priorReads(broad), [OLD]);
+
+    const required = {
+      ...stale,
+      branch: { protection: { required_status_checks: { contexts: [slow.check] } } },
+    };
+    const unverified = {
+      ...stale,
+      runsBySha: { [OLD]: [fastRun, { ...slowRun, event: "pull_request", pull_requests: [] }] },
+      runDetails: { [slowRun.id]: { pull_requests: [] } },
+    };
+    for (const [snapshot, reviewers, selector, cap] of /** @type {const} */ ([
+      [stale, [fast, slow], REVIEW, 120],
+      [stale, [fast, slow], fast.check, 45],
+      [stale, [fast], REVIEW, 300],
+      [unverified, [fast], REVIEW, 45],
+      [required, [{ name: REVIEW, check: REVIEW, timeoutSeconds: 120 }], null, 120],
+    ])) {
+      const once = await watch([snapshot], {
+        config: { "*": { reviewers } },
+        args: ["--once", "--json", ...(selector === null ? [] : ["--check", selector])],
+      });
+      assert.equal(once.code, 5, once.out);
+      assert.equal(parseObject(once.out)["staleCheckTimeoutSeconds"], cap);
+    }
+  }
+});
+
 await test("a verified stale workflow check caps its unqualified required context but cannot cover another workflow", async () => {
   const name = `CI / ${REVIEW}`;
   const snapshot = {

@@ -192,6 +192,67 @@ await test("GitHub discovery searches beyond the first 100 results when no earli
   assert.match(result.stdout, /matched Deploy \(run 200\)/);
 });
 
+await test("GitHub filename fallback does not settle on an alias before searching for the file", async (t) => {
+  const list = `${ACTIONS}/runs?per_page=100&branch=main`;
+  const native = `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&branch=main`;
+  const alias = workflow(300, { name: "deploy.yml", path: ".github/workflows/preview.yml@main" });
+  const prod = workflow(200, { name: "Prod" });
+  /** @param {number} firstId */
+  const filler = (firstId) =>
+    Array.from({ length: 99 }, (_, index) =>
+      workflow(firstId - index, { name: "Unrelated", path: ".github/workflows/ci.yml@main" }),
+    );
+  for (const [scenario, expected, expectedLists] of /** @type {const} */ ([
+    ["file on next page", prod, [native, list, `${list}&page=2`]],
+    ["alias only", alias, [native, list, `${list}&page=2`]],
+    ["later page error", null, [native, list, `${list}&page=2`]],
+    ["ordinary name", alias, [list]],
+  ])) {
+    await t.test(scenario, async () => {
+      const selector = scenario === "ordinary name" ? "Preview runs" : "deploy.yml";
+      const first = selector === alias.name ? alias : { ...alias, name: selector };
+      const result = await watch(["--branch", "main", "--workflow", selector, "--once"], (program, argv) => {
+        assert.equal(program, "gh");
+        switch (argv[1] ?? "") {
+          case native:
+            return gitHubError(404, "Not Found");
+          case list:
+            return gitHubJson({
+              total_count: scenario === "file on next page" ? 201 : 101,
+              workflow_runs: [first, ...filler(299)],
+            });
+          case `${list}&page=2`:
+            if (scenario === "later page error") {
+              return gitHubError(429, "Too Many Requests");
+            }
+            return scenario === "file on next page"
+              ? gitHubJson({ total_count: 201, workflow_runs: [prod, ...filler(199)] })
+              : gitHubJson({ total_count: 101, workflow_runs: [{ ...alias, id: 200 }] });
+          case `${ACTIONS}/runs/200`:
+            return gitHubJson(prod);
+          case `${ACTIONS}/runs/300`:
+            return gitHubJson(first);
+          case `${ACTIONS}/runs/200/jobs?per_page=100`:
+          case `${ACTIONS}/runs/300/jobs?per_page=100`:
+            return gitHubJson({ jobs: [] });
+          default:
+            assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+        }
+      });
+      assert.equal(result.code, expected === null ? 7 : 0, result.stdout + result.stderr);
+      if (expected === null) {
+        assert.match(result.stdout, /GitHub secondary rate limit/);
+      } else {
+        assert.ok(result.stdout.includes(`PASSED\nrun: ${expected.html_url}\n`), result.stdout);
+      }
+      assert.deepEqual(
+        result.calls.map(({ argv }) => argv[1]).filter((path) => path?.includes("/runs?") === true),
+        expectedLists,
+      );
+    });
+  }
+});
+
 await test("an existing GitHub workflow with no runs stays pending despite a successful same-named alias", async () => {
   const alias = workflow(200, { name: "deploy.yml", path: ".github/workflows/other.yml" });
   const result = await watch(["--commit", HEAD, "--workflow", "deploy.yml", "--once"], (_program, argv) => {
@@ -241,32 +302,78 @@ await test("GitHub file selectors use native filtering while YAML-like display a
   }
 });
 
-await test("a qualified GitHub workflow path never matches another file's display name after a native 404", async () => {
-  const path = ".github/workflows/deploy.yml";
-  const alias = workflow(200, { name: path, path: ".github/workflows/preview.yml@main" });
-  const exact = workflow(201);
-  for (const found of [false, true]) {
-    const result = await watch(["--commit", HEAD, "--workflow", path, "--once"], (_program, argv) => {
-      switch (argv[1] ?? "") {
-        case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`:
-          return gitHubError(404, "Not Found");
-        case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
-          return gitHubJson({ workflow_runs: found ? [alias, exact] : [alias] });
-        case `${ACTIONS}/runs/200`:
-          return gitHubJson(alias);
-        case `${ACTIONS}/runs/201`:
-          return gitHubJson(exact);
-        case `${ACTIONS}/runs/200/jobs?per_page=100`:
-        case `${ACTIONS}/runs/201/jobs?per_page=100`:
-          return gitHubJson({ jobs: [] });
-        default:
-          assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
-      }
-    });
-    assert.equal(result.code, found ? 0 : 8, result.stdout + result.stderr);
-    assert.ok(result.calls.every(({ argv }) => argv[1]?.startsWith(`${ACTIONS}/runs/200`) !== true));
-    if (found) {
-      assert.match(result.stdout, /^PASSED\nrun: .*\/actions\/runs\/201$/m);
+await test("workflow discovery prefers files to display aliases on both providers", async (t) => {
+  for (const provider of ["gh", "depot"]) {
+    const isDepot = provider === "depot";
+    const root = isDepot ? ".depot/workflows" : ".github/workflows";
+    const otherRoot = isDepot ? ".github/workflows" : ".depot/workflows";
+    for (const [selector, includeFile, expectedId] of /** @type {const} */ ([
+      [`${root}/deploy.yml`, false, null],
+      [`${root}/deploy.yml`, true, 201],
+      ["workflows/deploy.yml", false, null],
+      ["workflows/deploy.yml", true, 201],
+      [`${otherRoot}/deploy.yml`, true, null],
+      ["deploy.yml", false, 200],
+      ["deploy.yml", true, 201],
+      ["Release/Train.yml", true, 200],
+    ])) {
+      await t.test(`${provider}: ${selector}${includeFile ? " with file" : " with alias only"}`, async () => {
+        const candidates = [
+          { id: 200, name: selector, path: `${root}/preview.yml`, created_at: "2026-12-30T14:00:00Z" },
+          ...(includeFile
+            ? [{ id: 201, name: "Deploy", path: `${root}/deploy.yml`, created_at: "2026-12-30T13:00:00Z" }]
+            : []),
+        ];
+        const runs = candidates.map((entry) => workflow(entry.id, { ...entry, path: `${entry.path}@main` }));
+        const depotWorkflows = candidates.map(({ id, name, path, created_at }) => ({
+          workflow_id: String(id),
+          name,
+          workflow_path: path,
+          created_at,
+          status: "finished",
+          jobs: [],
+        }));
+        const org = isDepot ? ["--org", "team"] : [];
+        const result = await watch(["--commit", HEAD, "--workflow", selector, "--once", ...org], (program, argv) => {
+          assert.equal(program, provider);
+          if (isDepot) {
+            if (argv[2] === "list") {
+              assert.ok(!argv.includes("--name"));
+              return json(depotWorkflows);
+            }
+            if (argv[2] === "show") {
+              return json({
+                run: { run_id: "run-123", repo: `gh/${REPO}`, head_sha: HEAD },
+                workflow: depotWorkflows.find((entry) => entry.workflow_id === argv[3]),
+              });
+            }
+            assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
+            return json({ run_id: "run-123", status: "finished", workflows: depotWorkflows });
+          }
+          switch (argv[1] ?? "") {
+            case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`:
+              assert.ok(![`${otherRoot}/deploy.yml`, "Release/Train.yml"].includes(selector));
+              return gitHubError(404, "Not Found");
+            case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+              return gitHubJson({ workflow_runs: runs });
+            case `${ACTIONS}/runs/200`:
+            case `${ACTIONS}/runs/201`:
+              return gitHubJson(runs.find((run) => String(run.id) === argv[1]?.split("/").at(-1)));
+            case `${ACTIONS}/runs/200/jobs?per_page=100`:
+            case `${ACTIONS}/runs/201/jobs?per_page=100`:
+              return gitHubJson({ jobs: [] });
+            default:
+              assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+          }
+        });
+        assert.equal(result.code, expectedId === null ? 8 : 0, result.stdout + result.stderr);
+        if (expectedId === null) {
+          assert.match(result.stdout, /^PENDING: waiting for workflow run /m);
+        } else {
+          const url = isDepot ? "https://depot.dev/orgs/team/workflows" : `https://github.com/${REPO}/actions/runs`;
+          assert.ok(result.stdout.includes(`PASSED\nrun: ${url}/${expectedId}\n`), result.stdout);
+        }
+      });
     }
   }
 });

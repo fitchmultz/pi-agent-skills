@@ -21,7 +21,6 @@ import {
   parseCombinedStatuses,
   parseComparisonResult,
   parseForcePushes,
-  parseMergeQueue,
   parseRecentCommits,
   parseWorkflowRuns,
   pullRequestNode,
@@ -52,12 +51,8 @@ export { runMatchesPrEvent };
  * @typedef {import("./github-parse.mjs").RawCheckRun} RawCheckRun
  * @typedef {DiffIdentity & {
  *   url: string,
- *   isDraft: boolean,
  *   mergedAt: string | null,
  *   mergeCommit: string | null,
- *   mergeQueue: MergeQueueInfo | null,
- *   mergeState: string,
- *   reviewDecision: string | null,
  *   author: string | null,
  *   changedFilesCount: number | null,
  *   recentCommits: readonly string[],
@@ -83,7 +78,9 @@ export { runMatchesPrEvent };
 
 const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
 // A PR's baseRefOid can lag behind the branch used to build its test merge.
-const DIFF = `headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRef{target{oid}}`;
+const PR_IDENTITY = `headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRef{target{oid}} state`;
+const MERGE_READINESS = `mergeable isDraft mergeStateStatus reviewDecision
+    mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
 const HEAD_HISTORY = `commits(last:10){nodes{commit{oid}}}
@@ -93,12 +90,11 @@ const HEAD_HISTORY = `commits(last:10){nodes{commit{oid}}}
 /** @param {boolean} workflowRefs */
 const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
-    url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
+    ${PR_IDENTITY} ${MERGE_READINESS} ${workflowRefs ? `${POTENTIAL_MERGE} changedFiles` : ""}
+    url mergedAt
     author{__typename login}
     mergeCommit{oid}
     ${HEAD_HISTORY}
-    mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
     comments(last:100){
       pageInfo{hasPreviousPage}
       nodes{
@@ -136,17 +132,17 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
 }`;
 const CHECK_WATCH_PR = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
-    ${DIFF} url state mergedAt mergeCommit{oid}
+    ${PR_IDENTITY} url mergedAt mergeCommit{oid}
     ${HEAD_HISTORY}
   }}
 }`;
 const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
   repository(owner:$owner,name:$repo){object(oid:$oid){... on Commit{oid}}}
 }`;
-/** @param {boolean} workflowRefs */
-const diffIdentityQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!){
+/** @param {boolean} workflowRefs @param {boolean} mergeReadiness */
+const diffIdentityQuery = (workflowRefs, mergeReadiness) => `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
-    ${DIFF} state mergeable isDraft mergeStateStatus reviewDecision ${workflowRefs ? POTENTIAL_MERGE : ""}
+    ${PR_IDENTITY} ${mergeReadiness ? MERGE_READINESS : ""} ${workflowRefs ? POTENTIAL_MERGE : ""}
   }}
 }`;
 const MERGE_REF = `query($owner:String!,$repo:String!,$expression:String!){
@@ -393,12 +389,8 @@ export function createGitHub(executableOrClient, options) {
       return {
         ...extractRevisions(lastPage, pr, workflowRefs),
         url: strOrNull(last["url"]) ?? "",
-        isDraft: last["isDraft"] === true,
         mergedAt: strOrNull(last["mergedAt"]),
         mergeCommit: strOrNull(nestedRecord(last, ["mergeCommit"])?.["oid"]),
-        mergeQueue: parseMergeQueue(last["mergeQueueEntry"]),
-        mergeState: strOrNull(last["mergeStateStatus"]) ?? "",
-        reviewDecision: strOrNull(last["reviewDecision"]) ?? null,
         author: prAuthor,
         changedFilesCount: numOrNull(last["changedFiles"]),
         recentCommits: parseRecentCommits(last["commits"], head),
@@ -412,11 +404,12 @@ export function createGitHub(executableOrClient, options) {
 
     /**
      * @param {PrTarget} pr
-     * @param {{ workflowRefs?: boolean | undefined }} [options]
+     * @param {{ workflowRefs?: boolean | undefined, mergeReadiness?: boolean | undefined }} [options]
      * @returns {Promise<DiffIdentity>}
      */
-    async diffIdentity(pr, { workflowRefs = false } = {}) {
-      const current = extractRevisions(await client.graphql(diffIdentityQuery(workflowRefs), pr), pr, workflowRefs);
+    async diffIdentity(pr, { workflowRefs = false, mergeReadiness = workflowRefs } = {}) {
+      const page = await client.graphql(diffIdentityQuery(workflowRefs, mergeReadiness), pr);
+      const current = extractRevisions(page, pr, workflowRefs);
       if (workflowRefs) {
         await resolveWorkflowRefs(pr, current, pr.number);
       }

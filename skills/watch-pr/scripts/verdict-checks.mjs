@@ -44,7 +44,7 @@ import { classifyWorkflow } from "./triggers.mjs";
  *   elapsedSeconds?: number | undefined,
  *   staleHead?: string | undefined,
  * }} ReviewerState
- * @typedef {{ head: string, check: CheckItem }} StaleCheck
+ * @typedef {{ head: string, checks: readonly [CheckItem, ...CheckItem[]] }} StaleCheck
  * @typedef {{
  *   head: string,
  *   baseRef?: string | null | undefined,
@@ -196,7 +196,8 @@ export function matchingVerifiedChecks(checks, name, baseRef, required) {
  * @returns {string}
  */
 export function staleCheckText(stale, head) {
-  return `${stale.check.detail ?? stale.check.state} on ${short(stale.head)}, not on ${short(head)}`;
+  const [representative] = stale.checks;
+  return `${representative.detail ?? representative.state} on ${short(stale.head)}, not on ${short(head)}`;
 }
 
 /**

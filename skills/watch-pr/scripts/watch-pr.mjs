@@ -80,28 +80,43 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
 
 /**
  * @param {DiffIdentity} current
- * @param {PrFacts} facts
+ * @param {DiffIdentity} facts
  * @returns {string | null}
  */
-function changedIdentityReason(current, facts) {
+function changedCheckScopeReason(current, facts) {
   if (current.state !== facts.state) {
     return "PR state changed during the read";
   }
+  if (
+    current.headRef !== facts.headRef ||
+    current.headRepository?.toLowerCase() !== facts.headRepository?.toLowerCase()
+  ) {
+    return "PR head scope changed during the read";
+  }
+  return current.baseRef !== facts.baseRef ? "PR base changed during the read" : null;
+}
+
+/**
+ * @param {DiffIdentity} current
+ * @param {DiffIdentity} facts
+ * @returns {string | null}
+ */
+function changedMergeReadinessReason(current, facts) {
   if (current.isDraft !== facts.isDraft) {
     return "PR draft state changed during the read";
   }
-  if (current.mergeState !== facts.mergeState) {
+  if (current.mergeable !== facts.mergeable || current.mergeState !== facts.mergeState) {
     return "PR merge state changed during the read";
   }
-  if (current.reviewDecision !== undefined && current.reviewDecision !== facts.reviewDecision) {
+  if (current.reviewDecision !== facts.reviewDecision) {
     return "PR review decision changed during the read";
   }
-  if (
-    current.baseRef !== facts.baseRef ||
-    current.baseHead !== facts.baseHead ||
-    current.baseSnapshot !== facts.baseSnapshot
-  ) {
+  if (current.baseHead !== facts.baseHead || current.baseSnapshot !== facts.baseSnapshot) {
     return "PR base changed during the read";
+  }
+  // An observed queue entry already prevents READY; position and ETA are not readiness inputs.
+  if ((current.mergeQueue === null) !== (facts.mergeQueue === null)) {
+    return "PR merge queue changed during the read";
   }
   return null;
 }
@@ -137,41 +152,24 @@ function cachedRead(cache, key, read) {
 
 /**
  * @param {{
- *   activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null,
  *   facts: PrFacts,
+ *   ejectedMergeQueue: MergeQueueInfo | null,
  *   github: ReturnType<typeof createGitHub>,
  *   pr: PrTarget,
  * }} input
- * @returns {{
- *   activeMergeQueue: (MergeQueueInfo & { prHead: string }) | null,
- *   ejectedMergeQueue: (MergeQueueInfo & { prHead: string }) | null,
- *   queueChecksRead: Promise<{ checks: CheckItem[] }>,
- * }}
+ * @returns {Promise<{ checks: CheckItem[] }>}
  */
-function prepareQueueChecks({ activeMergeQueue, facts, github, pr }) {
-  let nextActive = activeMergeQueue;
-  /** @type {(MergeQueueInfo & { prHead: string }) | null} */
-  let ejectedMergeQueue = null;
-  if (facts.mergeQueue !== null) {
-    nextActive = { ...facts.mergeQueue, prHead: facts.head };
-  } else if (nextActive?.prHead === facts.head) {
-    ejectedMergeQueue = nextActive;
-  } else if (nextActive !== null) {
-    nextActive = null;
-  }
+function readQueueChecks({ facts, ejectedMergeQueue, github, pr }) {
   const queueHeadToInspect =
     facts.mergeQueue?.state === "UNMERGEABLE" ? facts.mergeQueue.headCommit : (ejectedMergeQueue?.headCommit ?? null);
-  /** @type {Promise<{ checks: CheckItem[] }>} */
-  const queueChecksRead =
-    queueHeadToInspect !== null && queueHeadToInspect !== facts.head
-      ? github.commitChecks(pr, queueHeadToInspect).catch((/** @type {unknown} */ error) => {
-          if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
-            return { checks: [] };
-          }
-          throw error;
-        })
-      : Promise.resolve({ checks: [] });
-  return { activeMergeQueue: nextActive, ejectedMergeQueue, queueChecksRead };
+  return queueHeadToInspect !== null && queueHeadToInspect !== facts.head
+    ? github.commitChecks(pr, queueHeadToInspect).catch((/** @type {unknown} */ error) => {
+        if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
+          return { checks: [] };
+        }
+        throw error;
+      })
+    : Promise.resolve({ checks: [] });
 }
 
 /**
@@ -360,6 +358,18 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     return assessSelectedChecks({ ...input, stale });
   }
 
+  /** @param {DiffIdentity} facts */
+  function observeMergeQueue({ head, mergeQueue }) {
+    if (mergeQueue !== null) {
+      tracker.activeMergeQueue = { ...mergeQueue, prHead: head };
+    } else if (tracker.activeMergeQueue?.prHead === head) {
+      return tracker.activeMergeQueue;
+    } else {
+      tracker.activeMergeQueue = null;
+    }
+    return null;
+  }
+
   /** @param {ObservationView} view @param {number} startedAt @returns {Promise<ObservationView>} */
   async function observeMergeReadiness(view, startedAt) {
     const { facts } = view;
@@ -367,14 +377,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     // Keep the pre-deadline reviewer state if the PR read itself crossed the watch deadline.
     const asOf = now < deadline ? now : startedAt;
     const elapsedOnHead = Math.max(0, asOf - headFirstSeenAt);
-    const queue = prepareQueueChecks({ activeMergeQueue: tracker.activeMergeQueue, facts, github, pr });
-    tracker.activeMergeQueue = queue.activeMergeQueue;
-    view.ejectedMergeQueue = queue.ejectedMergeQueue;
+    const ejectedMergeQueue = observeMergeQueue(facts);
+    view.ejectedMergeQueue = ejectedMergeQueue;
     const [commitCheckResult, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head, facts),
       cachedRead(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr, facts) : Promise.resolve([]),
-      queue.queueChecksRead,
+      readQueueChecks({ facts, ejectedMergeQueue, github, pr }),
     ]);
     const { checks, scopedChecks, runs } = commitCheckResult;
     priorChecks.rememberWorkflows(facts, scopedChecks);
@@ -514,15 +523,24 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   /**
    * @param {number} exitCode
    * @param {string} reason
+   * @param {boolean} [nonRetryable]
    * @returns {WatchResult}
    */
-  function queryBlocked(exitCode, reason) {
+  function queryBlocked(exitCode, reason, nonRetryable = false) {
     const envHost = (env["GH_HOST"] ?? "").trim();
     const host = pr.host ?? (envHost.length > 0 ? envHost : "github.com");
     const url = `https://${host}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
     const verdict = `BLOCKED: ${reason}`;
     return {
-      fields: { kind: "blocked", exitCode, reason, verdict, pr: url, githubCli: { executable, source } },
+      fields: {
+        kind: "blocked",
+        exitCode,
+        reason,
+        verdict,
+        pr: url,
+        githubCli: { executable, source },
+        ...(exitCode === EXIT.queryFailed && nonRetryable ? { retryable: false } : {}),
+      },
       text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
     };
   }
@@ -531,7 +549,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    * @returns {Promise<ReadinessOutcome>}
    */
   async function confirmReadyIdentity(view) {
-    const current = await github.diffIdentity(pr, { workflowRefs });
+    const current = await github.diffIdentity(pr, { workflowRefs, mergeReadiness: !checkOnly });
     observeHead(current.head);
     if (current.head !== view.facts.head) {
       if (once || timedOut()) {
@@ -539,16 +557,14 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       }
       return { kind: "waiting", waiting: ["PR head changed during the read"] };
     }
-    if (checkOnly) {
-      if (current.state !== "OPEN") {
-        return { kind: "waiting", waiting: ["PR state changed during the read"] };
-      }
-      if (current.baseRef !== view.facts.baseRef) {
-        return { kind: "waiting", waiting: ["PR base changed during the read"] };
-      }
-      return { kind: "ready", exitCode: EXIT.ready };
+    const identityReason =
+      changedCheckScopeReason(current, view.facts) ??
+      (checkOnly ? null : changedMergeReadinessReason(current, view.facts));
+    if (!checkOnly && current.state === "OPEN" && current.mergeQueue !== null) {
+      // Positive membership is usable even when the rest of the receipt needs a fresh read.
+      observeMergeQueue(current);
+      view.facts.mergeQueue = current.mergeQueue;
     }
-    const identityReason = changedIdentityReason(current, view.facts);
     if (identityReason !== null) {
       return { kind: "waiting", waiting: [identityReason] };
     }
@@ -804,7 +820,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
-      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, !error.retryable) };
     }
     log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
     lastQueryError = `GitHub query failed: ${error.message}`;

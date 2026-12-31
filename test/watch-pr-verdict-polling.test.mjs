@@ -61,6 +61,39 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   assert.equal(adaptive.out, json.out);
 });
 
+nodeTest("query failure JSON marks a missing GitHub CLI but not a retryable 502", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "watch-pr-missing-gh-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const secondUrl = "https://github.com/acme/app/pull/197";
+  const config = { "*": { gh: join(directory, "missing-gh") }, "acme/app": { gh: "gh-work" } };
+  const polls = {
+    "gh-work": [{ fail: { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } } }],
+  };
+  for (const mode of [[], ["--once"]]) {
+    const args = [...mode, "--json"];
+    const single = await watch(polls, { args, config });
+    const multi = await watch(polls, { args: [...args, secondUrl], config });
+    assert.equal(single.code, 7, single.err);
+    assert.equal(multi.code, 7, multi.err);
+    const [missing, transient] = objects(JSON.parse(multi.out));
+    assert.ok(missing && transient);
+    const standalone = parseObject(single.out);
+    for (const fields of [standalone, missing]) {
+      assert.equal(fields["kind"], "blocked");
+      assert.equal(fields["exitCode"], 7);
+      assert.equal(fields["pr"], open().url);
+      assert.equal(fields["retryable"], false);
+      assert.equal("head" in fields, false);
+      assert.match(String(fields["verdict"]), /^BLOCKED: GitHub query failed: cannot run GitHub CLI/);
+    }
+    assert.equal(transient["exitCode"], 7);
+    assert.equal(transient["pr"], secondUrl);
+    assert.equal("retryable" in transient, false);
+    assert.match(String(transient["verdict"]), /502: Bad Gateway/);
+    assert.equal(multi.calls.length, mode.length === 0 ? 5 : 1);
+  }
+});
+
 nodeTest("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {
   const pending = { pullRequest: open(), checkRuns: [check("CI", null)] };
   const complete = { ...pending, checkRuns: [check("CI", "success")] };
@@ -210,6 +243,9 @@ nodeTest("a REST primary rate limit on a later page waits without spending query
   assert.equal(once.code, 7);
   assert.match(once.lines[0], /^BLOCKED: GitHub query failed: GitHub primary rate limit/);
   assert.equal(once.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 1);
+  const json = await watch([limited(reset)], { args: ["--once", "--json"] });
+  assert.equal(json.code, 7);
+  assert.equal("retryable" in parseObject(json.out), false);
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
   const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });
