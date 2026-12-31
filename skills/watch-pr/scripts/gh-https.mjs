@@ -267,9 +267,19 @@ export function createEtagCache() {
  *   etagCache: EtagCache,
  *   timeoutMs: number,
  *   providedAgent: import("node:https").Agent | import("node:http").Agent | undefined,
+ *   beforeRequest?: (() => void) | undefined,
  * }} config
  */
-export function createHttpsTransport({ baseUrl, httpsEligible, executable, run, etagCache, timeoutMs, providedAgent }) {
+export function createHttpsTransport({
+  baseUrl,
+  httpsEligible,
+  executable,
+  run,
+  etagCache,
+  timeoutMs,
+  providedAgent,
+  beforeRequest,
+}) {
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
   /** @type {"https" | "cli" | null} */
   let transport = httpsEligible ? null : "cli";
@@ -366,6 +376,7 @@ export function createHttpsTransport({ baseUrl, httpsEligible, executable, run, 
    */
   function requestOnce(url, method, token, extraHeaders, body, redirectCount = 0) {
     return new Promise((resolve, reject) => {
+      beforeRequest?.();
       const mod = url.protocol === "http:" ? http : https;
       /** @type {Record<string, string>} */
       const headers = {
@@ -502,6 +513,8 @@ export function createHttpsTransport({ baseUrl, httpsEligible, executable, run, 
     if (!pendingTokenRefresh && refreshPromise === null) {
       return false;
     }
+    // A throttle must not consume the pending token refresh before it can run.
+    beforeRequest?.();
     const retryPoll = pendingTokenRefresh || refreshPromise?.retryPoll === true;
     pendingTokenRefresh = false;
     const outcome = await (refreshPromise?.promise ?? refreshToken(activeToken, { retryPoll }));

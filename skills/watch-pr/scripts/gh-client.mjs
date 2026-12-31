@@ -290,6 +290,7 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
   let authFailures = 0;
   let secondaryFailures = 0;
   let previousSecondaryWait = 0;
+  let secondaryInBatch = false;
 
   return {
     reset() {
@@ -297,15 +298,16 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
       authFailures = 0;
       secondaryFailures = 0;
       previousSecondaryWait = 0;
+      secondaryInBatch = false;
     },
 
     /**
      * Evaluates a rate-limited QueryError and returns either abort or wait.
      * @param {RateLimitInfo} rateLimit
-     * @param {{ once?: boolean | undefined, timedOut?: boolean | undefined, timeout?: number | undefined }} [options]
+     * @param {{ once?: boolean | undefined, timedOut?: boolean | undefined, timeout?: number | undefined, overlapping?: boolean | undefined }} [options]
      * @returns {RateLimitDecision}
      */
-    onRateLimit(rateLimit, { once = false, timedOut = false, timeout = 0 } = {}) {
+    onRateLimit(rateLimit, { once = false, timedOut = false, timeout = 0, overlapping = false } = {}) {
       const description = formatRateLimit(rateLimit);
       if (once) {
         return { action: "abort", kind: "queryFailed", description, message: `GitHub query failed: ${description}` };
@@ -318,11 +320,19 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
           message: `timed out after ${timeout} s; ${description}`,
         };
       }
+      if (!overlapping) {
+        secondaryInBatch = false;
+      }
       const untilReset = (rateLimit.notBefore - now()) / 1000;
-      let waitSeconds = untilReset > 0 ? untilReset : interval;
+      const fallback = overlapping ? 0 : interval;
+      let waitSeconds = untilReset > 0 ? untilReset : fallback;
       if (rateLimit.kind === "secondary") {
-        // GitHub asks for exponential backoff and a separate stop on repeated secondary limits.
-        secondaryFailures++;
+        // Count and double once per retry batch; remember its longest secondary wait for the next batch.
+        if (!secondaryInBatch) {
+          secondaryInBatch = true;
+          secondaryFailures++;
+          waitSeconds = Math.max(waitSeconds, previousSecondaryWait * 2);
+        }
         if (secondaryFailures >= maxFailures) {
           return {
             action: "abort",
@@ -331,8 +341,7 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
             message: `GitHub query failed: ${description}; hit ${secondaryFailures} secondary limits`,
           };
         }
-        waitSeconds = Math.max(waitSeconds, previousSecondaryWait * 2);
-        previousSecondaryWait = waitSeconds;
+        previousSecondaryWait = Math.max(previousSecondaryWait, waitSeconds);
       }
       return { action: "wait", description, waitSeconds };
     },
@@ -379,6 +388,7 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
  *   agent?: import("node:https").Agent | import("node:http").Agent | undefined,
  *   timeoutMs?: number | undefined,
  *   cliTimeoutMs?: number | undefined,
+ *   beforeRequest?: (() => void) | undefined,
  * }} [options]
  * @returns {GhClient}
  */
@@ -391,6 +401,7 @@ export function createGhClient(
     agent: providedAgent,
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     cliTimeoutMs = timeoutMs,
+    beforeRequest,
   } = {},
 ) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
@@ -410,6 +421,7 @@ export function createGhClient(
    */
   function run(args, { input, retryable = true } = {}) {
     return new Promise((resolve, reject) => {
+      beforeRequest?.();
       const child = spawn(executable, args, {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         env: sanitizedEnv(env, { host }),
@@ -453,6 +465,7 @@ export function createGhClient(
     etagCache,
     timeoutMs,
     providedAgent,
+    beforeRequest,
   });
 
   /**

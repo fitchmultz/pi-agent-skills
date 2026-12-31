@@ -225,17 +225,19 @@ function sendJson(res, status, body, headers = {}, { gzip = false } = {}) {
 /**
  * @param {string[]} args
  * @param {NodeJS.ProcessEnv} env
+ * @param {{ onStdout?: (stdout: string) => void, signal?: AbortSignal }} [options]
  * @returns {Promise<CliRunResult>}
  */
-function runNode(args, env) {
+function runNode(args, env, { onStdout, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], env, signal });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on(
       "data",
       /** @param {string} chunk */ (chunk) => {
         stdout += chunk;
+        onStdout?.(stdout);
       },
     );
     child.stderr.setEncoding("utf8").on(
@@ -1176,6 +1178,149 @@ await test("watch-pr --once reuses one HTTPS client across multiple PRs for a na
   assert.deepEqual(cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
   assert.equal(cliCalls[0].env.hasGhToken, false);
   assert.equal(cliCalls[0].env.hasGithubToken, false);
+});
+
+await test("an in-flight HTTPS GraphQL page cannot start another page during a sibling's Retry-After", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-throttle-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cert = createTestCert(temp);
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  const configFile = join(temp, "watch-pr.json");
+  writeFileSync(configFile, JSON.stringify({ "*": { gh: "gh-work" } }));
+  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_throttle" }] }));
+  writeFileSync(logFile, "");
+  writeFakeGh(temp, "gh-work", { stateFile, logFile });
+  /** @type {PromiseWithResolvers<void>} */
+  const limited = Promise.withResolvers();
+  const server = await startHttpsServer(cert, (req, res) => {
+    const { variables } = graphqlBody(req);
+    if (variables["number"] === 418) {
+      sendJson(res, 403, { message: "You have exceeded a secondary rate limit." }, { "Retry-After": "40" });
+      return;
+    }
+    assert.equal(variables["number"], 419);
+    const hasNextPage = variables["endCursor"] === undefined;
+    // Finish the first page only after the watcher has processed PR 418's limit.
+    limited.promise
+      .then(() => {
+        sendJson(res, 200, {
+          data: {
+            repository: {
+              pullRequest: {
+                url: "https://github.com/acme/app/pull/419",
+                state: "MERGED",
+                headRefOid: HEAD,
+                reviewThreads: { pageInfo: { hasNextPage, endCursor: hasNextPage ? "next" : null }, nodes: [] },
+              },
+            },
+          },
+        });
+      })
+      .catch((/** @type {unknown} */ error) => res.destroy(error instanceof Error ? error : new Error(String(error))));
+  });
+  t.after(() => server.close());
+  const result = await runNode(
+    ["--import", httpsRedirect, watchPrScript, "418", "419", "--repo", "acme/app", "--timeout", "1"],
+    {
+      ...process.env,
+      PATH: `${temp}:${process.env["PATH"] ?? ""}`,
+      WATCH_PR_CONFIG: configFile,
+      WATCH_PR_GH: "",
+      WATCH_PR_TEST_API_BASE: server.baseUrl,
+      NODE_EXTRA_CA_CERTS: cert.certPath,
+      GH_TOKEN: "ambient_ignored",
+      GITHUB_TOKEN: "ambient_ignored_2",
+    },
+    {
+      signal: AbortSignal.timeout(5000),
+      onStdout(stdout) {
+        if (stdout.includes("GitHub secondary rate limit")) {
+          limited.resolve();
+        }
+      },
+    },
+  );
+  assert.equal(server.requests.length, 2);
+  assert.ok(server.requests.every(({ headers }) => headers.authorization === "Bearer tok_throttle"));
+  assert.equal(result.code, 5, result.stdout + result.stderr);
+  assert.match(result.stdout, /pull\/419 +BLOCKED: timed out after 1 s; GitHub secondary rate limit/);
+  const cliCalls = readLog(logFile);
+  assert.equal(cliCalls.length, 1);
+  assert(cliCalls[0]);
+  assert.deepEqual(cliCalls[0].argv, ["auth", "token", "--hostname", "github.com"]);
+  assert.equal(cliCalls[0].env.hasGhToken, false);
+  assert.equal(cliCalls[0].env.hasGithubToken, false);
+  assert.doesNotMatch(result.stdout + result.stderr, /tok_throttle|ambient_ignored/);
+});
+
+await test("the outbound throttle covers REST pagination, redirects, and token refresh", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-outbound-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cert = createTestCert(temp);
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_original" }, { token: "tok_refreshed" }] }));
+  writeFileSync(logFile, "");
+  const executable = writeFakeGh(temp, "gh-personal", { stateFile, logFile });
+
+  let throttled = false;
+  let throttleOn401 = true;
+  const failure = new QueryError("shared throttle", {
+    rateLimit: { kind: "secondary", notBefore: Date.now() + 40_000 },
+  });
+  const server = await startHttpsServer(cert, (req, res) => {
+    switch (req.url) {
+      case "/pages":
+        throttled = true;
+        sendJson(res, 200, [1], { Link: '</pages?page=2>; rel="next"' });
+        break;
+      case "/redirect":
+        throttled = true;
+        sendJson(res, 302, undefined, { Location: "/destination" });
+        break;
+      case "/auth":
+        if (req.headers.authorization === "Bearer tok_original") {
+          throttled = throttleOn401;
+          sendJson(res, 401, { message: "Bad credentials" });
+        } else {
+          sendJson(res, 200, { ok: true });
+        }
+        break;
+      default:
+        sendJson(res, 200, []);
+    }
+  });
+  t.after(() => server.close());
+  const agent = new https.Agent({ keepAlive: true, ca: cert.cert });
+  const client = createGhClient(executable, {
+    agent,
+    apiBaseUrl: server.baseUrl,
+    beforeRequest() {
+      if (throttled) {
+        throw failure;
+      }
+    },
+  });
+  t.after(() => {
+    client.close();
+    agent.destroy();
+  });
+  for (const path of ["/pages", "/redirect", "/auth"]) {
+    throttled = false;
+    await assert.rejects(client.rest(path), (error) => error === failure);
+  }
+  assert.deepEqual(
+    server.requests.map(({ url }) => url),
+    ["/pages", "/redirect", "/auth"],
+  );
+  assert.equal(readLog(logFile).length, 1, "no token refresh started during the throttle");
+
+  throttled = false;
+  throttleOn401 = false;
+  assert.deepEqual(await client.rest("/auth", { paginate: false }), { ok: true });
+  assert.equal(server.requests.at(-1)?.headers.authorization, "Bearer tok_refreshed");
+  assert.equal(readLog(logFile).length, 2);
 });
 
 await test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:https (zero per-poll gh spawns, PPS-207 recovery, CLI mutations)", async (t) => {

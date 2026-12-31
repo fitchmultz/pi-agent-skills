@@ -5,14 +5,13 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
 /**
  * @typedef {import("./watch-pr-args.mjs").WatchOptions} WatchOptions
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
- * @typedef {import("./gh-client.mjs").GhClient} GhClient
  * @typedef {{
  *   fields: Record<string, unknown> & { exitCode: number, verdict: string, pr: string, head?: string, expectedHead?: string },
  *   text: string,
  * }} WatchResult
  * @typedef {{ done: true, result: WatchResult } | { done: false, wake: number }} PollStep
  * @typedef {{
- *   client: GhClient,
+ *   client: import("./gh-client.mjs").GhClient,
  *   rateBackoff: ReturnType<typeof createRateLimitBackoff>,
  *   notBefore: number,
  *   rateLimit: { error: import("./gh-client.mjs").QueryError, description: string } | undefined,
@@ -38,30 +37,6 @@ import { configPath, loadConfig, resolveGitHubCli, settingsFor } from "./repo-co
  *   result?: WatchResult,
  * }} PendingWatch
  */
-
-/**
- * @param {SharedWatchClient} shared
- * @param {() => number} elapsed
- * @returns {GhClient}
- */
-function guardReads(shared, elapsed) {
-  const { client } = shared;
-  /**
-   * @template {unknown[]} Args
-   * @template T
-   * @param {(...args: Args) => Promise<T>} read
-   */
-  function guard(read) {
-    return async (/** @type {Args} */ ...args) => {
-      // Another PR may learn the limit between two reads in this poll.
-      if (shared.rateLimit !== undefined && elapsed() < shared.notBefore) {
-        throw shared.rateLimit.error;
-      }
-      return read(...args);
-    };
-  }
-  return { ...client, rest: guard(client.rest), graphql: guard(client.graphql), text: guard(client.text) };
-}
 
 /**
  * @param {number} nextWake
@@ -219,13 +194,20 @@ export async function watchPullRequests(options, env, createSession) {
     let shared = clients.get(clientKey);
     if (shared === undefined) {
       shared = {
-        client: createGhClient(cli.executable, { env, host: pr.host }),
+        client: createGhClient(cli.executable, {
+          env,
+          host: pr.host,
+          beforeRequest() {
+            if (shared?.rateLimit !== undefined && elapsed() < shared.notBefore) {
+              throw shared.rateLimit.error;
+            }
+          },
+        }),
         rateBackoff: createRateLimitBackoff({ interval: options.interval, maxFailures: MAX_QUERY_FAILURES }),
         notBefore: 0,
         rateLimit: undefined,
         priorChecks: new Map(),
       };
-      shared.client = guardReads(shared, elapsed);
       clients.set(clientKey, shared);
     }
     return {

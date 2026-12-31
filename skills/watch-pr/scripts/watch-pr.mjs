@@ -7,7 +7,6 @@ import {
   QueryError,
   createProgressLogger,
   createRateLimitBackoff,
-  formatRateLimit,
   nextPollAt,
   readTogether,
 } from "./gh-client.mjs";
@@ -726,23 +725,23 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    * @param {QueryError} error
    * @param {import("./gh-client.mjs").RateLimitInfo} limit
    * @param {number} startedAt
-   * @param {{ once: boolean, timedOut: boolean, timeout: number }} state
+   * @param {boolean} expired
    * @returns {PollStep}
    */
-  function handleRateLimit(error, limit, startedAt, state) {
+  function handleRateLimit(error, limit, startedAt, expired) {
     const now = elapsed();
-    // Errors from the same in-flight batch can extend the throttle, but they
-    // are not consecutive retries and must not multiply the shared backoff.
-    const overlapping = startedAt < shared.notBefore;
-    const decision = overlapping && !once && !state.timedOut ? undefined : shared.rateBackoff.onRateLimit(limit, state);
-    const description = decision?.description ?? formatRateLimit(limit);
+    const decision = shared.rateBackoff.onRateLimit(limit, { once, overlapping: startedAt < shared.notBefore });
+    const { description } = decision;
     const retryAt = now + (limit.notBefore - Date.now()) / 1000;
-    const notBefore = decision?.action === "wait" ? Math.max(retryAt, now + decision.waitSeconds) : retryAt;
+    const notBefore = decision.action === "wait" ? Math.max(retryAt, now + decision.waitSeconds) : retryAt;
     if (!once && notBefore > shared.notBefore) {
       shared.notBefore = notBefore;
       shared.rateLimit = { error, description };
     }
-    if (decision?.action === "abort") {
+    if (expired && !once) {
+      return { done: true, result: queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${description}`) };
+    }
+    if (decision.action === "abort") {
       return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
     }
     lastQueryError = description;
@@ -760,7 +759,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const state = { once, timedOut: timedOut(), timeout };
     if (error.rateLimit !== undefined) {
-      return handleRateLimit(error, error.rateLimit, startedAt, state);
+      return handleRateLimit(error, error.rateLimit, startedAt, state.timedOut);
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {

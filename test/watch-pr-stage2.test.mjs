@@ -1087,17 +1087,37 @@ await test("an already in-flight success cannot reset a newer shared rate limit"
   );
 });
 
-await test("overlapping rate limits honor the latest Retry-After without multiplying the backoff", async () => {
+await test("the next secondary backoff uses the longest secondary Retry-After regardless of response order", async () => {
   const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
-  for (const [first, second] of /** @type {const} */ ([
-    ["10", "40"],
-    ["40", "10"],
+  const short = secondaryLimit("10");
+  const long = secondaryLimit("40");
+  const primary = {
+    ...long,
+    headers: {
+      ...long.headers,
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(Math.floor(Date.now() / 1000)),
+    },
+    stderr: "gh: API rate limit exceeded. (HTTP 403)",
+    body: { message: "API rate limit exceeded." },
+  };
+  for (const [first, second, nextWait] of /** @type {const} */ ([
+    [short, long, 80_000],
+    [long, short, 80_000],
+    [primary, short, 20_000],
+    [short, primary, 20_000],
   ])) {
     const result = await watch(
-      [{ ...MERGED, fail: secondaryLimit(first) }, { ...merged, fail: secondaryLimit(second) }, MERGED, merged],
-      { config: null, args: ["419", "--timeout", "45"] },
+      [
+        { ...MERGED, fail: first },
+        { ...merged, fail: second },
+        { ...MERGED, fail: secondaryLimit("1") },
+        merged,
+        MERGED,
+      ],
+      { config: null, args: ["419", "--timeout", "125"] },
     );
     assert.equal(result.code, 0, result.err + result.out);
-    assert.deepEqual(result.sleeps, [40_000]);
+    assert.deepEqual(result.sleeps, [40_000, nextWait]);
   }
 });
