@@ -10,6 +10,7 @@ import {
   ciRun,
   defined,
   merge,
+  object,
   objects,
   open,
   parseObject,
@@ -1008,3 +1009,85 @@ nodeTest(
     );
   },
 );
+
+nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub removes the entry", async () => {
+  const queueSha = "4bb79d38ac92ef62b2d35f24b8a1ec284941db97";
+  const queueEntry = { id: "MQE_1", state: "AWAITING_CHECKS", position: 1, headCommit: { oid: queueSha } };
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const queued = { ...ready, pullRequest: open({ mergeQueueEntry: queueEntry }) };
+  const ejected = { ...ready, queueHead: queueSha };
+  const ejectedWithFailure = { ...ejected, queueCheckRuns: [check("Queue CI", "failure")] };
+  const unmergeable = {
+    ...ejectedWithFailure,
+    pullRequest: open({ mergeQueueEntry: { ...queueEntry, state: "UNMERGEABLE" } }),
+  };
+  const headFailed = { ...ejectedWithFailure, checkRuns: [check("CI", "failure")] };
+  const cli = { config: null, subprocess: true };
+  const adaptive = { ...cli, args: ["--json", "--until", "merged"] };
+  const once = { ...cli, args: ["--once", "--json"] };
+
+  for (const [final, code, queueFailure] of /** @type {const} */ ([
+    [ejectedWithFailure, 4, "ejected"],
+    [ejected, 6, "ejected"],
+    [unmergeable, 4, "unmergeable"],
+    [headFailed, 4, undefined],
+  ])) {
+    const result = await watch([queued, final], adaptive);
+    assert.equal(result.code, code, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(result.out, `${JSON.stringify(fields, null, 2)}\n`);
+    assert.equal(result.err, "");
+    assert.deepEqual(result.sleeps, [15_000]);
+    assert.equal(fields["exitCode"], code);
+    assert.equal(fields["pr"], ready.pullRequest.url);
+    assert.equal(fields["head"], HEAD);
+    assert.equal(fields["state"], "OPEN");
+    assert.equal(fields["kind"], "blocked");
+    const mergeFields = object(fields["merge"]);
+    assert.equal(mergeFields["queueFailure"], queueFailure);
+    if (queueFailure === "unmergeable") {
+      assert.equal(object(mergeFields["mergeQueue"])["state"], "UNMERGEABLE");
+    } else {
+      assert.equal(mergeFields["mergeQueue"], undefined);
+    }
+    if (queueFailure === "ejected") {
+      const fresh = await watch([final], once);
+      assert.equal(fresh.code, 0, fresh.out + fresh.err);
+      const snapshot = parseObject(fresh.out);
+      assert.equal(snapshot["kind"], "ready");
+      assert.equal(snapshot["head"], fields["head"]);
+      assert.equal(object(snapshot["merge"])["queueFailure"], undefined);
+    } else if (queueFailure === undefined) {
+      assert.equal(fields["reason"], "1 check failed");
+    }
+  }
+
+  const queuedSnapshot = await watch([queued], once);
+  assert.equal(queuedSnapshot.code, 5, queuedSnapshot.out);
+  const queuedMerge = object(parseObject(queuedSnapshot.out)["merge"]);
+  assert.equal(queuedMerge["queueFailure"], undefined);
+  assert.deepEqual(queuedMerge["mergeQueue"], {
+    id: queueEntry.id,
+    state: queueEntry.state,
+    position: queueEntry.position,
+    estimatedTimeToMerge: null,
+    headCommit: queueSha,
+    rollupState: null,
+  });
+
+  const merged = { pullRequest: open({ state: "MERGED", mergeCommit: { oid: queueSha } }) };
+  const landed = await watch([queued, merged], adaptive);
+  assert.equal(landed.code, 0, landed.out);
+  const landedFields = parseObject(landed.out);
+  assert.equal(landedFields["kind"], "merged");
+  assert.equal(landedFields["mergeCommit"], queueSha);
+  assert.equal(landedFields["merge"], undefined);
+
+  const moved = { ...ready, pullRequest: open({ headRefOid: OLD, mergeQueueEntry: null }) };
+  const reached = await watch([queued, moved], { ...cli, args: ["--json"] });
+  assert.equal(reached.code, 0, reached.out);
+  const reachedFields = parseObject(reached.out);
+  assert.equal(reachedFields["head"], OLD);
+  assert.equal(reachedFields["kind"], "ready");
+  assert.equal(object(reachedFields["merge"])["queueFailure"], undefined);
+});

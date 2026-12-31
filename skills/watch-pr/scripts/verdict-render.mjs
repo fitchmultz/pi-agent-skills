@@ -18,6 +18,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   | { kind: "blocked", exitCode: number, reason: string }
  *   | { kind: "unknown", exitCode: number, reason: string }} SettledOutcome
  * @typedef {{ items: string[], before: string[], more: string }} BlockPart
+ * @typedef {"ejected" | "unmergeable"} MergeQueueFailure
  * @typedef {{
  *   mergeable: string,
  *   mergeState: string,
@@ -26,6 +27,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   baseRef: string,
  *   mergeWithoutApproval: boolean,
  *   mergeQueue?: MergeQueueInfo | undefined,
+ *   queueFailure?: MergeQueueFailure | undefined,
  * }} VerdictMerge
  * @typedef {SettledOutcome & {
  *   verdict: string,
@@ -36,6 +38,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   mergeCommit?: string | null | undefined,
  *   startHead?: string | undefined,
  *   confirmedHead?: string | undefined,
+ *   staleCheckTimeoutSeconds?: number | undefined,
  *   checks?: CheckBuckets | undefined,
  *   expected?: ExpectedChecks | undefined,
  *   requiredChecksOnly?: boolean | undefined,
@@ -272,6 +275,7 @@ function openOptionalFields(fields, opt) {
  *   confirmedHead?: string | null | undefined,
  *   buckets?: CheckBuckets | undefined,
  *   failedQueueChecks?: readonly CheckItem[] | undefined,
+ *   queueFailure?: MergeQueueFailure | undefined,
  *   expected?: ExpectedChecks | undefined,
  *   reviewers?: readonly ReviewerState[] | undefined,
  *   mergeWithoutApproval?: boolean | undefined,
@@ -289,6 +293,7 @@ export function verdictFields(
     confirmedHead = null,
     buckets,
     failedQueueChecks = [],
+    queueFailure,
     expected,
     reviewers,
     mergeWithoutApproval = false,
@@ -321,6 +326,7 @@ export function verdictFields(
       baseRef: facts.baseRef,
       mergeWithoutApproval,
       ...(facts.mergeQueue !== null ? { mergeQueue: facts.mergeQueue } : {}),
+      ...(queueFailure !== undefined ? { queueFailure } : {}),
     },
   };
   return openOptionalFields(base, { confirmedHead, expected, reviewers, threads, unaddressedComments });

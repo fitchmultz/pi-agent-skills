@@ -17,7 +17,7 @@ import { DEFAULT_WATCH_TIMEOUT_SECONDS, parsePrTarget, parseSeconds, resolveHead
  * }} WatchOptions
  */
 
-export const USAGE = `Usage: watch-pr.mjs <number|url> [<number|url> ...] [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only | --check NAME...] [--until ready|merged] [--once [--json]]
+export const USAGE = `Usage: watch-pr.mjs <number|url> [<number|url> ...] [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only | --check NAME...] [--until ready|merged] [--once] [--json]
 
 Waits for pull request readiness, merge, or selected checks. The last output is the verdict.
 
@@ -26,13 +26,13 @@ Waits for pull request readiness, merge, or selected checks. The last output is 
   --timeout               give up after this many seconds; defaults to configured timeoutSeconds
                           or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --interval              ${POLL_INTERVAL_HELP}
-  --sha                   wait for this head commit (HEAD or 7 to 40 hex digits; one PR only)
+  --sha                   wait for this head commit (HEAD or 7 to 40 hex digits; one PR unless --once)
   --required-checks-only  treat non-required checks as optional when pending or cancelled
                           (requires branch protection or rulesets to declare required checks)
   --check                 watch only the named check on the PR head (repeatable)
   --until                 ready (default) or merged; blockers still stop the watch
   --once                  print the current verdict and exit; multiple PRs print one line each
-  --json                  with --once, print a verdict object (array for multiple PRs)
+  --json                  print only the terminal verdict object (array for multiple PRs)
   -h, --help              show this help and exit
 
 Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
@@ -100,9 +100,6 @@ async function resolveShaOption(rawSha, env) {
  * @returns {string[]}
  */
 function parseWatchTargets(values, positionals) {
-  if (values["json"] === true && values["once"] !== true) {
-    throw new UsageError("--json requires --once");
-  }
   if (positionals.length > 0 && values["pr"] !== undefined) {
     throw new UsageError("name the pull request once");
   }
@@ -110,8 +107,8 @@ function parseWatchTargets(values, positionals) {
   if (targets.length === 0) {
     throw new UsageError("name the pull request: a number or a URL");
   }
-  if (targets.length > 1 && values["sha"] !== undefined) {
-    throw new UsageError("--sha can only be used with one pull request");
+  if (targets.length > 1 && values["sha"] !== undefined && values["once"] !== true) {
+    throw new UsageError("--sha with multiple pull requests requires --once");
   }
   return targets;
 }

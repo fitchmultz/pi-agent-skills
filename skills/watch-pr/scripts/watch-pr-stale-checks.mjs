@@ -1,67 +1,114 @@
-import { QueryError } from "./gh-client.mjs";
-import { buildCheckItems } from "./github-parse.mjs";
+import { QueryError, nextPollAt } from "./gh-client.mjs";
 import { matchingVerifiedChecks } from "./verdict-checks.mjs";
 
 /**
  * @typedef {import("./github.mjs").CheckItem} CheckItem
  * @typedef {import("./github.mjs").PrFacts} PrFacts
  * @typedef {import("./verdict-checks.mjs").StaleCheck} StaleCheck
- * @typedef {Map<string, CheckItem[]>} PriorCheckCache
+ * @typedef {{ checks: CheckItem[], checkedAt: number, generation: number }} PriorCheckEntry
+ * @typedef {Map<string, PriorCheckEntry>} PriorCheckCache
  */
 
-const PRIOR_HEAD_LIMIT = 5;
+// Revalidate older misses at the watcher's slow cadence, even if the head
+// and its most recent predecessor are being watched at a shorter interval.
+const OLDER_TIP_REFRESH_SECONDS = 60;
+
+/** @param {PrFacts} facts @param {readonly string[]} observed */
+function priorHeads({ head, recentCommits, forcePushes }, observed) {
+  const pushed = forcePushes.flatMap(({ before, after }) => [after, before].filter((sha) => sha !== null));
+  const lastPushHead = forcePushes[0]?.after ?? null;
+  // A force push straight to this head gives its actual predecessor. When the
+  // branch has advanced since the force push, the intervening commits are newer.
+  const lastPushIndex = lastPushHead === null ? -1 : recentCommits.indexOf(lastPushHead);
+  const observedPushIndex = lastPushHead === null ? -1 : observed.indexOf(lastPushHead);
+  const newerCommits = lastPushIndex < 0 ? [] : recentCommits.slice(0, lastPushIndex);
+  const newerObserved = observedPushIndex < 0 ? [] : observed.slice(0, observedPushIndex);
+  const prior = new Set(
+    lastPushHead === head || lastPushIndex >= 0
+      ? [...newerCommits, ...newerObserved, ...pushed, ...observed, ...recentCommits]
+      : [...(lastPushHead === null ? [] : recentCommits), ...observed, ...pushed, ...recentCommits],
+  );
+  prior.delete(head);
+  return [...prior];
+}
 
 /**
  * @param {ReturnType<typeof import("./github.mjs").createGitHub>} github
  * @param {import("./repo-config.mjs").PrTarget} pr
  * @param {PriorCheckCache} cache
+ * @param {() => number} elapsed
  */
-export function createPriorCheckReader(github, pr, cache) {
+export function createPriorCheckReader(github, pr, cache, elapsed) {
   /** @type {Set<string>} */
   const observedHeads = new Set();
   /** @type {Map<string, Map<number, string>>} */
   const workflowNames = new Map();
+  /** @type {string | undefined} */
+  let lastHead;
+  let generation = 0;
 
-  /** @param {string} sha @returns {Promise<CheckItem[]>} */
-  async function read(sha) {
-    const key = `${pr.owner}/${pr.repo}/${sha}`;
-    const cached = cache.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
+  /** @param {PrFacts} facts @param {string} sha */
+  const scopeKey = ({ baseRef, headRef, headRepository }, sha) =>
+    JSON.stringify([pr.owner, pr.repo, pr.number, baseRef, headRef, headRepository, sha]);
+
+  /** @param {PrFacts} facts @param {string} sha */
+  async function refresh(facts, sha) {
+    /** @type {CheckItem[]} */
+    let checks = [];
     try {
-      const runs = await github.commitCheckRuns(pr, sha);
-      const checks = buildCheckItems(runs, [], new Map(), new Map(), undefined);
-      // Suites may differ across reruns. Prefer the newest check that matches.
+      ({ checks } = await github.commitChecks(pr, sha, { ...facts, head: sha }));
       checks.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
-      cache.set(key, checks);
-      return checks;
     } catch (error) {
-      if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
-        cache.set(key, []);
-        return [];
+      if (!(
+        error instanceof QueryError &&
+        !error.authError &&
+        error.sso === undefined &&
+        error.rateLimit === undefined &&
+        (error.status === 404 || error.status === 422)
+      )) {
+        throw error;
       }
-      throw error;
     }
+    const entry = { checks, checkedAt: elapsed(), generation };
+    cache.set(scopeKey(facts, sha), entry);
+    return entry;
+  }
+
+  /** @param {string} key @param {CheckItem[]} checks */
+  function withWorkflows(key, checks) {
+    const names = workflowNames.get(key);
+    if (names === undefined) {
+      return checks;
+    }
+    return checks.map((check) => {
+      const workflow = check.suite === undefined ? undefined : names.get(check.suite);
+      return workflow === undefined || check.workflow !== null ? check : { ...check, workflow };
+    });
   }
 
   return {
     /** @param {string} head */
     observe(head) {
+      if (head === lastHead) {
+        return;
+      }
+      lastHead = head;
+      generation++;
       observedHeads.delete(head);
       observedHeads.add(head);
     },
     /**
      * The check-runs API gives us the suite ID without the Actions workflow
      * name. Reuse names already verified when this commit was the PR head.
-     * @param {string} head
+     * @param {PrFacts} facts
      * @param {readonly CheckItem[]} checks
      */
-    rememberWorkflows(head, checks) {
-      let names = workflowNames.get(head);
+    rememberWorkflows(facts, checks) {
+      const key = scopeKey(facts, facts.head);
+      let names = workflowNames.get(key);
       if (names === undefined) {
         names = new Map();
-        workflowNames.set(head, names);
+        workflowNames.set(key, names);
       }
       for (const check of checks) {
         if (check.suite !== undefined && check.workflow !== null && check.unverified !== true) {
@@ -77,33 +124,71 @@ export function createPriorCheckReader(github, pr, cache) {
      * @returns {Promise<Map<string, StaleCheck>>}
      */
     async find(facts, checks, names, required) {
-      const { head, baseRef, recentCommits } = facts;
-      const missing = new Set(
-        names.filter((name) => matchingVerifiedChecks(checks, name, baseRef, required).length === 0),
+      const { baseRef } = facts;
+      const missingOnHead = names.filter(
+        (name) => matchingVerifiedChecks(checks, name, baseRef, required).length === 0,
       );
-      /** @type {Map<string, StaleCheck>} */
-      const matches = new Map();
-      const prior = new Set([...observedHeads].reverse().concat(recentCommits));
-      prior.delete(head);
-      for (const sha of [...prior].slice(0, PRIOR_HEAD_LIMIT)) {
-        if (missing.size === 0) {
-          break;
-        }
-        const rawChecks = await read(sha);
-        const namesOnSha = workflowNames.get(sha);
-        const priorChecks = rawChecks.map((check) => {
-          const workflow = check.suite === undefined ? undefined : namesOnSha?.get(check.suite);
-          return workflow === undefined ? check : Object.assign({}, check, { workflow });
-        });
-        for (const name of missing) {
-          const check = matchingVerifiedChecks(priorChecks, name, baseRef, required)[0];
-          if (check !== undefined) {
-            matches.set(name, { head: sha, detail: check.detail ?? check.state });
-            missing.delete(name);
+      if (missingOnHead.length === 0) {
+        return new Map();
+      }
+      const prior = priorHeads(facts, [...observedHeads].reverse());
+
+      /**
+       * @param {boolean} scheduleRefresh
+       */
+      async function scan(scheduleRefresh) {
+        const missing = new Set(missingOnHead);
+        /** @type {Map<string, StaleCheck>} */
+        const matches = new Map();
+        /** @type {{ sha: string, checkedAt: number } | undefined} */
+        let oldest;
+        for (const sha of prior) {
+          const key = scopeKey(facts, sha);
+          const cached = cache.get(key);
+          const entry = cached ?? (await refresh(facts, sha));
+          let priorChecks = withWorkflows(key, entry.checks);
+          if (scheduleRefresh && cached !== undefined) {
+            const first = sha === prior[0];
+            const refreshAt = first
+              ? nextPollAt(cached.checkedAt, undefined)
+              : cached.checkedAt + OLDER_TIP_REFRESH_SECONDS;
+            const due = generation !== cached.generation || elapsed() >= refreshAt;
+            if (
+              due &&
+              [...missing].some((name) => {
+                const match = matchingVerifiedChecks(priorChecks, name, baseRef, required)[0];
+                return match === undefined || match.state === "pending";
+              })
+            ) {
+              if (first) {
+                priorChecks = withWorkflows(key, (await refresh(facts, sha)).checks);
+              } else if (oldest === undefined || cached.checkedAt < oldest.checkedAt) {
+                oldest = { sha, checkedAt: cached.checkedAt };
+              }
+            }
+          }
+          for (const name of missing) {
+            const check = matchingVerifiedChecks(priorChecks, name, baseRef, required)[0];
+            if (check !== undefined) {
+              matches.set(name, { head: sha, check });
+              missing.delete(name);
+            }
+          }
+          if (missing.size === 0) {
+            break;
           }
         }
+        return { matches, oldest };
       }
-      return matches;
+
+      const { matches, oldest } = await scan(true);
+      if (oldest === undefined) {
+        return matches;
+      }
+      // Reapply precedence after the refresh: a late check on this tip can
+      // displace a match farther back, or disappear and expose an older tip.
+      await refresh(facts, oldest.sha);
+      return (await scan(false)).matches;
     },
   };
 }

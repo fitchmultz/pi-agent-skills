@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { runWithHarness } from "../test-support/watch-pr-harness.mjs";
 import {
   CI_SUITE,
@@ -108,6 +111,111 @@ await test("a newer Greptile in-progress marker takes precedence over an older e
   assert.match(String(parseObject(result.out)["reason"]), /Greptile: review in progress/);
 });
 
+await test("an older Greptile exclusion notice does not mask newer stale or unbound verdicts", async () => {
+  const state = { pullRequest: open(), checkRuns: [check(REVIEW, "success")] };
+  const args = { repo: "acme/app", args: ["--once", "--json"] };
+  const notice = "<!-- greptile-status -->\nIn the excluded authors list.";
+
+  const stale = await watch([{ ...state, comments: [greptileComment(notice, 1), greptileScore(OLD, "2/5", 3)] }], args);
+  assert.equal(stale.code, 5, stale.out);
+  assert.match(String(parseObject(stale.out)["reason"]), /Greptile: 2\/5 on 11a9aa0, not on this commit/);
+  assert.equal(defined(objects(parseObject(stale.out)["reviewers"])[0])["state"], "pending");
+
+  const unbound = await watch(
+    [{ ...state, comments: [greptileComment(notice, 1), greptileScore(null, "2/5", 3)] }],
+    args,
+  );
+  assert.equal(unbound.code, 9, unbound.out);
+  assert.match(String(parseObject(unbound.out)["reason"]), /Greptile: 2\/5, but its text does not name a commit/);
+  assert.equal(defined(objects(parseObject(unbound.out)["reviewers"])[0])["state"], "unknown");
+
+  const currentStillWins = await watch(
+    [
+      {
+        ...state,
+        comments: [greptileScore(HEAD, "5/5", 1), greptileComment(notice, 2), greptileScore(OLD, "2/5", 3)],
+      },
+    ],
+    args,
+  );
+  assert.equal(currentStillWins.code, 0, currentStillWins.out);
+  assert.match(String(defined(objects(parseObject(currentStillWins.out)["reviewers"])[0])["text"]), /5\/5 on abe04d4/);
+
+  const freeformIgnored = await watch(
+    [{ ...state, comments: [greptileComment(notice, 1), greptileComment("Reviewed the pull request overview.", 3)] }],
+    args,
+  );
+  assert.equal(freeformIgnored.code, 0, freeformIgnored.out);
+  assert.equal(defined(objects(parseObject(freeformIgnored.out)["reviewers"])[0])["text"], "skipped (excluded author)");
+
+  const excludedWithThread = await watch(
+    [{ ...state, comments: [greptileComment(notice, 5)], threads: [thread("a", 1, "Fix this")] }],
+    args,
+  );
+  assert.equal(excludedWithThread.code, 3, excludedWithThread.out);
+});
+
+await test("same-timestamp text reviewer ties do not false-pass when evidence conflicts", async () => {
+  const state = { pullRequest: open(), checkRuns: [check(REVIEW, "success")] };
+  const args = { repo: "acme/app", args: ["--once", "--json"] };
+  const notice = greptileComment("<!-- greptile-status -->\nIn the excluded authors list.", 2);
+  const progress = greptileComment("<!-- greptile-status -->\nReview in progress.", 2);
+  const stale = greptileScore(OLD, "2/5", 2);
+  const unbound = greptileScore(null, "2/5", 2);
+  const passed = greptileScore(HEAD, "5/5", 2);
+  const rejected = greptileScore(HEAD, "3/5", 2);
+
+  for (const [first, second, code, pattern] of /** @type {const} */ ([
+    [notice, stale, 5, /2\/5 on 11a9aa0, not on this commit/],
+    [notice, unbound, 9, /2\/5, but its text does not name a commit/],
+    [notice, progress, 5, /review in progress/],
+    [notice, rejected, 8, /3\/5 on abe04d4/],
+    [passed, rejected, 8, /3\/5 on abe04d4/],
+    [passed, progress, 5, /review in progress/],
+    [rejected, progress, 8, /3\/5 on abe04d4/],
+  ])) {
+    for (const comments of [
+      [first, second],
+      [second, first],
+    ]) {
+      const result = await watch([{ ...state, comments }], args);
+      assert.equal(result.code, code, result.out);
+      assert.match(String(parseObject(result.out)["reason"]), pattern);
+    }
+  }
+
+  // Issue comments precede PR reviews on same-second ties in reviewTexts; exclusion must not mask a tied review.
+  const tiedReview = await watch(
+    [
+      {
+        ...state,
+        comments: [notice],
+        reviews: [
+          {
+            user: { login: "greptile-apps[bot]" },
+            submitted_at: "2026-12-30T12:02:00Z",
+            commit_id: HEAD,
+            body: "Confidence Score: 2/5",
+            html_url: "https://github.com/acme/app/pull/418#pullrequestreview-1",
+          },
+        ],
+      },
+    ],
+    args,
+  );
+  assert.equal(tiedReview.code, 8, tiedReview.out);
+  assert.match(String(parseObject(tiedReview.out)["reason"]), /2\/5 on abe04d4/);
+
+  for (const comments of [
+    [passed, stale],
+    [stale, passed],
+  ]) {
+    const currentWins = await watch([{ ...state, comments }], args);
+    assert.equal(currentWins.code, 0, currentWins.out);
+    assert.match(String(defined(objects(parseObject(currentWins.out)["reviewers"])[0])["text"]), /5\/5 on abe04d4/);
+  }
+});
+
 await test("a prior reviewer match uses the newest SHA, is read once, and caps the missing-review wait", async () => {
   const snapshot = {
     ...READY,
@@ -140,7 +248,9 @@ await test("a prior reviewer match uses the newest SHA, is read once, and caps t
     subprocess: true,
   });
   assert.equal(once.code, 5, once.out);
-  const reviewer = defined(objects(parseObject(once.out)["reviewers"])[0]);
+  const fields = parseObject(once.out);
+  const reviewer = defined(objects(fields["reviewers"])[0]);
+  assert.equal(fields["staleCheckTimeoutSeconds"], 300);
   assert.equal(reviewer["staleHead"], OLD);
   assert.equal(reviewer["timeoutSeconds"], 300);
   assert.deepEqual(priorReads(once), [OLD]);
@@ -183,7 +293,7 @@ await test("historical checks select the newest rerun across all pages", async (
   assert.doesNotMatch(paginated.out, /Review bot: failure on 11a9aa0/);
 });
 
-await test("prior reads are lazy, deduplicated, bounded to five, and tolerate deleted commits", async () => {
+await test("prior reads are lazy, deduplicated, and tolerate deleted commits", async () => {
   const shas = [1, 2, 3, 4, 5, 6, 7].map((id) => id.toString().repeat(40));
   const latest = defined(shas.at(-1));
   const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 900 }] } };
@@ -207,7 +317,386 @@ await test("prior reads are lazy, deduplicated, bounded to five, and tolerate de
     assert.equal(reviewer["text"], "not started on abe04d4");
     assert.equal(reviewer["timeoutSeconds"], 900);
     assert.ok(!("staleHead" in reviewer));
-    assert.deepEqual(priorReads(result), shas.slice(-5).reverse());
+    assert.deepEqual(priorReads(result), shas.toReversed());
+  }
+});
+
+/** @param {string | null} before @param {string | null} after @param {number} minute */
+function forcePush(before, after, minute) {
+  return {
+    createdAt: `2026-12-30T12:${String(minute).padStart(2, "0")}:00Z`,
+    beforeCommit: before === null ? null : { oid: before },
+    afterCommit: after === null ? null : { oid: after },
+  };
+}
+
+/** @param {number} n */
+const historySha = (n) => n.toString(16).padStart(2, "0").repeat(20);
+
+/** @param {number} forcePushCount */
+function longHistory(forcePushCount) {
+  const commits = Array.from({ length: 9 }, (_, index) => historySha(index + 1));
+  const forcePushes = Array.from({ length: forcePushCount }, (_, index) =>
+    forcePush(historySha(index * 2 + 10), historySha(index * 2 + 11), index + 1),
+  );
+  const restEtags = Object.fromEntries(
+    Array.from({ length: commits.length + forcePushes.length * 2 }, (_, n) => [
+      `repos/fitchmultz/pi/commits/${historySha(n + 1)}/check-runs?per_page=100`,
+      '"empty"',
+    ]),
+  );
+  return { ...READY, commits: [...commits, HEAD], forcePushes, restEtags };
+}
+
+for (const [forcePushes, coldShas, sustainedCalls] of /** @type {const} */ ([
+  [0, 9, 174],
+  [10, 29, 234],
+])) {
+  await test(`missing checks spend at most two warm reads per poll with ${coldShas} prior SHAs`, async () => {
+    const snapshot = longHistory(forcePushes);
+    const result = await watch([snapshot], { args: ["--check", REVIEW, "--timeout", "300"] });
+    assert.equal(result.code, 5, result.out);
+    const [coldCalls, ...warmCalls] = Array.from(Map.groupBy(result.calls, (call) => call.at).values());
+    const cold = priorReads({ calls: defined(coldCalls) });
+    const warm = warmCalls.map((calls) => priorReads({ calls }));
+    assert.equal(result.calls.length, sustainedCalls, `${coldShas} distinct historical SHAs, five-minute watch`);
+    assert.equal(new Set(cold).size, coldShas);
+    assert.equal(coldCalls?.length, 6 + coldShas * 3);
+    assert.equal(warm.length, 15);
+    assert.equal(Math.max(...warm.map((shas) => shas.length)), 2);
+    assert.equal(
+      warmCalls.flat().filter(({ argv }) => argv.includes('If-None-Match: "empty"')).length,
+      warm.flat().length,
+    );
+    const primary = historySha(9);
+    assert.equal(warm.filter((shas) => shas[0] === primary).length, 15);
+    const olderOrder = cold.slice(1);
+    assert.deepEqual(
+      warm.slice(3).flatMap((shas) => shas.slice(1, 2)),
+      [...olderOrder, ...olderOrder].slice(0, 12),
+    );
+  });
+}
+
+await test("long history rotates through every older tip at the slow polling cadence", async () => {
+  const result = await watch([longHistory(10)], {
+    args: ["--check", REVIEW, "--interval", "60", "--timeout", "1800"],
+  });
+  assert.equal(result.code, 5, result.out);
+  const byPoll = Array.from(Map.groupBy(result.calls, (call) => call.at).values(), (calls) => priorReads({ calls }));
+  const [cold, ...warm] = byPoll;
+  const olderOrder = defined(cold).slice(1);
+  assert.equal(olderOrder.length, 28);
+  assert.deepEqual(
+    warm.map((shas) => shas.slice(1)),
+    [...olderOrder, defined(olderOrder[0])].map((sha) => [sha]),
+  );
+});
+
+await test("a cold snapshot prefers the recent commit over the older force-push tip after a regular push", async () => {
+  const immediate = historySha(1);
+  const result = await watch(
+    [
+      {
+        ...READY,
+        commits: [NEXT_HEAD, immediate, HEAD],
+        forcePushes: [forcePush(OLD, NEXT_HEAD, 1)],
+        checkRunsBySha: {
+          [NEXT_HEAD]: [check(REVIEW, "failure")],
+          [immediate]: [check(REVIEW, "success")],
+        },
+      },
+    ],
+    { args: ["--once", "--check", REVIEW], subprocess: true },
+  );
+  assert.equal(result.code, 5, result.out);
+  assert.match(result.out, /success on 0101010, not on abe04d4/);
+  assert.deepEqual(priorReads(result), [immediate]);
+});
+
+await test("a fast-forward after a force push keeps the newly displaced tip ahead of an observed older head", async () => {
+  const previous = historySha(9);
+  const checkRunsBySha = {
+    [previous]: [check(REVIEW, "success")],
+    [OLD]: [check(REVIEW, "failure")],
+  };
+  const forcePushes = [forcePush(OLD, NEXT_HEAD, 1)];
+  const snapshots = [
+    { pullRequest: open({ headRefOid: previous }), checkRuns: [check(REVIEW, "success"), check("CI", null)] },
+    { pullRequest: open({ headRefOid: NEXT_HEAD }), checkRuns: [check("CI", null)], forcePushes, checkRunsBySha },
+    { pullRequest: open(), checkRuns: [check("CI", null)], forcePushes, checkRunsBySha, commits: [NEXT_HEAD, HEAD] },
+  ];
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW }] } };
+  for (const checkArgs of [[], ["--check", REVIEW, "--check", "CI"]]) {
+    const result = await watch(snapshots, { config, args: ["--timeout", "40", ...checkArgs] });
+    assert.equal(result.code, 5, result.out);
+    assert.match(result.out, /failure on 11a9aa0, not on c123456/);
+    assert.match(result.out, /failure on 11a9aa0, not on abe04d4/);
+    assert.doesNotMatch(result.out, /success on 0909090, not on abe04d4/);
+  }
+});
+
+await test("a late older result can supersede terminal stale evidence without re-reading the terminal tip", async () => {
+  const [primary, sooner, later, terminal] = [1, 2, 3, 4].map(historySha);
+  const fallback = defined(terminal);
+  const late = defined(later);
+  const snapshot = {
+    ...READY,
+    commits: [fallback, late, defined(sooner), defined(primary), HEAD],
+    checkRunsBySha: { [fallback]: [check(REVIEW, "success")] },
+  };
+  const result = await watch(
+    [
+      snapshot,
+      snapshot,
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, null)] } },
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, "success")] } },
+      { ...snapshot, checkRunsBySha: { ...snapshot.checkRunsBySha, [late]: [check(REVIEW, "success")] } },
+      { ...snapshot, checkRuns: [check(REVIEW, "success")] },
+    ],
+    { args: ["--check", REVIEW, "--interval", "60", "--timeout", "320"] },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /success on 0404040, not on abe04d4/);
+  assert.match(result.out, /in_progress on 0303030, not on abe04d4/);
+  assert.match(result.out, /success on 0303030, not on abe04d4/);
+  const byPoll = Array.from(Map.groupBy(result.calls, (call) => call.at).values(), (calls) => priorReads({ calls }));
+  assert.deepEqual(byPoll, [
+    [primary, sooner, late, fallback],
+    [primary, sooner],
+    [primary, late],
+    [primary, sooner],
+    [primary, late],
+    [],
+  ]);
+});
+
+await test("a moved head invalidates a cached predecessor miss before the usual refresh interval", async () => {
+  const result = await watch(
+    [
+      { ...READY, forcePushes: [forcePush(OLD, HEAD, 1)] },
+      {
+        ...READY,
+        pullRequest: open({ headRefOid: NEXT_HEAD }),
+        forcePushes: [forcePush(HEAD, OLD, 2), forcePush(OLD, NEXT_HEAD, 3)],
+        checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+      },
+      {
+        ...READY,
+        pullRequest: open({ headRefOid: NEXT_HEAD }),
+        checkRuns: [check(REVIEW, "success")],
+      },
+    ],
+    { args: ["--check", REVIEW, "--interval", "10", "--timeout", "30"] },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /success on 11a9aa0, not on c123456/);
+});
+
+await test("cold snapshots find a dropped tip with a verified workflow or status after several force pushes", async () => {
+  const shas = Array.from({ length: 6 }, (_, id) => String(id + 1).repeat(40));
+  const newer = defined(shas.at(-1));
+  const events = shas.map((sha, id) => forcePush(sha, shas[id + 1] ?? HEAD, id + 2));
+  const snapshot = {
+    ...READY,
+    commits: [NEXT_HEAD, HEAD],
+    forcePushes: [defined(events.at(-1)), forcePush(OLD, defined(shas[0]), 1), ...events.slice(0, -1)],
+    checkRunsBySha: {
+      [newer]: [check(REVIEW, "failure", CI_SUITE)],
+      [OLD]: [check(REVIEW, "success", CI_SUITE)],
+    },
+    runsBySha: {
+      [newer]: [
+        {
+          ...ciRun("pull_request", "failure", [{ number: 419, base: { ref: "main" }, head: { sha: newer } }]),
+          name: "CI",
+        },
+      ],
+      [OLD]: [
+        {
+          ...ciRun("pull_request", "success", [{ number: 418, base: { ref: "main" }, head: { sha: OLD } }]),
+          name: "CI",
+        },
+      ],
+    },
+    statusesBySha: { [OLD]: [{ context: "Review status", state: "pending" }] },
+  };
+  const name = `CI / ${REVIEW}`;
+  const result = await watch([snapshot], {
+    config: { "*": { reviewers: [{ name: REVIEW, check: name, timeoutSeconds: 45 }] } },
+    args: ["--once", "--json", "--check", name, "--check", "Review status"],
+    subprocess: true,
+  });
+  assert.equal(result.code, 5, result.out);
+  const fields = parseObject(result.out);
+  assert.equal(fields["state"], "OPEN");
+  assert.match(String(fields["reason"]), /CI \/ Review bot: success on 11a9aa0, not on abe04d4/);
+  assert.match(String(fields["reason"]), /Review status: pending on 11a9aa0, not on abe04d4/);
+  assert.equal(fields["staleCheckTimeoutSeconds"], 300);
+  assert.deepEqual(priorReads(result), [...shas.toReversed(), OLD]);
+  const workflowOnly = await watch([snapshot], {
+    config: { "*": { reviewers: [{ name: REVIEW, check: name, timeoutSeconds: 45 }] } },
+    args: ["--once", "--json"],
+  });
+  assert.equal(workflowOnly.code, 5, workflowOnly.out);
+  assert.equal(parseObject(workflowOnly.out)["staleCheckTimeoutSeconds"], 45);
+});
+
+await test("a late prior status is refreshed and a check on the current head takes precedence", async () => {
+  const path = `repos/fitchmultz/pi/commits/${OLD}/status?per_page=100`;
+  const snapshot = {
+    ...READY,
+    commits: [NEXT_HEAD, HEAD],
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    restEtags: { [path]: '"empty"' },
+  };
+  const result = await watch(
+    [
+      snapshot,
+      snapshot,
+      {
+        ...snapshot,
+        restEtags: { [path]: '"pending"' },
+        statusesBySha: { [OLD]: [{ context: REVIEW, state: "pending" }] },
+      },
+      {
+        ...snapshot,
+        restEtags: { [path]: '"success"' },
+        statusesBySha: { [OLD]: [{ context: REVIEW, state: "success" }] },
+      },
+      { ...snapshot, statuses: [{ context: REVIEW, state: "pending" }] },
+      { ...snapshot, statuses: [{ context: REVIEW, state: "success" }] },
+    ],
+    { args: ["--check", REVIEW, "--timeout", "100"] },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /Review bot: not started on abe04d4/);
+  assert.match(result.out, /Review bot: pending on 11a9aa0, not on abe04d4/);
+  assert.match(result.out, /Review bot: success on 11a9aa0, not on abe04d4/);
+  assert.match(result.out, /Review bot: pending on abe04d4/);
+  assert.deepEqual(priorReads(result), [OLD, NEXT_HEAD, OLD, OLD, OLD]);
+  assert.deepEqual(
+    result.calls
+      .filter(({ argv }) => argv[1] === path)
+      .map(({ argv }) => argv.find((arg) => arg.startsWith("If-None-Match: "))),
+    [undefined, 'If-None-Match: "empty"', 'If-None-Match: "empty"', 'If-None-Match: "pending"'],
+  );
+});
+
+await test("the selected stale-check deadline honors reviewer config without preempting other checks", async () => {
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] } };
+  const capped = await watch([snapshot], {
+    args: ["--check", REVIEW, "--interval", "120", "--timeout", "1000"],
+    config,
+  });
+  assert.equal(capped.code, 9, capped.out);
+  assert.match(capped.out, /UNKNOWN:.*success on 11a9aa0, not on abe04d4/);
+  assert.match(capped.out, /timed out after 45 s/);
+  assert.deepEqual(capped.sleeps, [45_000]);
+
+  const ordinaryTimeout = await watch([snapshot], {
+    args: ["--check", REVIEW, "--interval", "120", "--timeout", "30"],
+    config,
+  });
+  assert.equal(ordinaryTimeout.code, 5, ordinaryTimeout.out);
+  assert.match(ordinaryTimeout.out, /BLOCKED: timed out after 30 s/);
+  assert.deepEqual(ordinaryTimeout.sleeps, [30_000]);
+
+  const pending = { ...snapshot, checkRuns: [check("CI", null)] };
+  for (const checkArgs of [[], ["--check", REVIEW, "--check", "CI"]]) {
+    const args = ["--once", "--json", ...checkArgs];
+    const mixed = await watch([pending], { args, config });
+    assert.equal(mixed.code, 5, mixed.out);
+    assert.ok(!("staleCheckTimeoutSeconds" in parseObject(mixed.out)));
+
+    const finished = { ...snapshot, checkRuns: [check("CI", "success"), check(REVIEW, "success")] };
+    const result = await watch([pending, pending, finished], {
+      args: ["--interval", "60", "--timeout", "200", ...checkArgs],
+      config,
+    });
+    assert.equal(result.code, 0, result.out);
+    assert.deepEqual(result.sleeps, [60_000, 60_000]);
+  }
+});
+
+await test("selected stale checks honor the longest matching reviewer cap, like normal readiness", async () => {
+  const name = `CI / ${REVIEW}`;
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success", CI_SUITE)] },
+    runsBySha: { [OLD]: [{ ...ciRun("push"), name: "CI" }] },
+  };
+  const config = {
+    "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] },
+    "fitchmultz/pi": { reviewers: [{ name, check: name, timeoutSeconds: 120 }] },
+  };
+  for (const checkArgs of [[], ["--check", name]]) {
+    const result = await watch([snapshot], { config, args: ["--once", "--json", ...checkArgs] });
+    assert.equal(result.code, 5, result.out);
+    assert.equal(parseObject(result.out)["staleCheckTimeoutSeconds"], 120);
+  }
+});
+
+await test("a verified stale workflow check caps its unqualified required context but cannot cover another workflow", async () => {
+  const name = `CI / ${REVIEW}`;
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success", CI_SUITE)] },
+    runsBySha: { [OLD]: [{ ...ciRun("push"), name: "CI" }] },
+  };
+  const config = { "*": { reviewers: [{ name, check: name, timeoutSeconds: 45 }] } };
+  const matching = { ...snapshot, branch: { protection: { required_status_checks: { contexts: [REVIEW] } } } };
+  const unrelated = {
+    ...snapshot,
+    branch: { protection: { required_status_checks: { contexts: [`Other workflow / ${REVIEW}`] } } },
+  };
+  for (const checkArgs of [[], ["--check", name]]) {
+    const once = await watch([matching], { config, args: ["--once", "--json", ...checkArgs] });
+    assert.equal(once.code, 5, once.out);
+    assert.equal(parseObject(once.out)["staleCheckTimeoutSeconds"], 45);
+
+    const watched = await watch([matching], { config, args: ["--interval", "120", "--timeout", "90", ...checkArgs] });
+    assert.equal(watched.code, 9, watched.out);
+    assert.deepEqual(watched.sleeps, [45_000]);
+  }
+  const ordinary = await watch([unrelated], { config, args: ["--once", "--json"] });
+  assert.equal(ordinary.code, 5, ordinary.out);
+  assert.ok(!("staleCheckTimeoutSeconds" in parseObject(ordinary.out)));
+  const stillWaiting = await watch([unrelated], { config, args: ["--interval", "60", "--timeout", "90"] });
+  assert.equal(stillWaiting.code, 5, stillWaiting.out);
+  assert.match(stillWaiting.out, /Other workflow \/ Review bot/);
+});
+
+await test("the earlier deadline wins when an in-flight check poll oversteps the stale cap and overall timeout", async () => {
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const delayed = { ...snapshot, latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds: 30_000 } };
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] } };
+  for (const checkArgs of [[], ["--check", REVIEW]]) {
+    const watched = await watch([snapshot, delayed], {
+      config,
+      args: ["--interval", "120", "--timeout", "50", ...checkArgs],
+    });
+    assert.equal(watched.code, 9, watched.out);
+    assert.deepEqual(watched.sleeps, [45_000]);
+
+    const earlierGlobal = await watch([snapshot, delayed], {
+      config,
+      args: ["--interval", "30", "--timeout", "40", ...checkArgs],
+    });
+    assert.equal(earlierGlobal.code, 5, earlierGlobal.out);
+    assert.match(earlierGlobal.out, /timed out after 40 s/);
+    assert.deepEqual(earlierGlobal.sleeps, [30_000]);
   }
 });
 
@@ -307,7 +796,6 @@ await test("new PR flags reject invalid combinations without contacting GitHub",
     ["--check", "CI", "--required-checks-only"],
     ["--check", "CI", "--until", "MERGED"],
     ["--until", "closed"],
-    ["--json", "--until", "merged"],
     ["419", "--sha", "HEAD"],
   ]) {
     const result = await watch([], { args });
@@ -321,6 +809,24 @@ await test("watch-pr help shows that several PRs can be watched without --once",
   assert.equal(help.code, 0, help.err);
   assert.match(help.out, /^Usage: watch-pr\.mjs <number\|url> \[<number\|url> \.\.\.\]/);
   assert.doesNotMatch(help.out, /^\s+watch-pr\.mjs --once/m);
+});
+
+await test("multi-PR --once applies the same requested SHA in text and JSON snapshots", async () => {
+  const older = open({ headRefOid: OLD });
+  const merged = open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" });
+  const polls = [{ pullRequest: older }, { pullRequest: merged }];
+  const args = ["419", "--once", "--sha", HEAD.slice(0, 7).toUpperCase()];
+  const text = await watch(polls, { config: null, args });
+  assert.equal(text.code, 5, text.err + text.out);
+  assert.match(text.out, /pull\/418 +BLOCKED:.*\nhttps:\/\/github\.com\/fitchmultz\/pi\/pull\/419 +MERGED/);
+  const json = await watch(polls, { config: null, args: [...args, "--json"] });
+  assert.equal(json.code, 5, json.err + json.out);
+  const [waiting, settled] = objects(JSON.parse(json.out));
+  assert.equal(defined(waiting)["pr"], older.url);
+  assert.equal(defined(waiting)["expectedHead"], HEAD.slice(0, 7));
+  assert.equal(defined(waiting)["head"], OLD);
+  assert.equal(defined(settled)["pr"], merged.url);
+  assert.equal(defined(settled)["verdict"], "MERGED");
 });
 
 await test("--until merged waits at readiness, preserves snapshots, and returns the actual merge metadata", async () => {
@@ -435,17 +941,60 @@ await test("the multi-PR barrier keeps each settled result and waits for all rem
   ]);
 });
 
-await test("an independent GitHub host polls and reaches its deadline while another host's poll is in flight", async (t) => {
+await test("a slow same-host CLI read does not consume another PR's real one-second deadline", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-barrier-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cli = join(temp, "gh");
+  writeFileSync(
+    cli,
+    `#!${process.execPath}
+const { setTimeout } = require("node:timers/promises");
+async function main() {
+  if (process.argv[2] === "auth") {
+    process.exitCode = 1;
+    return;
+  }
+  if (process.argv.includes("number=418")) {
+    await setTimeout(1150);
+    console.error("gh: Bad Gateway (HTTP 502)");
+    process.exitCode = 1;
+    return;
+  }
+  if (!process.argv.includes("number=419")) throw new Error("unexpected query");
+  const pullRequest = ${JSON.stringify(open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }))};
+  console.log("HTTP/2.0 200 OK\\n\\n" + JSON.stringify({ data: { repository: { pullRequest } } }));
+}
+void main();
+`,
+    { mode: 0o755 },
+  );
+  const config = join(temp, "watch-pr.json");
+  writeFileSync(config, JSON.stringify({ "*": { gh: cli } }));
+  const script = fileURLToPath(new URL("../skills/watch-pr/scripts/watch-pr.mjs", import.meta.url));
+  const run = promisify(execFile);
+  const opts = { env: { ...process.env, WATCH_PR_CONFIG: config, GH_HOST: "GITHUB.COM" }, timeout: 5000 };
+  const args = ["--repo", "fitchmultz/pi", "--timeout", "1"];
+  const single = await run(process.execPath, [script, "419", ...args], opts);
+  assert.match(single.stdout, /^MERGED/m);
+  await assert.rejects(run(process.execPath, [script, "418", "419", ...args], opts), {
+    code: 5,
+    stdout: /pull\/418 +BLOCKED: timed out after 1 s.*\nhttps:\/\/github\.com\/fitchmultz\/pi\/pull\/419 +MERGED/,
+  });
+});
+
+await test("a same-host PR reaches its deadline while its sibling's poll remains in flight", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-groups-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   /** @type {string[]} */
   const events = [];
   /** @type {PromiseWithResolvers<void>} */
   const independentTimeout = Promise.withResolvers();
+  /** @type {import("../skills/watch-pr/scripts/watch-pr-multi.mjs").SharedWatchClient[]} */
+  const clients = [];
   const prs = [
-    { owner: "acme", repo: "app", number: 1, host: "github.com" },
-    { owner: "acme", repo: "app", number: 2, host: "github.example.test" },
-    { owner: "acme", repo: "app", number: 3, host: "github.com" },
+    { owner: "acme", repo: "app", number: 1 },
+    { owner: "acme", repo: "app", number: 2, host: "github.com" },
+    { owner: "acme", repo: "app", number: 3, host: "github.example.test" },
   ];
   const options = {
     prs,
@@ -461,8 +1010,9 @@ await test("an independent GitHub host polls and reaches its deadline while anot
   const result = await runWithHarness(() =>
     watchPullRequests(
       options,
-      { WATCH_PR_CONFIG: join(temp, "watch-pr.json") },
+      { WATCH_PR_CONFIG: join(temp, "watch-pr.json"), GH_HOST: "GITHUB.COM" },
       ({ owner, repo, host, number }, _options, { shared }) => {
+        clients.push(shared);
         const pr = `https://${host ?? "github.com"}/${owner}/${repo}/pull/${String(number)}`;
         return {
           shared,
@@ -470,8 +1020,13 @@ await test("an independent GitHub host polls and reaches its deadline while anot
           async poll() {
             events.push(`poll ${String(number)}`);
             if (number === 1) {
-              // Yield one event-loop turn so a broken serial barrier fails without hanging.
-              await Promise.race([independentTimeout.promise, nextTurn()]);
+              // The real-time fallback ensures a broken serial barrier fails without hanging.
+              const controller = new AbortController();
+              try {
+                await Promise.race([independentTimeout.promise, delay(100, undefined, { signal: controller.signal })]);
+              } finally {
+                controller.abort();
+              }
               events.push("finish 1");
             }
             return number === 2
@@ -487,7 +1042,9 @@ await test("an independent GitHub host polls and reaches its deadline while anot
       },
     ),
   );
-  assert.deepEqual(events, ["poll 1", "poll 2", "timeout 2", "finish 1", "poll 3"]);
+  assert.equal(clients[0], clients[1]);
+  assert.notEqual(clients[0], clients[2]);
+  assert.deepEqual(events, ["poll 1", "poll 2", "poll 3", "timeout 2", "finish 1"]);
   assert.equal(result.code, 5);
   assert.deepEqual(result.sleeps, [1000]);
   assert.match(result.stdout, /pull\/1 +READY\n.*pull\/2 +BLOCKED: timed out\n.*pull\/3 +READY/);
@@ -500,7 +1057,7 @@ await test("the barrier honors a reviewer deadline without polling a different P
   const result = await watch(
     [
       stillReviewing,
-      { pullRequest: other, checkRuns: [check("CI", null)] },
+      { pullRequest: other, checkRuns: stillReviewing.checkRuns },
       stillReviewing,
       { pullRequest: { ...other, state: "MERGED" } },
     ],
@@ -532,19 +1089,13 @@ await test("multi-PR timeout preserves a settled result and shared rate limits d
   );
   assert.deepEqual(timeout.sleeps, [5000]);
 
-  const limited = {
-    pullRequest: READY.pullRequest,
-    fail: {
-      query: "commits(last:10)",
-      status: 403,
-      headers: { "Retry-After": "40" },
-      stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
-      body: { message: "You have exceeded a secondary rate limit." },
-    },
-  };
+  const limited = { pullRequest: READY.pullRequest, fail: secondaryLimit("40") };
   const other = open({ url: "https://github.com/acme/app/pull/420", state: "CLOSED" });
   const recovered = await watch(
-    { "gh-personal": [limited, MERGED, merged], "gh-work": [{ pullRequest: other }] },
+    {
+      "gh-personal": [limited, { ...pending, pullRequest: open({ url: merged.pullRequest.url }) }, MERGED, merged],
+      "gh-work": [{ pullRequest: other }],
+    },
     {
       config: { "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } },
       args: ["419", defined(other.url), "--timeout", "100"],
@@ -554,37 +1105,98 @@ await test("multi-PR timeout preserves a settled result and shared rate limits d
   const calls = prReads(recovered);
   assert.deepEqual(
     calls.map(({ number }) => number),
-    ["418", "420", "418", "419"],
+    ["418", "419", "420", "418", "419"],
   );
   assert.equal(defined(calls[1]).at, defined(calls[0]).at);
+  assert.equal(defined(calls[2]).at, defined(calls[0]).at);
   assert.equal(defined(calls[3]).at - defined(calls[0]).at, 40_000);
+  assert.equal(defined(calls[4]).at - defined(calls[0]).at, 40_000);
+  assert.equal(
+    recovered.calls.filter(({ program, at }) => program === "gh-personal" && at < defined(calls[3]).at).length,
+    2,
+    "only the two initial reads were sent before Retry-After expired",
+  );
   assert.deepEqual(recovered.sleeps, [40_000]);
 });
 
-await test("a different PR resets the shared backoff when the rate-limited PR times out", async () => {
-  const b = open({ url: "https://github.com/acme/app/pull/419", state: "MERGED" });
-  const c = open({ url: "https://github.com/acme/app/pull/420", state: "MERGED" });
-  /** @param {string} seconds */
-  const failure = (seconds) => ({
+/** @param {string} seconds */
+function secondaryLimit(seconds) {
+  return {
     query: "commits(last:10)",
     status: 403,
     headers: { "Retry-After": seconds },
     stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)",
     body: { message: "You have exceeded a secondary rate limit." },
-  });
+  };
+}
+
+await test("a successful poll after cooldown resets the shared backoff even when the rate-limited PR times out", async () => {
+  const other = open({ url: "https://github.com/acme/app/pull/419" });
+  const pending = { pullRequest: other, checkRuns: [check("CI", null)] };
+  const merged = { pullRequest: { ...other, state: "MERGED" } };
   const result = await watch(
     [
-      { pullRequest: READY.pullRequest, fail: failure("40") },
-      { pullRequest: b },
-      { pullRequest: c, fail: failure("1") },
-      { pullRequest: c },
+      { pullRequest: READY.pullRequest, fail: secondaryLimit("40") },
+      pending,
+      pending,
+      { ...merged, fail: secondaryLimit("1") },
+      merged,
     ],
     {
       config: { "*": { timeoutSeconds: 60 }, "fitchmultz/pi": { timeoutSeconds: 5 } },
-      args: [defined(b.url), defined(c.url)],
+      args: [defined(other.url)],
     },
   );
   assert.equal(result.code, 5, result.out);
-  assert.match(result.out, /2\/3 pull requests passed/);
-  assert.deepEqual(result.sleeps, [5000, 35_000, 1000]);
+  assert.match(result.out, /1\/2 pull requests passed/);
+  assert.deepEqual(result.sleeps, [5000, 35_000, 15_000, 1000]);
+});
+
+await test("an already in-flight success cannot reset a newer shared rate limit", async () => {
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
+  const result = await watch(
+    [{ ...MERGED, fail: secondaryLimit("40") }, merged, { ...MERGED, fail: secondaryLimit("1") }, MERGED],
+    { config: null, args: ["419", "--timeout", "125"] },
+  );
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.deepEqual(result.sleeps, [40_000, 80_000]);
+  assert.deepEqual(
+    prReads(result).map(({ number }) => number),
+    ["418", "419", "418", "418"],
+  );
+});
+
+await test("the next secondary backoff uses the longest secondary Retry-After regardless of response order", async () => {
+  const merged = { pullRequest: open({ url: "https://github.com/fitchmultz/pi/pull/419", state: "MERGED" }) };
+  const short = secondaryLimit("10");
+  const long = secondaryLimit("40");
+  const primary = {
+    ...long,
+    headers: {
+      ...long.headers,
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(Math.floor(Date.now() / 1000)),
+    },
+    stderr: "gh: API rate limit exceeded. (HTTP 403)",
+    body: { message: "API rate limit exceeded." },
+  };
+  for (const [first, second, nextWait] of /** @type {const} */ ([
+    [short, long, 80_000],
+    [long, short, 80_000],
+    [primary, short, 20_000],
+    [short, primary, 20_000],
+  ])) {
+    const result = await watch(
+      [
+        { ...MERGED, fail: first },
+        { ...merged, fail: second },
+        { ...MERGED, fail: secondaryLimit("1") },
+        merged,
+        MERGED,
+      ],
+      { config: null, args: ["419", "--timeout", "125"] },
+    );
+    assert.equal(result.code, 0, result.err + result.out);
+    assert.deepEqual(result.sleeps, [40_000, nextWait]);
+  }
 });

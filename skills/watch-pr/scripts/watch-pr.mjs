@@ -49,7 +49,6 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
  * @typedef {import("./verdict.mjs").ExpectedChecks} ExpectedChecks
  * @typedef {import("./verdict.mjs").ReadinessOutcome} ReadinessOutcome
  * @typedef {import("./verdict.mjs").ReviewerState} ReviewerState
- * @typedef {import("./verdict.mjs").VerdictFields} VerdictFields
  * @typedef {{
  *   pr: PrTarget,
  *   startHead: string | null,
@@ -66,6 +65,7 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
  *   runs?: WorkflowRunItem[],
  *   buckets?: CheckBuckets,
  *   failedQueueChecks?: CheckItem[],
+ *   queueFailure?: import("./verdict-render.mjs").MergeQueueFailure | undefined,
  *   threads?: ThreadPartition,
  *   unaddressedComments?: IssueComment[],
  *   expected?: ExpectedChecks,
@@ -217,6 +217,27 @@ function toOpenView(view) {
 }
 
 /**
+ * Classifies the blocker already chosen by immediateOutcome.
+ * @param {NonNullable<ReturnType<typeof toOpenView>>} view
+ * @param {number} exitCode
+ * @returns {import("./verdict-render.mjs").MergeQueueFailure | undefined}
+ */
+function queueFailureFor({ facts, buckets, ejectedMergeQueue }, exitCode) {
+  if (exitCode === EXIT.failingChecks && facts.mergeQueue?.state === "UNMERGEABLE") {
+    return "unmergeable";
+  }
+  // A failure on the PR head takes precedence over a disappeared queue entry.
+  if (
+    ejectedMergeQueue &&
+    buckets.failed.length === 0 &&
+    (exitCode === EXIT.failingChecks || exitCode === EXIT.mergeGate)
+  ) {
+    return "ejected";
+  }
+  return;
+}
+
+/**
  * @param {PrTarget} pr
  * @param {WatchOptions} options
  * @param {WatchSessionContext} context
@@ -227,9 +248,10 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const checkOnly = selectedChecks.length > 0;
   const workflowRefs = !requiredChecksOnly && !checkOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+  const deadline = once || timeout === 0 ? Infinity : timeout;
   const { executable, source } = cli;
   const github = createGitHub(shared.client);
-  const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks);
+  const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks, elapsed);
   const reviewerChecks = settings.reviewers.flatMap((rule) => (rule.check !== undefined ? [rule.check] : []));
   const optionalChecks = settings.optionalChecks;
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
@@ -305,6 +327,9 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     tracker.startHead ??= facts.head;
     view.startHead = tracker.startHead;
+    if (!headFirstSeenAt.has(facts.head)) {
+      headFirstSeenAt.set(facts.head, elapsed());
+    }
     if (checkOnly) {
       view.checkOutcome = await observeSelectedChecks(facts);
       return view;
@@ -318,9 +343,9 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       github.commitChecks(pr, facts.head, facts),
       cachedRead(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
     ]);
-    priorChecks.rememberWorkflows(facts.head, checks);
+    priorChecks.rememberWorkflows(facts, checks);
     const names = selectedChecks;
-    const input = { facts, checks, names, required };
+    const input = { facts, checks, names, required, reviewers: settings.reviewers };
     const current = assessSelectedChecks({ ...input, stale: new Map() });
     if (current.kind !== "waiting") {
       return current;
@@ -333,9 +358,6 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   async function observeMergeReadiness(view) {
     const { facts } = view;
     const nowElapsed = elapsed();
-    if (!headFirstSeenAt.has(facts.head)) {
-      headFirstSeenAt.set(facts.head, nowElapsed);
-    }
     const elapsedOnHead = Math.max(0, nowElapsed - (headFirstSeenAt.get(facts.head) ?? nowElapsed));
     const queue = prepareQueueChecks({ activeMergeQueue: tracker.activeMergeQueue, facts, github, pr });
     tracker.activeMergeQueue = queue.activeMergeQueue;
@@ -347,7 +369,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       queue.queueChecksRead,
     ]);
     const { checks, runs } = commitCheckResult;
-    priorChecks.rememberWorkflows(facts.head, checks);
+    priorChecks.rememberWorkflows(facts, checks);
     view.checks = checks;
     view.runs = runs;
     view.buckets = partitionChecks(checks, {
@@ -473,10 +495,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     view.expected = nextExpected;
   }
 
-  /** @param {string} text */
   const logPrefix = options.prs.length > 1 ? `${pr.owner}/${pr.repo}#${pr.number}: ` : "";
   /** @param {string} text */
-  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${logPrefix}${text}\n`);
+  const log = (text) => {
+    if (!options.json) {
+      process.stdout.write(`${new Date().toISOString()} ${logPrefix}${text}\n`);
+    }
+  };
   const logProgress = createProgressLogger(log, elapsed);
   /**
    * @param {number} exitCode
@@ -507,9 +532,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       return { kind: "waiting", waiting: ["PR head changed during the read"] };
     }
     if (checkOnly) {
-      return current.state === "OPEN"
-        ? { kind: "ready", exitCode: EXIT.ready }
-        : { kind: "waiting", waiting: ["PR state changed during the read"] };
+      if (current.state !== "OPEN") {
+        return { kind: "waiting", waiting: ["PR state changed during the read"] };
+      }
+      if (current.baseRef !== view.facts.baseRef) {
+        return { kind: "waiting", waiting: ["PR base changed during the read"] };
+      }
+      return { kind: "ready", exitCode: EXIT.ready };
     }
     const identityReason = changedIdentityReason(current, view.facts);
     if (identityReason !== null) {
@@ -542,6 +571,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const immediate = immediateOutcome(openView);
     if (immediate !== null) {
+      view.queueFailure = queueFailureFor(openView, immediate.exitCode);
       return immediate;
     }
     if (workflowRefs) {
@@ -551,14 +581,15 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       }
     }
     const context = view.reviewerContext;
-    if (context !== undefined) {
-      const staleChecks = await priorChecks.find(view.facts, context.checks, reviewerChecks, context.required ?? []);
-      if (staleChecks.size > 0) {
-        view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
-        openView.reviewers = view.reviewers;
-      }
+    const staleChecks =
+      context === undefined
+        ? undefined
+        : await priorChecks.find(view.facts, context.checks, reviewerChecks, context.required ?? []);
+    if (context !== undefined && staleChecks !== undefined && staleChecks.size > 0) {
+      view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
+      openView.reviewers = view.reviewers;
     }
-    return assessReadiness(openView, { firstLook: !once && !seen.has(view.facts.head) });
+    return assessReadiness(openView, { firstLook: !once && !seen.has(view.facts.head), staleChecks });
   }
 
   /**
@@ -599,24 +630,45 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
 
   /**
    * @param {ObservationView} view
+   * @param {import("./verdict-render.mjs").SettledOutcome} outcome
+   * @param {number} [staleCap]
+   * @returns {{ done: true, result: WatchResult }}
+   */
+  function settleOutcome(view, outcome, staleCap) {
+    const fields = verdictFields(view, outcome);
+    if (once && options.json && view.facts.state === "OPEN" && staleCap !== undefined) {
+      fields.staleCheckTimeoutSeconds = staleCap;
+    }
+    return { done: true, result: { fields, text: render(fields, view) } };
+  }
+
+  /**
+   * @param {ObservationView} view
    * @param {ReadinessOutcome} outcome
    * @returns {{ done: true, result: WatchResult } | { done: false, wake: number }}
    */
   function finalizeOutcome(view, outcome) {
-    if (outcome.kind === "waiting" && (once || timedOut())) {
-      const still = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
-      return finalizeOutcome(view, still);
-    }
     if (outcome.kind !== "waiting") {
-      /** @type {VerdictFields} */
-      const fields = verdictFields(view, outcome);
-      return { done: true, result: { fields, text: render(fields, view) } };
+      return settleOutcome(view, outcome);
+    }
+    const firstSeen = headFirstSeenAt.get(view.facts.head) ?? elapsed();
+    const staleCap = outcome.staleCheckTimeoutSeconds;
+    const selectedStaleDeadline = checkOnly && staleCap !== undefined ? firstSeen + staleCap : Infinity;
+    if (once || (timedOut() && deadline <= selectedStaleDeadline)) {
+      const why = once ? "not ready" : `timed out after ${timeout} s`;
+      return settleOutcome(view, stillWaiting(outcome.waiting, why), staleCap);
+    }
+    if (staleCap !== undefined && elapsed() >= selectedStaleDeadline) {
+      return settleOutcome(view, {
+        kind: "unknown",
+        exitCode: EXIT.unknown,
+        reason: `timed out after ${staleCap} s; waiting for: ${outcome.waiting.join("; ")}`,
+      });
     }
     lastWaiting = { view, waiting: outcome.waiting };
     logProgress(`waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`);
-    let wake = nextPollAt(elapsed(), interval);
+    let wake = Math.min(nextPollAt(elapsed(), interval), selectedStaleDeadline);
     if (outcome.onlyTimedWaits === true) {
-      const firstSeen = headFirstSeenAt.get(view.facts.head) ?? elapsed();
       const deadlines = (view.reviewers ?? [])
         .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
         .map((reviewer) => firstSeen + (reviewer.timeoutSeconds ?? 0));
@@ -671,25 +723,45 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const seen = new Set();
   /** @type {string | undefined} */
   let lastQueryError;
-  /** @param {unknown} error @returns {PollStep} */
-  function handlePollError(error) {
+  /**
+   * @param {QueryError} error
+   * @param {import("./gh-client.mjs").RateLimitInfo} limit
+   * @param {number} startedAt
+   * @param {boolean} expired
+   * @returns {PollStep}
+   */
+  function handleRateLimit(error, limit, startedAt, expired) {
+    const now = elapsed();
+    const decision = shared.rateBackoff.onRateLimit(limit, { once, overlapping: startedAt < shared.notBefore });
+    const { description } = decision;
+    const retryAt = now + (limit.notBefore - Date.now()) / 1000;
+    const notBefore = decision.action === "wait" ? Math.max(retryAt, now + decision.waitSeconds) : retryAt;
+    if (!once && notBefore > shared.notBefore) {
+      shared.notBefore = notBefore;
+      shared.rateLimit = { error, description };
+    }
+    if (expired && !once) {
+      return { done: true, result: queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${description}`) };
+    }
+    if (decision.action === "abort") {
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
+    }
+    lastQueryError = description;
+    const waitSeconds = Math.max(0, shared.notBefore - now);
+    log(
+      `${description}; ${waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(waitSeconds)} s`}`,
+    );
+    return { done: false, wake: shared.notBefore };
+  }
+
+  /** @param {unknown} error @param {number} startedAt @returns {PollStep} */
+  function handlePollError(error, startedAt) {
     if (!(error instanceof QueryError)) {
       throw error instanceof Error ? error : new Error(String(error));
     }
     const state = { once, timedOut: timedOut(), timeout };
     if (error.rateLimit !== undefined) {
-      const decision = shared.rateBackoff.onRateLimit(error.rateLimit, state);
-      if (decision.action === "abort") {
-        return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
-      }
-      shared.sawRateLimit = true;
-      shared.notBefore = elapsed() + decision.waitSeconds;
-      shared.limitDescription = decision.description;
-      lastQueryError = decision.description;
-      log(
-        `${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`,
-      );
-      return { done: false, wake: shared.notBefore };
+      return handleRateLimit(error, error.rateLimit, startedAt, state.timedOut);
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
@@ -702,25 +774,25 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
 
   return {
     shared,
-    deadline: once || timeout === 0 ? Infinity : timeout,
+    deadline,
     async poll() {
+      const startedAt = elapsed();
       try {
         const step = await runOnePoll();
         lastQueryError = undefined;
         backoff.reset();
-        if (shared.sawRateLimit) {
-          shared.sawRateLimit = false;
+        if (shared.rateLimit !== undefined && startedAt >= shared.notBefore) {
           shared.rateBackoff.reset();
-          shared.limitDescription = undefined;
+          shared.rateLimit = undefined;
         }
         return step;
       } catch (error) {
-        return handlePollError(error);
+        return handlePollError(error, startedAt);
       }
     },
     onTimeout() {
       const label = `timed out after ${timeout} s`;
-      const failure = lastQueryError ?? (shared.notBefore > elapsed() ? shared.limitDescription : undefined);
+      const failure = lastQueryError ?? (shared.notBefore > elapsed() ? shared.rateLimit?.description : undefined);
       if (failure !== undefined) {
         return queryBlocked(EXIT.timeout, `${label}; ${failure}`);
       }

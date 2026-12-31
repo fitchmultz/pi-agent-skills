@@ -43,7 +43,7 @@ import { classifyWorkflow } from "./triggers.mjs";
  *   elapsedSeconds?: number | undefined,
  *   staleHead?: string | undefined,
  * }} ReviewerState
- * @typedef {{ head: string, detail: string }} StaleCheck
+ * @typedef {{ head: string, check: CheckItem }} StaleCheck
  * @typedef {{
  *   head: string,
  *   baseRef?: string | null | undefined,
@@ -58,6 +58,10 @@ import { classifyWorkflow } from "./triggers.mjs";
 
 const STALE_CHECK_TIMEOUT_SECONDS = 300;
 
+/** @param {number | undefined} configured */
+export const staleCheckCap = (configured) =>
+  Math.min(configured ?? STALE_CHECK_TIMEOUT_SECONDS, STALE_CHECK_TIMEOUT_SECONDS);
+
 /** @param {string} sha */
 const short = (sha) => sha.slice(0, 7);
 
@@ -66,7 +70,7 @@ const short = (sha) => sha.slice(0, 7);
  * @param {ReadonlySet<string>} set
  * @returns {boolean}
  */
-function matchesCheckName(check, set) {
+export function matchesCheckName(check, set) {
   if (set.has(check.name)) {
     return true;
   }
@@ -190,7 +194,7 @@ export function matchingVerifiedChecks(checks, name, baseRef, required) {
  * @returns {string}
  */
 export function staleCheckText(stale, head) {
-  return `${stale.detail} on ${short(stale.head)}, not on ${short(head)}`;
+  return `${stale.check.detail ?? stale.check.state} on ${short(stale.head)}, not on ${short(head)}`;
 }
 
 /**
@@ -402,7 +406,7 @@ function checkNotStarted(rule, { head, elapsedOnHead = 0, isDraft = false, stale
   if (stale === undefined) {
     return pendingOrTimedOut(rule, `not started on ${short(head)}`, head, elapsedOnHead, isDraft);
   }
-  const timeoutSeconds = Math.min(rule.timeoutSeconds ?? STALE_CHECK_TIMEOUT_SECONDS, STALE_CHECK_TIMEOUT_SECONDS);
+  const timeoutSeconds = staleCheckCap(rule.timeoutSeconds);
   return {
     ...pendingOrTimedOut({ ...rule, timeoutSeconds }, staleCheckText(stale, head), head, elapsedOnHead, isDraft),
     staleHead: stale.head,
@@ -498,6 +502,56 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
 }
 
 /**
+ * @typedef {{
+ *   rejected?: ReviewerState | undefined,
+ *   passed?: ReviewerState | undefined,
+ *   excluded?: ReviewerState | undefined,
+ *   status?: ReviewerState | undefined,
+ *   fallback?: ReviewerState | undefined,
+ * }} TextGroupSummary
+ */
+
+/**
+ * @param {TextGroupSummary} group
+ * @param {{ kind: "excluded" | "status" | "current" | "other", result: ReviewerState }} matched
+ */
+function recordTextMatch(group, matched) {
+  if (matched.kind === "current") {
+    if (matched.result.state === "rejected") {
+      group.rejected ??= matched.result;
+    } else {
+      group.passed ??= matched.result;
+    }
+  } else if (matched.kind === "excluded") {
+    group.excluded ??= matched.result;
+  } else {
+    if (matched.kind === "status") {
+      group.status ??= matched.result;
+    }
+    group.fallback ??= matched.result;
+  }
+}
+
+/**
+ * @param {TextGroupSummary} group
+ * @param {ReviewerState | undefined} priorStatus
+ * @param {ReviewerState | undefined} priorFallback
+ * @returns {ReviewerState | undefined}
+ */
+function settleTextGroup(group, priorStatus, priorFallback) {
+  if (group.rejected !== undefined) {
+    return priorStatus ?? group.rejected;
+  }
+  if (group.passed !== undefined) {
+    return priorStatus ?? group.status ?? group.passed;
+  }
+  if (group.excluded !== undefined && priorFallback === undefined && group.fallback === undefined) {
+    return group.excluded;
+  }
+  return;
+}
+
+/**
  * @param {import("./repo-config.mjs").TextReviewerRule} rule
  * @param {readonly ReviewText[]} texts
  * @param {string} head
@@ -507,25 +561,40 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
  */
 function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
   const author = login(rule.author);
-  const entries = texts.filter((text) => text.author === author);
   /** @type {ReviewerState | undefined} */
   let fallback;
   /** @type {ReviewerState | undefined} */
   let status;
-  for (const text of entries) {
+  /** @type {string | undefined} */
+  let groupAt;
+  /** @type {TextGroupSummary} */
+  let group = {};
+  for (const text of texts) {
+    if (text.author !== author) {
+      continue;
+    }
     const matched = matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft);
     if (matched === null) {
       continue;
     }
-    if (matched.kind === "current" || matched.kind === "excluded") {
-      return status ?? matched.result;
+    if (groupAt !== undefined && text.at !== groupAt) {
+      const settled = settleTextGroup(group, status, fallback);
+      if (settled !== undefined) {
+        return settled;
+      }
+      status ??= group.status;
+      fallback ??= group.fallback;
+      group = {};
     }
-    if (matched.kind === "status") {
-      status ??= matched.result;
-    }
-    fallback ??= matched.result;
+    groupAt = text.at;
+    recordTextMatch(group, matched);
   }
-  return fallback ?? pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft);
+  return (
+    settleTextGroup(group, status, fallback) ??
+    fallback ??
+    group.fallback ??
+    pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft)
+  );
 }
 
 /**

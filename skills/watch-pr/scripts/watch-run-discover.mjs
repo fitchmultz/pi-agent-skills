@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { DepotError, depotJson, parseDepotUrl } from "./depot.mjs";
 import { QueryError, segment } from "./gh-client.mjs";
-import { isRecord, numOrNull, recordArray, strOrNull } from "./github-parse.mjs";
+import { isNotFoundError, isRecord, numOrNull, recordArray, strOrNull } from "./github-parse.mjs";
 import { resolveHeadCommit, resolveRepo } from "./repo-config.mjs";
 
 /**
@@ -35,6 +35,7 @@ const DISCOVERY_FLAGS = /** @type {const} */ (["commit", "branch", "workflow", "
 const GITHUB_PAGE_SIZE = 100;
 // GitHub returns at most 1,000 results for a filtered workflow run search.
 const GITHUB_MAX_PAGES = 1000 / GITHUB_PAGE_SIZE;
+const DEPOT_WORKFLOW_LIMIT = 200;
 
 /**
  * @param {DiscoveryArgs} args
@@ -83,7 +84,7 @@ export async function parseRunDiscovery(args, env, ErrorType) {
   if (org !== undefined) {
     validateDepotDiscovery(args, ErrorType);
   }
-  const commit = await discoveryCommit(args.commit, env, ErrorType);
+  const commit = args.commit === undefined ? undefined : await parseDiscoveryCommit(args.commit, env, ErrorType);
   const repository = await resolveRepo({ owner: args.owner, repo: args.repo });
   if (repository === null) {
     throw new ErrorType("name the repository: --repo OWNER/NAME");
@@ -95,12 +96,12 @@ export async function parseRunDiscovery(args, env, ErrorType) {
 }
 
 /**
- * @param {string | undefined} value
+ * @param {string} value
  * @param {NodeJS.ProcessEnv} env
  * @param {new (message: string) => Error} ErrorType
- * @returns {Promise<string | undefined>}
+ * @returns {Promise<string>}
  */
-async function discoveryCommit(value, env, ErrorType) {
+export async function parseDiscoveryCommit(value, env, ErrorType) {
   if (value === "HEAD") {
     const resolved = await resolveHeadCommit({ env });
     if (resolved.error !== undefined) {
@@ -108,10 +109,40 @@ async function discoveryCommit(value, env, ErrorType) {
     }
     return resolved.sha;
   }
-  if (value !== undefined && !/^[0-9a-f]{7,40}$/i.test(value)) {
+  if (!/^[0-9a-f]{7,40}$/i.test(value)) {
     throw new ErrorType(`--commit must be HEAD or the 7 to 40 hex digits of a commit, not: ${value}`);
   }
-  return value?.toLowerCase();
+  return value.toLowerCase();
+}
+
+/**
+ * @param {GhClient} client
+ * @param {string} repoPath
+ * @param {string} commit
+ * @returns {Promise<string>}
+ */
+export async function resolveGitHubCommit(client, repoPath, commit) {
+  if (commit.length === 40) {
+    return commit;
+  }
+  let raw;
+  try {
+    raw = await client.rest(`${repoPath}/commits/${commit}`, { paginate: false });
+  } catch (error) {
+    if (error instanceof QueryError && error.status === 422 && error.rateLimit === undefined) {
+      // GitHub uses the same 422 for absent and ambiguous prefixes. A full SHA
+      // can safely wait for registration without resolving a prefix.
+      throw new QueryError(`GitHub could not resolve ${commit}; pass the full commit SHA (${error.message})`, {
+        retryable: false,
+      });
+    }
+    throw error;
+  }
+  const sha = isRecord(raw) ? strOrNull(raw["sha"])?.toLowerCase() : undefined;
+  if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha) || !sha.startsWith(commit)) {
+    throw new QueryError(`GitHub returned no matching full commit SHA for ${commit}`, { retryable: false });
+  }
+  return sha;
 }
 
 /**
@@ -151,13 +182,33 @@ function newestRun(runs) {
  * @returns {Promise<{ target: RunTarget, name: string } | null>}
  */
 export async function discoverGitHubRun(client, base, discovery, host) {
-  const run = await findGitHubRun(client, base, discovery);
-  if (run === null) {
+  const filename = /^(?:(?:\.github\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(discovery.workflow ?? "")?.[1];
+  let run;
+  if (filename !== undefined) {
+    const filenames = new Set([filename, filename.toLowerCase()]);
+    for (const candidate of filenames) {
+      run = await findGitHubRun(client, base, discovery, candidate);
+      if (run !== undefined) {
+        break;
+      }
+    }
+  }
+  // Only an unrecognized filename may be a display-name alias. A resolved
+  // file with no matching runs (null) must wait for its own run.
+  if (run === undefined) {
+    run = await findGitHubRun(client, base, discovery);
+  }
+  if (run === null || run === undefined) {
     return null;
   }
   const runId = String(run["id"]);
   return {
-    target: { ...discovery.repository, runId, ...(host !== undefined ? { host } : {}) },
+    target: {
+      ...discovery.repository,
+      runId,
+      ...(discovery.commit !== undefined ? { headSha: discovery.commit } : {}),
+      ...(host !== undefined ? { host } : {}),
+    },
     name: strOrNull(run["name"]) ?? strOrNull(run["path"]) ?? "GitHub Actions",
   };
 }
@@ -165,7 +216,7 @@ export async function discoverGitHubRun(client, base, discovery, host) {
 /** @param {RunDiscovery} discovery */
 function gitHubQuery({ commit, branch, event }) {
   const query = new URLSearchParams({ per_page: String(GITHUB_PAGE_SIZE) });
-  if (commit?.length === 40) {
+  if (commit !== undefined) {
     query.set("head_sha", commit);
   }
   if (branch !== undefined) {
@@ -181,30 +232,42 @@ function gitHubQuery({ commit, branch, event }) {
  * @param {GhClient} client
  * @param {string} base
  * @param {RunDiscovery} discovery
- * @returns {Promise<Record<string, unknown> | null>}
+ * @param {string} [filename]
+ * @returns {Promise<Record<string, unknown> | null | undefined>} undefined only for an unrecognized filename
  */
-async function findGitHubRun(client, base, discovery) {
+async function findGitHubRun(client, base, discovery, filename) {
   const query = gitHubQuery(discovery);
+  const path = filename === undefined ? `${base}/runs` : `${base}/workflows/${encodeURIComponent(filename)}/runs`;
   const { commit, workflow, repository } = discovery;
-  const shortCommit = commit !== undefined && commit.length < 40 ? commit : undefined;
   for (let page = 1; page <= GITHUB_MAX_PAGES; page++) {
     if (page > 1) {
       query.set("page", String(page));
     }
-    const raw = await client.rest(`${base}/runs?${query.toString()}`, { paginate: false });
+    let raw;
+    try {
+      raw = await client.rest(`${path}?${query.toString()}`, { paginate: false });
+    } catch (error) {
+      if (filename !== undefined && page === 1 && isNotFoundError(error)) {
+        return;
+      }
+      throw error;
+    }
     if (!isRecord(raw) || !Array.isArray(raw["workflow_runs"])) {
       throw new QueryError(`GitHub returned an invalid workflow runs list for ${repository.owner}/${repository.repo}`);
     }
     const runs = recordArray(raw["workflow_runs"]);
-    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, shortCommit, workflow)));
+    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow, filename !== undefined)));
     if (run !== undefined) {
       return run;
     }
     if (lastGitHubPage(raw, page, runs.length)) {
-      break;
+      return null;
     }
   }
-  return null;
+  throw new QueryError(
+    `no matching workflow in GitHub's first 1,000 runs; narrow discovery with --commit, --event, or a workflow filename`,
+    { retryable: false },
+  );
 }
 
 /** @param {Record<string, unknown>} page @param {number} pageNumber @param {number} length */
@@ -215,14 +278,15 @@ function lastGitHubPage(page, pageNumber, length) {
 
 /**
  * @param {Record<string, unknown>} run
- * @param {string | undefined} shortCommit
+ * @param {string | undefined} commit
  * @param {string | undefined} workflow
+ * @param {boolean} fileOnly
  */
-function matchesGitHubRun(run, shortCommit, workflow) {
+function matchesGitHubRun(run, commit, workflow, fileOnly) {
   return (
-    /^\d+$/.test(String(run["id"])) &&
-    (shortCommit === undefined || strOrNull(run["head_sha"])?.startsWith(shortCommit) === true) &&
-    matchesWorkflow(workflow, run["name"], run["path"])
+    /^[1-9]\d*$/.test(String(run["id"])) &&
+    (commit === undefined || strOrNull(run["head_sha"])?.toLowerCase() === commit) &&
+    matchesWorkflow(workflow, fileOnly ? undefined : run["name"], run["path"])
   );
 }
 
@@ -257,7 +321,16 @@ async function depotCommit(client, { commit, branch, repository }) {
 export async function discoverDepotRun(discovery, org, client) {
   const { repository, workflow, event } = discovery;
   const sha = await depotCommit(client, discovery);
-  const args = ["workflow", "list", "-n", "20", "--repo", `${repository.owner}/${repository.repo}`, "--sha", sha];
+  const args = [
+    "workflow",
+    "list",
+    "-n",
+    String(DEPOT_WORKFLOW_LIMIT),
+    "--repo",
+    `${repository.owner}/${repository.repo}`,
+    "--sha",
+    sha,
+  ];
   if (workflow !== undefined && !workflow.includes("/") && !/\.ya?ml$/i.test(workflow)) {
     args.push("--name", workflow);
   }
@@ -272,6 +345,11 @@ export async function discoverDepotRun(discovery, org, client) {
     recordArray(raw).filter((entry) => matchesWorkflow(workflow, entry["name"], entry["workflow_path"])),
   );
   if (run === undefined) {
+    if (raw.length >= DEPOT_WORKFLOW_LIMIT) {
+      throw new DepotError(
+        `no matching workflow in Depot's ${DEPOT_WORKFLOW_LIMIT} most recent results; narrow discovery with --event or a workflow name`,
+      );
+    }
     return null;
   }
   const id = strOrNull(run["workflow_id"]);
