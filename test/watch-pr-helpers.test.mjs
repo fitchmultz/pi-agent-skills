@@ -351,6 +351,8 @@ await test("PR targets keep the repository and complete PR number from the URL",
   }
   for (const invalid of [
     `${url}abc`,
+    `${url}/../456`,
+    `${url}/%2e%2e/1234`,
     "https://github.com/acme?x/app/pull/123",
     "https://github.com/acme/app#other/pull/123",
     "https://github.com/acme/../pull/123",

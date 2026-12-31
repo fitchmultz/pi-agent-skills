@@ -496,6 +496,11 @@ export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() }
   if (url) {
     const [, urlOwner, urlRepo, urlNumber] = url;
     if (urlOwner !== undefined && urlRepo !== undefined && urlNumber !== undefined) {
+      const prefix = `/${urlOwner}/${urlRepo}/pull/${urlNumber}`;
+      const { pathname } = new URL(targetText);
+      if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) {
+        return { error: `ambiguous pull request URL: ${targetText}` };
+      }
       parsedOwner = urlOwner;
       parsedRepo = urlRepo;
       number = urlNumber;

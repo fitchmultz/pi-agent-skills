@@ -66,6 +66,35 @@ await test("the Pillow waiver only recognizes the one unfixed finding on its loc
   assert.equal(probe([], 1), 2);
 });
 
+await test("accepting the active Pillow finding requires the matching lock waiver", (t) => {
+  const { cwd, run } = fixture(t);
+  const lock = "skills/dogfood/scripts/analyze-video.py.lock";
+  mkdirSync(path.join(cwd, path.dirname(lock)), { recursive: true });
+  writeFileSync(path.join(cwd, lock), "");
+  mkdirSync(path.join(cwd, ".fitchhub"));
+  const waiver = {
+    id: "pip-audit-pillow-cve-2026-137940",
+    rule: "python/5.2-pip-audit-clean",
+    scope: lock,
+    decisionRef: "V19-PAS-12",
+  };
+  const pillow = { name: "pillow", version: "13.0.0", vulns: [{ id: "CVE-2026-137940", fix_versions: [] }] };
+  /** @param {unknown[]} waivers */
+  function audit(waivers) {
+    writeFileSync(path.join(cwd, ".fitchhub/standards-record.json"), JSON.stringify({ waivers }));
+    return run([], {
+      LOCK: '[[packages]]\nname = "pillow"\nversion = "13.0.0"',
+      REPORT: JSON.stringify({ dependencies: [pillow] }),
+      STATUS: "1",
+    });
+  }
+  assert.equal(audit([waiver]).status, 0);
+  assert.equal(audit([]).status, 2);
+  for (const key of Object.keys(waiver)) {
+    assert.equal(audit([{ ...waiver, [key]: "other" }]).status, 2, key);
+  }
+});
+
 await test("the lock audit discovers nested paths and only skips verified empty exports", (t) => {
   const { cwd, run } = fixture(t);
   mkdirSync(path.join(cwd, "sub dir"));

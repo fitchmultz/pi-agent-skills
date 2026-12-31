@@ -116,6 +116,21 @@ def audit(script: Path, *, offline: bool) -> int:
         return pillow_status(result) if video else 0
 
 
+def require_pillow_waiver() -> None:
+    with Path(".fitchhub/standards-record.json").open("rb") as record:
+        waivers = json.load(record)["waivers"]
+    for waiver in waivers:
+        if (
+            isinstance(waiver, dict)
+            and waiver.get("id") == "pip-audit-pillow-cve-2026-137940"
+            and waiver.get("rule") == "python/5.2-pip-audit-clean"
+            and waiver.get("scope") == f"{VIDEO.as_posix()}.lock"
+            and waiver.get("decisionRef") == "V19-PAS-12"
+        ):
+            return
+    raise ValueError(f"{VIDEO}: {ADVISORY} has no matching waiver")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -126,6 +141,7 @@ def main() -> int:
         return audit(VIDEO, offline=False)
     for script in locked_scripts():
         if audit(script, offline=args.offline) == ACTIVE:
+            require_pillow_waiver()
             sys.stderr.write(f"{script}: {ADVISORY} covered by V19-PAS-12\n")
     return 0
 
