@@ -456,12 +456,12 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
  *   reviewerRules: readonly ReviewerRule[],
  *   requiredChecksOnly: boolean,
  * }} view
- * @param {{ firstLook: boolean, staleChecks?: ReadonlyMap<string, StaleCheck> | undefined }} options
+ * @param {{ firstLook: boolean, reportFirstLook?: boolean, staleChecks?: ReadonlyMap<string, StaleCheck> | undefined }} options
  * @returns {ReadinessOutcome}
  */
 export function assessReadiness(
   { facts, checks, buckets, expected, reviewers, mergeWithoutApproval, reviewerRules, requiredChecksOnly },
-  { firstLook, staleChecks },
+  { firstLook, reportFirstLook, staleChecks },
 ) {
   const absent = absentReadinessReasons(facts, checks, expected, requiredChecksOnly);
   const waiting = collectWaitingState(
@@ -476,10 +476,16 @@ export function assessReadiness(
   if (waiting !== null) {
     return waiting;
   }
-  if (firstLook && absent.length > 0 && !reviewers.some((reviewer) => reviewer.timedOut === true)) {
+  const needsInitialCheckRecheck = absent.length > 0 && !reviewers.some((reviewer) => reviewer.timedOut === true);
+  if (firstLook && needsInitialCheckRecheck) {
     return { kind: "waiting", waiting: ["checks may not have registered yet"] };
   }
-  return settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly);
+  const settled = settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly);
+  return reportFirstLook === true &&
+    needsInitialCheckRecheck &&
+    (settled.kind === "unknown" || settled.kind === "blocked")
+    ? { ...settled, needsInitialCheckRecheck: true }
+    : settled;
 }
 
 /**
