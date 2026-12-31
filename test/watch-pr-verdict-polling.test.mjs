@@ -80,6 +80,73 @@ nodeTest("watch-pr takes the repo timeout by default and lets --timeout override
   assert.deepEqual(unlimited.sleeps, [15_000]);
 });
 
+for (const untilMerged of [false, true]) {
+  const target = untilMerged ? "MERGED" : "READY";
+  nodeTest(`a sole unexplained merge block after CI passes can settle ${target}`, async () => {
+    const checkRuns = [...reviewersPassed(), check("build", "success")];
+    const blocked = { pullRequest: open({ mergeStateStatus: "BLOCKED" }), checkRuns };
+    const pending = { ...blocked, checkRuns: [...reviewersPassed(), check("build", null)] };
+    const clean = { pullRequest: open(), checkRuns };
+    const merged = { pullRequest: open({ state: "MERGED" }) };
+    const result = await watch([pending, blocked, clean, merged], {
+      args: ["--sha", HEAD, "--json", ...(untilMerged ? ["--until", "merged"] : [])],
+      subprocess: untilMerged,
+    });
+    assert.equal(result.code, 0, result.out);
+    const payload = parseObject(result.out);
+    assert.equal(payload["verdict"], target);
+    assert.equal(payload["head"], HEAD);
+    assert.deepEqual(result.sleeps, untilMerged ? [15_000, 15_000, 15_000] : [15_000, 15_000]);
+  });
+}
+
+nodeTest("a repeated unexplained merge block stays UNKNOWN and snapshots never recheck it", async () => {
+  const checkRuns = reviewersPassed();
+  const blocked = { pullRequest: open({ mergeStateStatus: "BLOCKED" }), checkRuns };
+  const clean = { pullRequest: open(), checkRuns };
+  const stable = await watch([blocked, blocked, clean], { args: ["--json"] });
+  assert.equal(stable.code, 9, stable.out);
+  assert.equal(parseObject(stable.out)["verdict"], "UNKNOWN: GitHub blocks the merge and the watcher found no cause");
+  assert.deepEqual(stable.sleeps, [15_000]);
+
+  for (const args of [["--once"], ["--timeout", "1"]]) {
+    const result = await watch([blocked, clean], { args: [...args, "--json"] });
+    assert.equal(result.code, 9, result.out);
+    assert.equal(result.out, stable.out);
+    assert.deepEqual(result.sleeps, []);
+  }
+  const checkOnly = await watch([blocked], { args: ["--check", DURABLE] });
+  assert.equal(checkOnly.code, 0, checkOnly.out);
+  assert.deepEqual(checkOnly.sleeps, []);
+});
+
+nodeTest("the merge state recheck follows a newer head and sees new failures", async () => {
+  const checkRuns = reviewersPassed();
+  const before = { pullRequest: open({ headRefOid: OLD, mergeStateStatus: "BLOCKED" }), checkRuns };
+  const after = { pullRequest: open({ mergeStateStatus: "BLOCKED" }), checkRuns };
+  const failure = { ...after, checkRuns: [...checkRuns, check("build", "failure")] };
+  const result = await watch([before, after, failure], { args: ["--sha", OLD, "--json"] });
+  assert.equal(result.code, 4, result.out);
+  const payload = parseObject(result.out);
+  assert.equal(payload["verdict"], "BLOCKED: 1 check failed");
+  assert.equal(payload["head"], HEAD);
+  assert.deepEqual(result.sleeps, [15_000, 15_000]);
+});
+
+nodeTest("an explained merge block or another unknown is not rechecked", async () => {
+  const blocked = open({ mergeStateStatus: "BLOCKED" });
+  const failed = await watch([{ pullRequest: blocked, checkRuns: [...reviewersPassed(), check("build", "failure")] }], {
+    args: [],
+  });
+  assert.equal(failed.code, 4, failed.out);
+  assert.deepEqual(failed.sleeps, []);
+
+  const absent = await watch([{ pullRequest: blocked }], { args: [], config: null });
+  assert.equal(absent.code, 9, absent.out);
+  assert.match(verdict(absent)[0], /^UNKNOWN: no checks on this commit/);
+  assert.deepEqual(absent.sleeps, [15_000], "only the ordinary wait for checks to register");
+});
+
 nodeTest("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
   assert.deepEqual((await watch([state])).gh, ["gh-personal"]);

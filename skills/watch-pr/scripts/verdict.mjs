@@ -58,7 +58,8 @@ export {
  *   onlyTimedWaits?: boolean | undefined,
  *   staleCheckTimeoutSeconds?: number | undefined,
  * }} WaitingOutcome
- * @typedef {SettledOutcome | WaitingOutcome} ReadinessOutcome
+ * @typedef {{ kind: "unexplainedMergeBlock", reason: string }} UnexplainedMergeBlock
+ * @typedef {SettledOutcome | WaitingOutcome | UnexplainedMergeBlock} ReadinessOutcome
  */
 
 export const EXIT = {
@@ -268,7 +269,7 @@ function absentReadinessReasons(facts, checks, expected, requiredChecksOnly) {
  * @param {readonly ReviewerState[]} reviewers
  * @param {boolean} mergeWithoutApproval
  * @param {boolean} requiredChecksOnly
- * @returns {SettledOutcome}
+ * @returns {SettledOutcome | UnexplainedMergeBlock}
  */
 function settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly) {
   if (facts.isDraft) {
@@ -288,7 +289,11 @@ function settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithou
       .map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
   ];
   if (facts.mergeState === "BLOCKED" && facts.reviewDecision !== "REVIEW_REQUIRED") {
-    unknown.push("GitHub blocks the merge and the watcher found no cause");
+    const reason = "GitHub blocks the merge and the watcher found no cause";
+    if (unknown.length === 0) {
+      return { kind: "unexplainedMergeBlock", reason };
+    }
+    unknown.push(reason);
   }
   if (unknown.length > 0) {
     return { kind: "unknown", exitCode: EXIT.unknown, reason: unknown.join("; ") };

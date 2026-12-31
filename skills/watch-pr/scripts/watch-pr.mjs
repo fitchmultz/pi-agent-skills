@@ -642,12 +642,29 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     return { done: true, result: { fields, text: render(fields, view) } };
   }
 
+  /** @param {ObservationView} view @param {string} reason @returns {PollStep} */
+  function recheckMergeBlock(view, reason) {
+    const head = view.facts.head;
+    const wake = nextPollAt(elapsed(), interval);
+    if (once || wake >= deadline || mergeBlockRechecks.has(head)) {
+      return settleOutcome(view, { kind: "unknown", exitCode: EXIT.unknown, reason });
+    }
+    mergeBlockRechecks.add(head);
+    const waiting = "GitHub to refresh its merge state";
+    lastWaiting = { view, waiting: [waiting] };
+    logProgress(`waiting on ${head.slice(0, 7)}: ${waiting}`);
+    return { done: false, wake };
+  }
+
   /**
    * @param {ObservationView} view
    * @param {ReadinessOutcome} outcome
    * @returns {{ done: true, result: WatchResult } | { done: false, wake: number }}
    */
   function finalizeOutcome(view, outcome) {
+    if (outcome.kind === "unexplainedMergeBlock") {
+      return recheckMergeBlock(view, outcome.reason);
+    }
     if (outcome.kind !== "waiting") {
       return settleOutcome(view, outcome);
     }
@@ -721,6 +738,8 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   /** @type {Set<string>} */
   const seen = new Set();
+  /** @type {Set<string>} */
+  const mergeBlockRechecks = new Set();
   /** @type {string | undefined} */
   let lastQueryError;
   /**
