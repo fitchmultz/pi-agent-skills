@@ -476,7 +476,7 @@ export function assessReadiness(
   if (waiting !== null) {
     return waiting;
   }
-  if (firstLook && absent.length > 0) {
+  if (firstLook && absent.length > 0 && !reviewers.some((reviewer) => reviewer.timedOut === true)) {
     return { kind: "waiting", waiting: ["checks may not have registered yet"] };
   }
   return settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly);

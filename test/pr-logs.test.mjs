@@ -906,6 +906,11 @@ nodeTest(
 
 nodeTest("pr-logs reads attempt details for an ungrouped Depot job absent from run diagnosis", async (t) => {
   const responses = fixture();
+  Object.assign(responseData(responses, "depot", depotCommand("run", "show", runId)), {
+    trigger: "push",
+    head_sha: "",
+    sha,
+  });
   const diagnosis = responseData(responses, "depot", depotCommand("diagnose", "--run", runId));
   diagnosis["representative_attempts"] = requireArray(diagnosis["representative_attempts"]).slice(0, 1);
   const steps = requireArray(responseData(responses, "depot", depotCommand("steps", attemptId2))["steps"]);
@@ -917,6 +922,7 @@ nodeTest("pr-logs reads attempt details for an ungrouped Depot job absent from r
 
   const result = await run(t, "pr-logs.mjs", [depotRunUrl, "--json"], responses);
   assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /"message": "Second page"/);
   const verify = reportAt(parsePrLogsPayload(result.stdout).results, 0).jobs.find(({ id }) => id === jobId2);
   if (verify === undefined) {
     assert.fail("expected verify job in report");

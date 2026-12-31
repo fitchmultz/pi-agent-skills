@@ -109,8 +109,8 @@ function findAttemptDiagnosis(raw, attemptId) {
  */
 async function readDepotAnnotations(target, run, workflow, job, report, context) {
   const repo = depotGitHubRepo(run.repo);
-  const sha = run.head_sha ?? run.sha;
-  if (target.check !== undefined || repo === null || sha === undefined || sha.length === 0) {
+  const { sha } = run;
+  if (target.check !== undefined || repo === null || sha === undefined) {
     return [];
   }
   return collect(

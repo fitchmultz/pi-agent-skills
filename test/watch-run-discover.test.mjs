@@ -422,26 +422,37 @@ await test("Depot discovery resolves a branch, filters the workflow list, and wa
   assert.equal(result.calls.filter(({ argv }) => argv[2] === "show").length, 1);
 });
 
-await test("Depot watches report the execution commit when the run has no head SHA", async () => {
-  const url = "https://depot.dev/orgs/team/workflows/deploy";
-  const result = await watch([url, "--once"], (program, argv) => {
-    assert.equal(program, "depot");
-    if (argv[1] === "workflow" && argv[2] === "show") {
-      assert.equal(argv[3], "deploy");
-      return json({
-        run: { run_id: "run-123", repo: `gh/${REPO}`, trigger: "push", head_sha: "", sha: HEAD },
-        workflow: { workflow_id: "deploy" },
+await test("Depot watches prefer a nonempty head SHA and otherwise report a nonempty execution SHA", async (t) => {
+  for (const [label, fields, commit] of /** @type {const} */ ([
+    ["empty head", { head_sha: "", sha: HEAD }, HEAD],
+    ["null head", { head_sha: null, sha: HEAD }, HEAD],
+    ["non-string head", { head_sha: ["not a commit"], sha: HEAD }, HEAD],
+    ["absent SHAs", {}, "unknown"],
+    ["invalid SHAs", { head_sha: 123, sha: { not: "a commit" } }, "unknown"],
+    ["head and execution commits", { head_sha: OLD, sha: HEAD }, OLD],
+  ])) {
+    await t.test(label, async () => {
+      const url = "https://depot.dev/orgs/team/workflows/deploy";
+      const result = await watch([url, "--once"], (program, argv) => {
+        assert.equal(program, "depot");
+        if (argv[1] === "workflow" && argv[2] === "show") {
+          assert.equal(argv[3], "deploy");
+          return json({
+            run: { run_id: "run-123", repo: `gh/${REPO}`, ...fields },
+            workflow: { workflow_id: "deploy" },
+          });
+        }
+        assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
+        return json({
+          run_id: "run-123",
+          status: "finished",
+          workflows: [{ workflow_id: "deploy", name: "Deploy", status: "finished", jobs: [] }],
+        });
       });
-    }
-    assert.deepEqual(argv.slice(0, 3), ["ci", "status", "run-123"]);
-    return json({
-      run_id: "run-123",
-      status: "finished",
-      workflows: [{ workflow_id: "deploy", name: "Deploy", status: "finished", jobs: [] }],
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert.ok(result.stdout.split("\n").includes(`commit: ${commit}`), result.stdout);
     });
-  });
-  assert.equal(result.code, 0, result.stdout + result.stderr);
-  assert.ok(result.stdout.split("\n").includes(`commit: ${HEAD}`), result.stdout);
+  }
 });
 
 await test("a Depot commit selector needs no GitHub authentication or branch lookup", async () => {

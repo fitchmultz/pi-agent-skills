@@ -784,6 +784,29 @@ await test("the earlier deadline wins when an in-flight check poll oversteps the
   }
 });
 
+await test("an expired reviewer cap wins over the first-look grace for unregistered checks", async () => {
+  const config = { "*": { reviewers: [{ ...TIMED_TEXT_REVIEW, timeoutSeconds: 25 }] } };
+  for (const [milliseconds, timeout, exitCode] of /** @type {const} */ ([
+    [26_000, "40", 9],
+    [41_000, "40", 9],
+    [26_000, "25", 5],
+    [26_000, "24", 5],
+  ])) {
+    const snapshot = {
+      ...READY,
+      checkRuns: [],
+      latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds },
+    };
+    const result = await watch([snapshot], { config, args: ["--interval", "20", "--timeout", timeout] });
+    assert.equal(result.code, exitCode, result.out);
+    assert.match(
+      verdict(result)[0],
+      exitCode === 9 ? /UNKNOWN:.*Greptile: no review.*timeout 25 s/ : /BLOCKED: timed out/,
+    );
+    assert.deepEqual(result.sleeps, []);
+  }
+});
+
 await test("a returning head gets a fresh reviewer window after moving away", async () => {
   const firstPush = forcePush(OLD, HEAD, 1);
   const moved = forcePush(HEAD, NEXT_HEAD, 2);

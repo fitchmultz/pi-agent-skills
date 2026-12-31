@@ -453,7 +453,7 @@ async function fetchDepotState(target, resolved) {
     }),
   );
   const singleName = workflows.length === 1 ? workflows[0]?.name : undefined;
-  const sha = metadata.head_sha === undefined || metadata.head_sha.length === 0 ? metadata.sha : metadata.head_sha;
+  const { sha } = metadata;
   const failedWorkflow =
     jobs.length === 0 && status === "failed"
       ? workflows.find((workflow) => typeof workflow.error_message === "string" && workflow.error_message.length > 0)
@@ -461,7 +461,7 @@ async function fetchDepotState(target, resolved) {
   /** @type {RawWorkflowRun} */
   const run = {
     name: singleName !== undefined && singleName.length > 0 ? singleName : `Depot CI run ${snapshot.run_id}`,
-    ...(sha !== undefined && sha.length > 0 ? { head_sha: sha } : {}),
+    ...(sha !== undefined ? { head_sha: sha } : {}),
     ...(failedWorkflow !== undefined ? { error_message: failedWorkflow.error_message } : {}),
     html_url: target.url,
     ...depotRunState(status),
