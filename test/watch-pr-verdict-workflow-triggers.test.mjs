@@ -741,10 +741,14 @@ nodeTest(
     const rename = { changedFiles: ["README.md"], renamedFrom: new Map([["README.md", "src/app.ts"]]) };
     assert.equal(classifyWorkflow(workflow, "main", rename), "always");
     assert.equal(classifyWorkflow(workflow, "main", { ...rename, pathLimit: 0 }), "filtered");
-    assert.equal(
-      classifyWorkflow({ ...workflow, text: front.replace("&front-paths", "*missing") }, "main"),
-      "unreadable",
-    );
+    const alias = `on:
+  push:
+    paths: &front-paths
+      - 'src/**'
+  pull_request:
+    paths: *front-paths
+`;
+    assert.equal(classifyWorkflow({ ...workflow, text: alias }, "main", rename), "unreadable");
     assert.equal(
       classifyWorkflow({ ...workflow, text: front.replace("'src/**'", "'src/[ab].ts'") }, "main", rename),
       "filtered",
