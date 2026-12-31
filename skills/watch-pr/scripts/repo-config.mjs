@@ -507,6 +507,9 @@ export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() }
   }
   const resolved = await resolveRepo({ owner: parsedOwner, repo: parsedRepo, cwd });
   if (!resolved) {
+    if (url) {
+      return { error: `invalid repository in pull request URL: ${targetText}` };
+    }
     return { error: "name the repository: --repo OWNER/NAME" };
   }
   return {

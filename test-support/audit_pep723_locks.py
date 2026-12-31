@@ -15,9 +15,20 @@ ADVISORY = "CVE-2026-137940"
 ACTIVE = 42
 
 
-def tracked_scripts() -> list[Path]:
+def locked_scripts() -> list[Path]:
     files = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.py.lock"], check=True, stdout=subprocess.PIPE
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.py.lock",
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
     )
     return [
         Path(os.fsdecode(p)).with_suffix("") for p in files.stdout.split(b"\0") if p
@@ -44,6 +55,8 @@ def pillow_status(result: subprocess.CompletedProcess[bytes]) -> int:
         return 0
     if result.returncode == 1 and len(findings) == 1:
         package, issue = findings[0]
+        if not isinstance(issue, dict) or not isinstance(issue.get("id"), str):
+            raise ValueError("malformed pip-audit finding")
         aliases = issue.get("aliases", [])
         if (
             package["name"] == "pillow"
@@ -111,7 +124,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.probe_pillow:
         return audit(VIDEO, offline=False)
-    for script in tracked_scripts():
+    for script in locked_scripts():
         if audit(script, offline=args.offline) == ACTIVE:
             sys.stderr.write(f"{script}: {ADVISORY} covered by V19-PAS-12\n")
     return 0

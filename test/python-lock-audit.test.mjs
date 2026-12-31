@@ -57,6 +57,8 @@ await test("the Pillow waiver only recognizes the one unfixed finding on its loc
   }
   assert.equal(probe([], 0), 0);
   assert.equal(probe([blocker], 1), 42);
+  assert.equal(probe([{ ...blocker, id: "GHSA-rr9w-vmjp-9cg9", aliases: [blocker.id] }], 1), 42);
+  assert.equal(probe([blocker.id], 1), 2);
   assert.equal(probe([unrelated], 1), 2);
   assert.equal(probe([blocker, unrelated], 1), 2);
   assert.equal(probe([blocker], 1, "13.0.1"), 2);
@@ -68,10 +70,10 @@ await test("the lock audit discovers nested paths and only skips verified empty 
   const { cwd, run } = fixture(t);
   mkdirSync(path.join(cwd, "sub dir"));
   writeFileSync(path.join(cwd, "sub dir/script name.py.lock"), "");
-  execFileSync("git", ["add", "sub dir"], { cwd });
   const empty = run([], { LOCK: "packages = []" });
   assert.equal(empty.status, 0, empty.stderr);
   assert.match(empty.stderr, /sub dir\/script name\.py: packages = \[\]/u);
+  execFileSync("git", ["add", "sub dir"], { cwd });
   for (const LOCK of ["broken", "other = []", "packages = 1"]) {
     assert.equal(run(["--offline"], { LOCK }).status, 2);
   }

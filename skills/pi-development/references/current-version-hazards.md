@@ -30,7 +30,7 @@ Versions at the last verification. Treat them as floors too, and resolve the cur
 | `oxlint`, `tsrs`, `oxfmt`                                                                                                                                                           | `1.100.0`, `7.1.0`, `0.85.0`. Lint type-check covers requested files, not the entire program, so keep independent `tsc` gates.                                                                                                                                                                                          |
 | TypeScript (`tsc`)                                                                                                                                                                  | `7.1.2`                                                                                                                                                                                                                                                                                                                 |
 
-This repository exempts `@earendil-works/*` and `@fitchmultz/*` packages from npm's 2-day release-age policy. The exemption does not extend to their third-party dependencies.
+This repository exempts only `@earendil-works/*` from npm's 2-day release-age policy so it can qualify new Pi hosts immediately. Their third-party dependencies still follow the policy.
 
 Pi's own dependencies can be nested under `pi-coding-agent/node_modules`. Resolve them from the selected SDK, not from the consumer's root. Keep live resources, settings, and the running runtime untouched while you qualify a target in isolation.
 

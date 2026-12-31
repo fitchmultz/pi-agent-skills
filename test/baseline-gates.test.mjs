@@ -46,11 +46,68 @@ await test("size gate measures exact bytes and physical lines under the Git attr
   assert.equal(run("sh", sizeGate).status, 0);
 
   write("owned.mjs", `${"é".repeat(24_576)}x`);
+  write("starter.html", "x".repeat(49_153));
   write("line\nbreak.sh", `${"\n".repeat(600)}# no trailing newline`);
   const over = run("sh", sizeGate);
   assert.equal(over.status, 1);
   assert.match(over.stderr, /owned\.mjs: 49153 bytes \(limit 49152\), 1 lines/u);
+  assert.match(over.stderr, /starter\.html: 49153 bytes \(limit 49152\)/u);
   assert.match(over.stderr, /line\nbreak\.sh: .* 601 lines \(limit 600\)/u);
+});
+
+await test("a compatibility caller cannot float or run scripts from a different commit", (context) => {
+  const { run, write } = fixture(context);
+  const gate = fileURLToPath(new URL("../test-support/check-workflow-pins.mjs", import.meta.url));
+  const sha = "a".repeat(40);
+  /** @param {string} ref @param {string} automation */
+  function check(ref, automation) {
+    write(
+      "ci.yml",
+      `permissions: { contents: read }
+jobs:
+  compatibility:
+    uses: fitchmultz/.github/.github/workflows/pi-compatibility.yml@${ref}
+    with: { automation-ref: "${automation}" }
+`,
+    );
+    return run(process.execPath, gate, "ci.yml");
+  }
+  assert.equal(check(sha, sha).status, 0);
+  assert.match(check("main", sha).stderr, /40-character commit SHA/u);
+  assert.match(check(sha, "b".repeat(40)).stderr, /automation-ref: must match/u);
+});
+
+await test("compiler comments cannot silently opt checked files out of type checks", (context) => {
+  const { root, write } = fixture(context);
+  const lint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
+  const cases = {
+    "checked.mjs": "// @ts-ignore",
+    "triple.js": "/// @TS-NOCHECK",
+    "case.ts": "// @TS-NOCHECKK",
+    "cr.ts": "/* text\r * @ts-ignore */",
+    "line.ts": "/* text\u2028 * @ts-ignore */",
+    "paragraph.ts": "/* text\u2029 * @ts-ignore */",
+    "bom.ts": "/* text\n * \ufeff@ts-ignore */",
+  };
+  for (const [name, prefix] of Object.entries(cases)) {
+    write(name, `${prefix}\nexport const value = 1;\n`);
+  }
+  write(
+    "allowed.test-d.ts",
+    '// @ts-expect-error: string is not a number\nexport const x: number = "// @ts-ignore";\n',
+  );
+  const result = spawnSync(process.execPath, [lint, "-c", ".oxlintrc.json", "--format=unix", root], {
+    cwd: join(import.meta.dirname, ".."),
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stdout, /allowed\.test-d\.ts:/u);
+  for (const name of Object.keys(cases)) {
+    assert.ok(
+      result.stdout.split("\n").some((line) => line.includes(`${name}:`) && line.includes("compiler-comments")),
+      result.stdout,
+    );
+  }
 });
 
 await test("waiver gate checks exact tracked workflow scope and delegated metadata before probing", (context) => {

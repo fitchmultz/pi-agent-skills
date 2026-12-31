@@ -4,7 +4,7 @@
 
 Git-only Pi skill package (`private: true`). Official Pi and Fitch Pi ≥1.12.0 each support three paths: coding-agent discovery, the optional Durable bridge, and Roam (the bundled `fitchmultz.skills` plugin via `PluginSkills` on Fitch Pi Roam, and machine-local skills on official Pi Roam 1.12.0). The standalone `fitchmultz/pi-durable` Cloudflare app (`pi-durable-cloudflare`) has its own text-only skill bundle contract, distinct from the `@earendil-works/pi-durable` libraries tested here.
 
-- Apple Silicon macOS, Linux, and Android/Termux are targeted; Apple Silicon macOS and Linux are actively tested in CI. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
+- Target Apple Silicon macOS, Linux, and Android/Termux. Verify macOS locally, Linux in shared CI, and Android/Termux on the device during rollout. Public skills keep best-effort Windows (`win32`) support (not tested in CI; file an issue or PR if you hit a Windows issue). Do not add Windows CI lanes or run Windows VMs. Private Pi extensions do not need Windows support.
 
 ## Architecture and code map
 

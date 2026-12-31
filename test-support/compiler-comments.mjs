@@ -1,14 +1,15 @@
 import { definePlugin } from "@oxlint/plugins";
 
 const JS_FILE = /\.[cm]?jsx?$/u;
-const NO_CHECK = /^\/?[^\S\r\n\u2028\u2029]*@ts-nocheck(?![a-z-])/iu;
+// The compiler's pragma boundary uses ASCII letters, not Unicode case folding.
+const NO_CHECK = /^\/?[^\S\r\n\u2028\u2029]*@ts-nocheck(?![a-z-])/i;
 const NATIVE_TS_NOCHECK = /^[^\S\r\n\u2028\u2029\ufeff]*@ts-nocheck/u;
 const LINE_SUPPRESSION = /^(\/*[^\S\r\n\u2028\u2029]*)@ts-(?:ignore|expect-error)/u;
 const BLOCK_SUPPRESSION =
-  /(?:^([/*]*[^\S\r\n\u2028\u2029]*)|[\r\n\u2028\u2029]([^\S\r\n\u2028\u2029]*[/*]*[^\S\r\n\u2028\u2029]*))@ts-(?:ignore|expect-error).*$/u;
+  /(?:^([/*]*[^\S\r\n\u2028\u2029]*)|([\r\n\u2028\u2029][^\S\r\n\u2028\u2029]*[/*]*[^\S\r\n\u2028\u2029]*))@ts-(?:ignore|expect-error).*$/u;
 const NO_CHECK_MESSAGE = "TypeScript @ts-nocheck comments are prohibited.";
 const JS_MESSAGE = "TypeScript @ts-ignore and @ts-expect-error comments are prohibited in JavaScript files.";
-const FEFF_MESSAGE = "TypeScript @ts-ignore and @ts-expect-error comments preceded by U+FEFF are prohibited.";
+const HIDDEN_MESSAGE = "Use ordinary whitespace before compiler directives so the native rule can check them.";
 
 /** @param {import("@oxlint/plugins").Comment} comment */
 function suppressionPrefix(comment) {
@@ -49,8 +50,8 @@ function checkComments(context) {
       context.report({ node: comment, message: NO_CHECK_MESSAGE });
     } else if (isJs && prefix !== null) {
       context.report({ node: comment, message: JS_MESSAGE });
-    } else if (prefix?.includes("\ufeff") === true) {
-      context.report({ node: comment, message: FEFF_MESSAGE });
+    } else if (prefix !== null && /[\ufeff\r\u2028\u2029]/u.test(prefix)) {
+      context.report({ node: comment, message: HIDDEN_MESSAGE });
     }
   }
 }

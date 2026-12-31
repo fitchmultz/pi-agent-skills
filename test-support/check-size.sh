@@ -235,7 +235,8 @@ awk_prog='\''
   }
   function classify(f, fl,    kind, is_test, max_b, max_l) {
     kind = ""
-    if (f ~ /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/) kind = "ts"
+    # Standalone diagram templates ship their JavaScript inline.
+    if (f ~ /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|html)$/) kind = "ts"
     else if (f ~ /\.rs$/) kind = "rs"
     else if (f ~ /\.(py|pyi)$/) kind = "py"
     else if (f ~ /\.go$/) kind = "go"
@@ -254,7 +255,8 @@ awk_prog='\''
 
     is_test = 0
     if (kind == "ts") {
-      if (f ~ /(^|\/)(tests?|__tests__|test-support|test-fixtures)\// || f ~ /\.(test|spec|test-d|spec-d|test-support|test-fixtures)\.[cm]?[jt]sx?$/) is_test = 1
+      if (f ~ /(^|\/)(tests?|__tests__|test-fixtures)\// || f ~ /\.(test|spec|test-d|spec-d|test-support|test-fixtures)\.[cm]?[jt]sx?$/) is_test = 1
+      if (f ~ /^test-support\/(run-lane|verify-6cell-matrix|watch-pr-harness|watch-pr-verdict-fixtures)\.mjs$/) is_test = 1
       max_l = is_test ? 2000 : 1000
     } else if (kind == "rs") {
       if (f ~ /(^|\/)(tests|benches)\// || f ~ /(^|\/)tests\.rs$/ || f ~ /_tests?\.rs$/) is_test = 1
@@ -375,7 +377,7 @@ while [ "$n" -gt 0 ]; do
   fi
 
   case "$f" in
-    *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|\
+    *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|*.html|\
     *.rs|*.py|*.pyi|*.cs|*.swift|\
     *.c|*.cpp|*.cc|*.cxx|*.m|*.mm|*.metal|\
     *.h|*.hpp|*.hh|*.hxx|*.metalh|\

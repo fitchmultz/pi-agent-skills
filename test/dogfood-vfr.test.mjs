@@ -233,11 +233,13 @@ assert calls["truetype"] == 1
   assert.equal(result.status, 0, result.stderr);
 });
 
-const inCI = Boolean(process.env["CI"]);
-// lint:python syncs the analyzer's PEP 723 environment before the static lane.
-const videoPython = inCI
-  ? execFileSync("uv", ["python", "find", "--script", analyzer], { encoding: "utf8" }).trim()
-  : python;
+const inCI = process.env["CI"] === "true";
+let videoPython = python;
+if (inCI) {
+  // Also support a standalone CI test run before lint:python has prepared this environment.
+  execFileSync("uv", ["sync", "--locked", "--script", analyzer]);
+  videoPython = execFileSync("uv", ["python", "find", "--script", analyzer], { encoding: "utf8" }).trim();
+}
 const hasCv2AndFfmpeg =
   spawnSync(videoPython, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
   ["ffmpeg", "ffprobe"].every((tool) => spawnSync(tool, ["-version"]).status === 0);

@@ -68,6 +68,29 @@ function verify(...files) {
     });
 }
 
+await test("the standalone starter's inline JavaScript passes browser type and lint checks", (t) => {
+  const dir = workspace(t);
+  const root = path.resolve(skill, "../..");
+  const html = readFileSync(starter, "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*>(.*?)<\/script>/gisu)];
+  assert.equal(scripts.length, 1);
+  const code = scripts[0]?.[1];
+  assert.ok(code !== undefined && code.trim().length > 0);
+  const file = path.join(dir, "starter.js");
+  writeFileSync(file, code);
+  writeFileSync(
+    path.join(dir, "tsconfig.json"),
+    JSON.stringify({ extends: path.join(root, "tsconfig.browser.json"), include: ["starter.js"] }),
+  );
+  for (const args of [
+    ["node_modules/@typescript/native/bin/tsc", "-p", dir],
+    ["node_modules/oxlint/bin/oxlint", "--type-aware", "--deny-warnings", "-c", ".oxlintrc.json", file],
+  ]) {
+    const check = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
+    assert.equal(check.status, 0, `${check.stdout}${check.stderr}`);
+  }
+});
+
 await test("HTML renderer documents the CLI and rejects invalid arguments before launching", (t) => {
   const output = path.join(workspace(t), "output.png");
   const { stdout } = render("--help");

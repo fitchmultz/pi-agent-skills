@@ -53,6 +53,28 @@ exec /bin/sh -c "$5"
         assert.equal(result.status, 2, result.stderr);
         assert.match(result.stderr, /Host must not start with '-'/);
       });
+      await t.test("terminating the CLI reaps the running SSH transport", () => {
+        const bin = join(transportDir, "interrupt");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "ssh"),
+          `#!/bin/sh
+set -eu
+echo $$ > "$HOME/transport.pid"
+kill -TERM "$PPID"
+exec sleep 10
+`,
+          { mode: 0o755 },
+        );
+        const result = spawnSync("python3", [helper, "doctor", "--host", "fixture.invalid"], {
+          env: { ...env, PATH: `${bin}:${env.PATH}` },
+          encoding: "utf8",
+        });
+        const pid = Number(readFileSync(join(transportDir, "transport.pid"), "utf8"));
+        assert.ok(Number.isSafeInteger(pid) && pid > 0);
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+        assert.equal(result.status, 143, result.stderr);
+      });
       writeFileSync(join(transportDir, ".bash_profile"), "printf 'LOGIN_BANNER\\n'\n");
       await t.test("tree transfers are not corrupted by login-profile output", () => {
         const profile = spawnSync("bash", ["-lc", "true"], { env, encoding: "utf8" });
