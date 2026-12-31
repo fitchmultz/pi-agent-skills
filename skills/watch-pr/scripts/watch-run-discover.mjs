@@ -380,6 +380,23 @@ function matchesDepotListEntry(entry, repository, sha) {
 }
 
 /**
+ * @param {Record<string, unknown>[]} eligible
+ * @param {string} sha
+ * @returns {string}
+ */
+function expectedDepotCommit(eligible, sha) {
+  if (sha.length === 40) {
+    return sha;
+  }
+  const commits = new Set(eligible.map((entry) => depotVerifiedCommit(entry)).filter((value) => value !== null));
+  if (commits.size > 1) {
+    throw new DepotError(`Depot matched multiple commits for ${sha}; pass the full commit SHA`);
+  }
+  const [onlyCommit] = commits;
+  return onlyCommit ?? sha;
+}
+
+/**
  * @param {RunDiscovery} discovery
  * @param {string} org
  * @param {GhClient | undefined} client
@@ -409,12 +426,7 @@ export async function discoverDepotRun(discovery, org, client) {
     throw new DepotError("Depot returned an invalid workflow list");
   }
   const eligible = recordArray(raw).filter((entry) => matchesDepotListEntry(entry, repository, sha));
-  if (sha.length < 40) {
-    const commits = new Set(eligible.map((entry) => depotVerifiedCommit(entry)).filter((value) => value !== null));
-    if (commits.size > 1) {
-      throw new DepotError(`Depot matched multiple commits for ${sha}; pass the full commit SHA`);
-    }
-  }
+  const expectedCommit = expectedDepotCommit(eligible, sha);
   const { run } = selectWorkflowRun(eligible, parseWorkflowSelector(workflow), "workflow_path");
   if (run === undefined) {
     if (raw.length >= DEPOT_WORKFLOW_LIMIT) {
@@ -430,6 +442,6 @@ export async function discoverDepotRun(discovery, org, client) {
     throw new DepotError("Depot returned a workflow without a valid ID");
   }
   target.expectedRepo = repository;
-  target.expectedCommit = depotVerifiedCommit(run) ?? sha;
+  target.expectedCommit = depotVerifiedCommit(run) ?? expectedCommit;
   return { target, name: strOrNull(run["name"]) ?? strOrNull(run["workflow_path"]) ?? "Depot CI" };
 }

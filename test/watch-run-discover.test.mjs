@@ -838,6 +838,35 @@ await test("Depot discovery filters mismatched list rows and fails closed on amb
   });
   assert.equal(ambiguous.code, 7, ambiguous.stdout + ambiguous.stderr);
   assert.match(ambiguous.stdout, /UNKNOWN: Depot matched multiple commits.*pass the full commit SHA/);
+
+  const mixedPrefix = await watch(
+    ["--org", "team", "--commit", HEAD.slice(0, 7), "--workflow", "deploy.yml", "--once"],
+    (program, argv) => {
+      assert.equal(program, "depot");
+      if (argv[2] === "list") {
+        return json([
+          {
+            workflow_id: "test-wf",
+            name: "Test",
+            workflow_path: ".depot/workflows/test.yml",
+            repo: REPO,
+            head_sha: HEAD,
+          },
+          { workflow_id: "deploy", name: "Deploy", workflow_path: ".depot/workflows/deploy.yml", repo: REPO },
+        ]);
+      }
+      if (argv[2] === "show") {
+        assert.equal(argv[3], "deploy");
+        return json({
+          run: { run_id: "run-123", repo: REPO, head_sha: samePrefix },
+          workflow: { workflow_id: "deploy" },
+        });
+      }
+      assert.fail(`status must not be queried for conflicting short prefix commit: ${argv.join(" ")}`);
+    },
+  );
+  assert.equal(mixedPrefix.code, 7, mixedPrefix.stdout + mixedPrefix.stderr);
+  assert.match(mixedPrefix.stdout, /UNKNOWN:.*different commit/);
 });
 
 await test("Depot watches prefer a nonempty head SHA and otherwise report a nonempty execution SHA", async (t) => {
