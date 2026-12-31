@@ -101,10 +101,6 @@ await test("GitHub discovery resolves HEAD once, pushes filters to GitHub, and l
     if (argv[1]?.startsWith(`${ACTIONS}/workflows/DEPLOY.YML/runs?`) === true) {
       return gitHubError(404, "Not Found");
     }
-    if (argv[1]?.startsWith(`${ACTIONS}/runs?`) === true) {
-      assert.equal(lists, 1);
-      return gitHubJson({ workflow_runs: [] });
-    }
     if (argv[1]?.startsWith(`${ACTIONS}/workflows/deploy.yml/runs?`) === true) {
       const query = new URLSearchParams(argv[1].split("?")[1]);
       assert.deepEqual(Object.fromEntries(query), {
@@ -121,7 +117,11 @@ await test("GitHub discovery resolves HEAD once, pushes filters to GitHub, and l
             ? []
             : [
                 workflow(100, { created_at: "2026-12-30T11:00:00Z" }),
-                workflow(105, { path: ".github/workflows/other.yml", created_at: "2026-12-30T14:00:00Z" }),
+                workflow(105, {
+                  name: "workflows/deploy.yml",
+                  path: ".github/workflows/other.yml",
+                  created_at: "2026-12-30T14:00:00Z",
+                }),
                 workflow(103, { created_at: "2026-12-30T13:00:00Z" }),
               ],
       });
@@ -192,11 +192,34 @@ await test("GitHub discovery searches beyond the first 100 results when no earli
   assert.match(result.stdout, /matched Deploy \(run 200\)/);
 });
 
-await test("GitHub file selectors use native filtering while YAML-like display aliases still work", async () => {
+await test("an existing GitHub workflow with no runs stays pending despite a successful same-named alias", async () => {
+  const alias = workflow(200, { name: "deploy.yml", path: ".github/workflows/other.yml" });
+  const result = await watch(["--commit", HEAD, "--workflow", "deploy.yml", "--once"], (_program, argv) => {
+    switch (argv[1] ?? "") {
+      case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&head_sha=${HEAD}`:
+        return gitHubJson({ workflow_runs: [] });
+      case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+        return gitHubJson({ workflow_runs: [alias] });
+      case `${ACTIONS}/runs/200`:
+        return gitHubJson(alias);
+      case `${ACTIONS}/runs/200/jobs?per_page=100`:
+        return gitHubJson({ jobs: [] });
+      default:
+        assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+    }
+  });
+  assert.equal(result.code, 8, result.stdout + result.stderr);
+  assert.match(result.stdout, /^PENDING: waiting for workflow run.*deploy.yml/m);
+  assert.equal(result.calls.length, 1);
+});
+
+await test("GitHub file selectors use native filtering while YAML-like display aliases still work after all 404s", async () => {
   for (const alias of [false, true]) {
     const run = alias ? workflow(200, { name: "Deploy.YML", path: ".github/workflows/other.yml" }) : workflow(200);
-    const result = await watch(["--branch", "main", "--workflow", "deploy.yml", "--once"], (_program, argv) => {
+    const result = await watch(["--branch", "main", "--workflow", "Deploy.YML", "--once"], (_program, argv) => {
       switch (argv[1] ?? "") {
+        case `${ACTIONS}/workflows/Deploy.YML/runs?per_page=100&branch=main`:
+          return gitHubError(404, "Not Found");
         case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&branch=main`:
           return alias ? gitHubError(404, "Not Found") : gitHubJson({ workflow_runs: [run] });
         case `${ACTIONS}/runs?per_page=100&branch=main`:
@@ -211,6 +234,26 @@ await test("GitHub file selectors use native filtering while YAML-like display a
       }
     });
     assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.deepEqual(
+      result.calls.slice(0, 2).map(({ argv }) => argv[1]),
+      ["Deploy.YML", "deploy.yml"].map((name) => `${ACTIONS}/workflows/${name}/runs?per_page=100&branch=main`),
+    );
+  }
+});
+
+await test("GitHub filename discovery preserves access and rate-limit errors without alias fallback", async () => {
+  for (const [failure, reason] of /** @type {const} */ ([
+    [{ ...gitHubError(404, "Not Found"), code: 4 }, /GitHub query failed/],
+    [gitHubError(403, "Resource not accessible by integration"), /Resource not accessible by integration/],
+    [gitHubError(429, "Too Many Requests"), /GitHub secondary rate limit/],
+  ])) {
+    const result = await watch(["--commit", HEAD, "--workflow", "Deploy.YML", "--once"], (_program, argv) => {
+      assert.equal(argv[1], `${ACTIONS}/workflows/Deploy.YML/runs?per_page=100&head_sha=${HEAD}`);
+      return failure;
+    });
+    assert.equal(result.code, 7, result.stdout + result.stderr);
+    assert.match(result.stdout, reason);
+    assert.equal(result.calls.length, 1);
   }
 });
 

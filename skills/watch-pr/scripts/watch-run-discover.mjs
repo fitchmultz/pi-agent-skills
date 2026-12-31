@@ -183,24 +183,22 @@ function newestRun(runs) {
  */
 export async function discoverGitHubRun(client, base, discovery, host) {
   const filename = /^(?:(?:\.github\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(discovery.workflow ?? "")?.[1];
-  let run = null;
+  let run;
   if (filename !== undefined) {
     const filenames = new Set([filename, filename.toLowerCase()]);
     for (const candidate of filenames) {
-      try {
-        run = await findGitHubRun(client, `${base}/workflows/${encodeURIComponent(candidate)}`, discovery);
+      run = await findGitHubRun(client, base, discovery, candidate);
+      if (run !== undefined) {
         break;
-      } catch (error) {
-        if (!isNotFoundError(error)) {
-          throw error;
-        }
       }
     }
   }
-  // Preserve display-name aliases (including names that look like filenames)
-  // and paths that GitHub cannot resolve on the workflows endpoint.
-  run ??= await findGitHubRun(client, base, discovery);
-  if (run === null) {
+  // Only an unrecognized filename may be a display-name alias. A resolved
+  // file with no matching runs (null) must wait for its own run.
+  if (run === undefined) {
+    run = await findGitHubRun(client, base, discovery);
+  }
+  if (run === null || run === undefined) {
     return null;
   }
   const runId = String(run["id"]);
@@ -234,21 +232,31 @@ function gitHubQuery({ commit, branch, event }) {
  * @param {GhClient} client
  * @param {string} base
  * @param {RunDiscovery} discovery
- * @returns {Promise<Record<string, unknown> | null>}
+ * @param {string} [filename]
+ * @returns {Promise<Record<string, unknown> | null | undefined>} undefined only for an unrecognized filename
  */
-async function findGitHubRun(client, base, discovery) {
+async function findGitHubRun(client, base, discovery, filename) {
   const query = gitHubQuery(discovery);
+  const path = filename === undefined ? `${base}/runs` : `${base}/workflows/${encodeURIComponent(filename)}/runs`;
   const { commit, workflow, repository } = discovery;
   for (let page = 1; page <= GITHUB_MAX_PAGES; page++) {
     if (page > 1) {
       query.set("page", String(page));
     }
-    const raw = await client.rest(`${base}/runs?${query.toString()}`, { paginate: false });
+    let raw;
+    try {
+      raw = await client.rest(`${path}?${query.toString()}`, { paginate: false });
+    } catch (error) {
+      if (filename !== undefined && page === 1 && isNotFoundError(error)) {
+        return;
+      }
+      throw error;
+    }
     if (!isRecord(raw) || !Array.isArray(raw["workflow_runs"])) {
       throw new QueryError(`GitHub returned an invalid workflow runs list for ${repository.owner}/${repository.repo}`);
     }
     const runs = recordArray(raw["workflow_runs"]);
-    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow)));
+    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow, filename !== undefined)));
     if (run !== undefined) {
       return run;
     }
@@ -272,12 +280,13 @@ function lastGitHubPage(page, pageNumber, length) {
  * @param {Record<string, unknown>} run
  * @param {string | undefined} commit
  * @param {string | undefined} workflow
+ * @param {boolean} fileOnly
  */
-function matchesGitHubRun(run, commit, workflow) {
+function matchesGitHubRun(run, commit, workflow, fileOnly) {
   return (
     /^[1-9]\d*$/.test(String(run["id"])) &&
     (commit === undefined || strOrNull(run["head_sha"])?.toLowerCase() === commit) &&
-    matchesWorkflow(workflow, run["name"], run["path"])
+    matchesWorkflow(workflow, fileOnly ? undefined : run["name"], run["path"])
   );
 }
 
