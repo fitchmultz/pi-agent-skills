@@ -268,7 +268,7 @@ Record the change:
      "@earendil-works/pi-coding-agent@$new_floor" \
      "@earendil-works/pi-durable@$new_floor" \
      "@earendil-works/pi-roam@$new_floor"
-   node --test test/pi-development.test.mjs
+   node --test test/pi-development.test.mjs test/pi-development-pack-recipes.test.mjs
    ```
 
    The test output names each file and line that still differs from the stamp. Correct each one.
@@ -280,10 +280,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Every command must exit with status 0 (`npm test` already runs `test/discovery.test.mjs` and its real `npm pack` asset check). Correct the skill, not the test. Two lists in the tests follow the skill:
-
-- The list of reference files and evaluation IDs in `test/pi-development.test.mjs` follows a file or an ID that you added or renamed.
-- `notHostNames` in `test/pi-development-facts.test.mjs` follows a name that does not belong to Pi.
+Every command must exit with status 0 (`npm test` already runs `test/discovery.test.mjs` and its real `npm pack` asset check). Correct the skill, not the test. When you add or rename a reference, link it from `SKILL.md`. Update `notHostNames` in `test/pi-development-facts.test.mjs` only for names that do not belong to Pi.
 
 `npm test` checks the pinned official SDK and companion packages by default. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Use the local matrix to check the fork as well as the `fork` lane in step 7.
 

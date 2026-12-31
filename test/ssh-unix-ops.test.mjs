@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { isRecord, parseJson } from "../test-support/source-files.mjs";
@@ -17,6 +18,8 @@ await test("terminating the CLI reaps the running SSH transport", unix, (t) => {
   const { transportDir, runHelper } = createSshFixture(t, {
     sshScript: `#!/bin/sh
 set -eu
+# Wait for the CLI to start sending the doctor script before interrupting it.
+IFS= read -r first_line
 echo $$ > "$HOME/transport.pid"
 kill -TERM "$PPID"
 exec sleep 10
@@ -56,18 +59,29 @@ exec /bin/sh -c "$5"
 });
 
 await test("bundled self-test and negative-test workflows resist login-profile stdout banners", unix, async (t) => {
-  /** @type {readonly { label: string, script: string, args: (workdir: string) => readonly string[] }[]} */
+  /** @type {readonly { script: string, args: (sub: import("node:test").TestContext) => readonly string[] }[]} */
   const workflows = [
-    { label: "scripts/self-test.sh", script: "scripts/self-test.sh", args: (workdir) => ["--workdir", workdir] },
-    { label: "tests/negative-tests.sh", script: "tests/negative-tests.sh", args: () => [] },
+    {
+      script: "scripts/self-test.sh",
+      args: (sub) => {
+        const selfTestDir = mkdtempDisposableSync(join(tmpdir(), "ssh-unix-ops-self-test-bundle-"));
+        sub.after(() => selfTestDir.remove());
+        return ["--workdir", selfTestDir.path];
+      },
+    },
+    { script: "tests/negative-tests.sh", args: () => [] },
   ];
-  for (const { label, script, args } of workflows) {
-    await t.test(label, (sub) => {
-      const { workdir, env, runBash } = createSshFixture(sub, { loginBanner: true });
+  for (const { script, args } of workflows) {
+    await t.test(script, (sub) => {
+      const { env } = createSshFixture(sub, { loginBanner: true });
       const profile = spawnSync("bash", ["-lc", "true"], { env, encoding: "utf8" });
       assert.equal(profile.status, 0, profile.stderr);
       assert.match(profile.stdout, /LOGIN_BANNER/, "fixture must exercise an actual login profile");
-      const result = runBash(join(skillDir, script), ["--host", "fixture.invalid", ...args(workdir)]);
+      const result = spawnSync("bash", [join(skillDir, script), "--host", "fixture.invalid", ...args(sub)], {
+        env,
+        encoding: "utf8",
+        timeout: 90_000,
+      });
       assert.equal(result.status, 0, `${script}\n${result.error?.message ?? ""}\n${result.stdout}\n${result.stderr}`);
     });
   }
