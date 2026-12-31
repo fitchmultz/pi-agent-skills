@@ -59,11 +59,11 @@ The fork-native session-summary/index and deferred historical-image contracts ex
 | Surface                                                   | Fork differences                                                                                        |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | [Extensions](runtime-extensions.md)                       | Directory instructions, working directory, package updates                                              |
-| [Tools and codemode](runtime-tools-codemode.md)           | JSON reads, exposure, lookups, media                                                                    |
+| [Tools and codemode](runtime-tools-codemode.md)           | JSON reads, exposure, model declarations, lookups, media                                                |
 | [Events and SDK](runtime-events-sdk.md)                   | Background work, prompt updates, live steering                                                          |
-| [CLI, RPC and Durable](runtime-cli-rpc-durable.md)        | Detached jobs, remote sessions, script replay                                                           |
+| [CLI, RPC and Durable](runtime-cli-rpc-durable.md)        | Detached jobs, remote sessions, script replay, Durable context meters                                   |
 | [Roam plugins](runtime-roam-plugins.md)                   | Plugin-contributed bundled skills, companion materialization, composer surfacing, location moves        |
-| [Provider setup](provider-core-auth.md)                   | Credential isolation, model resolution, catalogs                                                        |
+| [Provider setup](provider-core-auth.md)                   | Credential isolation, model resolution, catalogs, routed context accounting                             |
 | [Media and classifiers](provider-media-classifiers.md)    | Decisions, image generation, model selection                                                            |
 | [Streaming](provider-fork-streaming.md)                   | WebSockets, Interactions, persistent reasoning                                                          |
 | [Provider adapters](provider-fork-adapters.md)            | Request options, retries, catalog changes                                                               |
@@ -71,7 +71,7 @@ The fork-native session-summary/index and deferred historical-image contracts ex
 | [Transcript](tui-rendering-media.md)                      | Deferred images, history, selection                                                                     |
 | [Input](tui-input-mouse.md)                               | [Slash command dispatch](tui-input-mouse.md#run-a-slash-command), external editor, hints, mouse actions |
 | [Sessions](lifecycle-sessions-replacement.md)             | Session index, replacement, shutdown                                                                    |
-| [Compaction and restart](lifecycle-compaction-restart.md) | Summaries, cache identity, managed restart                                                              |
+| [Compaction and restart](lifecycle-compaction-restart.md) | Summaries, routed-model context estimates, cache identity, managed restart                              |
 | [Tool design](tool-design-checklist.md)                   | Validation errors, file mutation queues                                                                 |
 
 Detect a fork seam structurally at the call site, as `pi-subagents` does:

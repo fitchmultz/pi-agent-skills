@@ -2,7 +2,9 @@
 
 ## Document input
 
-On the fork, check `model.input.includes("document")` on the selected route before sending a [document attachment](runtime-tools-codemode.md#media-attachments). Add `"document"` to a model’s `input` or override only where supported. The fork restores missing built-in document support and request byte limits on matching remote catalog entries (same model type, ID, API and base URL) before applying `models.json` overrides. Official Pi accepts extracted text or rendered page images instead.
+On the fork, check `model.input.includes("document")` on the selected route before sending a [document attachment](runtime-tools-codemode.md#media-attachments). Add `"document"` to a model’s `input` or override only where supported. Official Pi accepts extracted text or rendered page images instead.
+
+Before applying `models.json` overrides, the fork restores omitted built-in document support, request byte caps, and hard image limits when provider, model type, ID, API, and base URL match. Explicit remote image limits win. Direct Anthropic vision models use the API defaults for missing limits even without a built-in entry. Resize preferences are separate from hard limits.
 
 Pass just `path` to `read` for the whole file. On eligible Gemini routes, `{ path: "report.pdf", offset: 2, limit: 2 }` selects pages or slides 2–3. For SDK and RPC attachments set `options` (`DocumentOptions`<!-- fork-only -->) with one-based, inclusive `startPage`<!-- fork-only --> and `endPage`<!-- fork-only -->. Starting at 1 without an end is the whole file. Ranges do not select spreadsheet rows or shrink the upload. Text, CSV, JSON and source files still use text reads; do not combine document reads with `json` or `video`.
 
