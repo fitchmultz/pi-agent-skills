@@ -307,7 +307,6 @@ await test("new PR flags reject invalid combinations without contacting GitHub",
     ["--check", "CI", "--required-checks-only"],
     ["--check", "CI", "--until", "MERGED"],
     ["--until", "closed"],
-    ["--json", "--until", "merged"],
     ["419", "--sha", "HEAD"],
   ]) {
     const result = await watch([], { args });

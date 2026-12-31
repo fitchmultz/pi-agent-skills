@@ -17,7 +17,7 @@ import { DEFAULT_WATCH_TIMEOUT_SECONDS, parsePrTarget, parseSeconds, resolveHead
  * }} WatchOptions
  */
 
-export const USAGE = `Usage: watch-pr.mjs <number|url> [<number|url> ...] [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only | --check NAME...] [--until ready|merged] [--once [--json]]
+export const USAGE = `Usage: watch-pr.mjs <number|url> [<number|url> ...] [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA|HEAD] [--required-checks-only | --check NAME...] [--until ready|merged] [--once] [--json]
 
 Waits for pull request readiness, merge, or selected checks. The last output is the verdict.
 
@@ -32,7 +32,7 @@ Waits for pull request readiness, merge, or selected checks. The last output is 
   --check                 watch only the named check on the PR head (repeatable)
   --until                 ready (default) or merged; blockers still stop the watch
   --once                  print the current verdict and exit; multiple PRs print one line each
-  --json                  with --once, print a verdict object (array for multiple PRs)
+  --json                  print only the terminal verdict object (array for multiple PRs)
   -h, --help              show this help and exit
 
 Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
@@ -100,9 +100,6 @@ async function resolveShaOption(rawSha, env) {
  * @returns {string[]}
  */
 function parseWatchTargets(values, positionals) {
-  if (values["json"] === true && values["once"] !== true) {
-    throw new UsageError("--json requires --once");
-  }
   if (positionals.length > 0 && values["pr"] !== undefined) {
     throw new UsageError("name the pull request once");
   }

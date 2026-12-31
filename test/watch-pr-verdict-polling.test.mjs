@@ -56,7 +56,9 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   );
   assert.equal(bothMerged.code, 0, bothMerged.err);
   assert.equal((await watch([], { args: [secondUrl, "--sha", HEAD] })).code, 64);
-  assert.equal((await watch([], { args: ["--json"] })).code, 64);
+  const adaptive = await watch(polls, { args: [secondUrl, thirdUrl, "--json"] });
+  assert.equal(adaptive.code, json.code, adaptive.err);
+  assert.equal(adaptive.out, json.out);
 });
 
 nodeTest("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {

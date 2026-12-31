@@ -66,6 +66,7 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
  *   runs?: WorkflowRunItem[],
  *   buckets?: CheckBuckets,
  *   failedQueueChecks?: CheckItem[],
+ *   queueFailure?: import("./verdict-render.mjs").MergeQueueFailure | undefined,
  *   threads?: ThreadPartition,
  *   unaddressedComments?: IssueComment[],
  *   expected?: ExpectedChecks,
@@ -214,6 +215,27 @@ function toOpenView(view) {
     reviewerRules: view.reviewerRules,
     requiredChecksOnly: view.requiredChecksOnly,
   };
+}
+
+/**
+ * Classifies the blocker already chosen by immediateOutcome.
+ * @param {NonNullable<ReturnType<typeof toOpenView>>} view
+ * @param {number} exitCode
+ * @returns {import("./verdict-render.mjs").MergeQueueFailure | undefined}
+ */
+function queueFailureFor({ facts, buckets, ejectedMergeQueue }, exitCode) {
+  if (exitCode === EXIT.failingChecks && facts.mergeQueue?.state === "UNMERGEABLE") {
+    return "unmergeable";
+  }
+  // A failure on the PR head takes precedence over a disappeared queue entry.
+  if (
+    ejectedMergeQueue &&
+    buckets.failed.length === 0 &&
+    (exitCode === EXIT.failingChecks || exitCode === EXIT.mergeGate)
+  ) {
+    return "ejected";
+  }
+  return;
 }
 
 /**
@@ -473,10 +495,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     view.expected = nextExpected;
   }
 
-  /** @param {string} text */
   const logPrefix = options.prs.length > 1 ? `${pr.owner}/${pr.repo}#${pr.number}: ` : "";
   /** @param {string} text */
-  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${logPrefix}${text}\n`);
+  const log = (text) => {
+    if (!options.json) {
+      process.stdout.write(`${new Date().toISOString()} ${logPrefix}${text}\n`);
+    }
+  };
   const logProgress = createProgressLogger(log, elapsed);
   /**
    * @param {number} exitCode
@@ -542,6 +567,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const immediate = immediateOutcome(openView);
     if (immediate !== null) {
+      view.queueFailure = queueFailureFor(openView, immediate.exitCode);
       return immediate;
     }
     if (workflowRefs) {
