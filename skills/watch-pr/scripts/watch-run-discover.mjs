@@ -37,6 +37,7 @@ const GITHUB_PAGE_SIZE = 100;
 const GITHUB_MAX_PAGES = 1000 / GITHUB_PAGE_SIZE;
 const DEPOT_WORKFLOW_LIMIT = 200;
 const YAML_EXTENSION = /\.ya?ml$/i;
+const GITHUB_WORKFLOW_PATH = /^((?:(?:[^/@]+\/[^/@]+\/)?\.github\/workflows\/|workflows\/)?[^/]+\.ya?ml)(?:@.+)?$/i;
 
 /**
  * @param {DiscoveryArgs} args
@@ -167,19 +168,14 @@ function workflowPath(run, field) {
   if (path === null || field === "workflow_path") {
     return path;
   }
-  // GitHub can return a path with or without a trailing ref.
+  const file = GITHUB_WORKFLOW_PATH.exec(path)?.[1];
   const branch = strOrNull(run["head_branch"]);
-  const suffix = branch === null ? null : `@${branch}`;
-  if (suffix !== null && path.endsWith(suffix)) {
-    const file = path.slice(0, -suffix.length);
-    if (YAML_EXTENSION.test(file)) {
-      return file;
-    }
+  if (file === undefined || branch === null || !path.endsWith(`@${branch}`)) {
+    return file ?? path;
   }
-  if (YAML_EXTENSION.test(path)) {
-    return path;
-  }
-  return path.replace(/(\.ya?ml)@.*$/i, "$1");
+  // A confirmed ref can start after an earlier YAML extension in the filename.
+  const branchFile = path.slice(0, -branch.length - 1);
+  return branchFile.length < file.length && YAML_EXTENSION.test(branchFile) ? branchFile : file;
 }
 
 /**

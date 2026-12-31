@@ -549,7 +549,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
         pr: url,
         githubCli: { executable, source },
         ...(exitCode === EXIT.queryFailed && nonRetryable ? { retryable: false } : {}),
-        ...(exitCode === EXIT.queryFailed && once && options.json ? queueEvidence : undefined),
+        ...(exitCode === EXIT.queryFailed && options.json ? queueEvidence : undefined),
       },
       text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
     };

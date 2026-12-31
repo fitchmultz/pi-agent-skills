@@ -140,20 +140,32 @@ nodeTest("CLI query failure snapshots carry only queue membership observed befor
     stderr: "gh: Forbidden",
     body: { errors: [{ type: "FORBIDDEN", message: "Forbidden" }] },
   };
-  const denied = await watch(
-    [
-      {
-        pullRequest: open({ mergeQueueEntry: entry }),
-        issueCommentsHasPreviousPage: true,
-        fail: { ...nonRetryable, query: "comments(first:100," },
-      },
-    ],
-    options,
-  );
-  assert.equal(denied.code, 7, denied.out + denied.err);
-  const deniedFields = parseObject(denied.out);
-  assert.equal(deniedFields["retryable"], false);
-  assert.equal(object(object(deniedFields["merge"])["mergeQueue"])["id"], entry.id);
+  const queued = { pullRequest: open({ mergeQueueEntry: entry }), checkRuns: [check("CI", "success")] };
+  const forbidden = { issueCommentsHasPreviousPage: true, fail: { ...nonRetryable, query: "comments(first:100," } };
+  for (const mode of [["--once"], [], ["--until", "merged"]]) {
+    const terminal = { ...options, args: ["--json", "--sha", HEAD, ...mode] };
+    const denied = await watch([{ ...queued, ...forbidden }], terminal);
+    assert.equal(denied.code, 7, denied.out + denied.err);
+    const fields = parseObject(denied.out);
+    assert.equal(fields["kind"], "blocked");
+    assert.equal(fields["exitCode"], 7);
+    assert.equal(fields["retryable"], false);
+    assert.equal(fields["head"], HEAD);
+    assert.equal(fields["state"], "OPEN");
+    assert.equal(object(object(fields["merge"])["mergeQueue"])["id"], entry.id);
+  }
+
+  const afterQueue = await watch([queued, { ...forbidden, pullRequest: open({ headRefOid: OLD }) }], {
+    ...options,
+    args: ["--json", "--sha", HEAD, "--until", "merged"],
+  });
+  assert.equal(afterQueue.code, 7, afterQueue.out + afterQueue.err);
+  assert.equal(afterQueue.sleeps.length, 1);
+  const afterQueueFields = parseObject(afterQueue.out);
+  assert.equal(afterQueueFields["retryable"], false);
+  assert.equal(afterQueueFields["head"], undefined);
+  assert.equal(afterQueueFields["state"], undefined);
+  assert.equal(afterQueueFields["merge"], undefined);
 
   const oldTarget = await watch(
     [

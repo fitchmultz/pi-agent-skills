@@ -169,6 +169,27 @@ await test("GitHub discovery resolves short SHAs before search and matches displ
   assert.match(result.stdout, /matched Deploy \(run 198\)/);
 });
 
+await test("GitHub discovery matches a dynamic workflow by its raw path", async () => {
+  const path = "dynamic/dependabot/dependabot-updates";
+  const run = workflow(201, { name: "Dependabot Updates", path, conclusion: "failure" });
+  const result = await watch(["--commit", HEAD, "--workflow", path, "--once"], (program, argv) => {
+    assert.equal(program, "gh");
+    switch (argv[1] ?? "") {
+      case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+        return gitHubJson({ workflow_runs: [run] });
+      case `${ACTIONS}/runs/${run.id}`:
+        return gitHubJson(run);
+      case `${ACTIONS}/runs/${run.id}/jobs?per_page=100`:
+        return gitHubJson({ jobs: [] });
+      default:
+        assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+    }
+  });
+  assert.equal(result.code, 4, result.stdout + result.stderr);
+  assert.match(result.stdout, /^FAILED: workflow run completed as failure$/m);
+  assert.ok(result.stdout.includes(`run: ${run.html_url}\n`), result.stdout);
+});
+
 await test("GitHub discovery searches beyond the first 100 results when no earlier workflow matches", async () => {
   const result = await watch(["--commit", HEAD, "--workflow", "Deploy", "--once"], (program, argv) => {
     assert.equal(program, "gh");
@@ -382,9 +403,16 @@ await test("workflow discovery prefers files to display aliases on both provider
         : /** @type {const} */ ([
             [`${root}/deploy.yml`, true, null, "deploy.yml@stage.yml", "main", "main"],
             [`${root}/deploy.yml@stage.yml`, true, 201, "deploy.yml@stage.yml", "main", "main"],
+            [`${root}/deploy.yml`, true, null, "deploy.yml@stage.yml", "release/train", "main"],
+            [`${root}/deploy.yml@stage.yml`, true, 201, "deploy.yml@stage.yml", "release/train", "main"],
+            [`${root}/deploy.yml`, true, 201, "deploy.yml", "release/train.yml", "main"],
+            [`${root}/deploy.yml`, true, 201, "deploy.yml", "stage.yml@release/train", "stage.yml@release/train"],
           ])),
     ])) {
-      await t.test(`${provider}: ${selector}${includeFile ? ` with ${filename}` : " with alias only"}`, async () => {
+      const listedFile = isDepot ? filename : `${filename}@${ref}`;
+      const candidate = includeFile ? ` with ${listedFile}` : " with alias only";
+      const branchLabel = branch === undefined ? "" : ` on ${branch}`;
+      await t.test(`${provider}: ${selector}${candidate}${branchLabel}`, async () => {
         const candidates = [
           { id: 200, name: selector, path: `${root}/preview.yml`, created_at: "2026-12-30T14:00:00Z" },
           ...(includeFile
