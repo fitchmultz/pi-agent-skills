@@ -172,6 +172,7 @@ await test("same-timestamp text reviewer ties do not false-pass when evidence co
     [notice, rejected, 8, /3\/5 on abe04d4/],
     [passed, rejected, 8, /3\/5 on abe04d4/],
     [passed, progress, 5, /review in progress/],
+    [rejected, progress, 8, /3\/5 on abe04d4/],
   ])) {
     for (const comments of [
       [first, second],
