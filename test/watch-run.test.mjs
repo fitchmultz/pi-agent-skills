@@ -516,6 +516,16 @@ nodeTest(
   },
 );
 
+nodeTest("an invalid GitHub attempt URL does not fall back to the latest attempt", async () => {
+  const latest = { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] };
+  for (const suffix of ["/attempts/0", "/attempts/nope", "/attempts/"]) {
+    const result = await watchRun([latest], { args: [`${RUN_URL}${suffix}`, "--once"], subprocess: true });
+    assert.equal(result.code, 64, result.err + result.out);
+    assert.match(result.err, /invalid workflow run attempt/);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
 nodeTest("watch-run fetches run metadata and jobs concurrently", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-run-parallel-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));

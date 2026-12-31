@@ -182,21 +182,22 @@ function newestRun(runs) {
  * @returns {Promise<{ target: RunTarget, name: string } | null>}
  */
 export async function discoverGitHubRun(client, base, discovery, host) {
-  const filename = /^(?:(?:\.github\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(discovery.workflow ?? "")?.[1];
+  const { workflow } = discovery;
+  const filename = /^(?:(?:\.github\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(workflow ?? "")?.[1];
   let run;
   if (filename !== undefined) {
     const filenames = new Set([filename, filename.toLowerCase()]);
     for (const candidate of filenames) {
-      run = await findGitHubRun(client, base, discovery, candidate);
+      run = await findGitHubRun(client, base, discovery, { filename: candidate });
       if (run !== undefined) {
         break;
       }
     }
   }
-  // Only an unrecognized filename may be a display-name alias. A resolved
-  // file with no matching runs (null) must wait for its own run.
+  // An unrecognized bare filename may be a display name. A qualified path
+  // still needs to match a file when searching repository runs.
   if (run === undefined) {
-    run = await findGitHubRun(client, base, discovery);
+    run = await findGitHubRun(client, base, discovery, { fileOnly: filename !== undefined && filename !== workflow });
   }
   if (run === null || run === undefined) {
     return null;
@@ -232,10 +233,10 @@ function gitHubQuery({ commit, branch, event }) {
  * @param {GhClient} client
  * @param {string} base
  * @param {RunDiscovery} discovery
- * @param {string} [filename]
+ * @param {{ filename?: string, fileOnly?: boolean }} options
  * @returns {Promise<Record<string, unknown> | null | undefined>} undefined only for an unrecognized filename
  */
-async function findGitHubRun(client, base, discovery, filename) {
+async function findGitHubRun(client, base, discovery, { filename, fileOnly = filename !== undefined }) {
   const query = gitHubQuery(discovery);
   const path = filename === undefined ? `${base}/runs` : `${base}/workflows/${encodeURIComponent(filename)}/runs`;
   const { commit, workflow, repository } = discovery;
@@ -256,7 +257,7 @@ async function findGitHubRun(client, base, discovery, filename) {
       throw new QueryError(`GitHub returned an invalid workflow runs list for ${repository.owner}/${repository.repo}`);
     }
     const runs = recordArray(raw["workflow_runs"]);
-    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow, filename !== undefined)));
+    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow, fileOnly)));
     if (run !== undefined) {
       return run;
     }

@@ -55,10 +55,10 @@ export {
  * @typedef {{
  *   kind: "waiting",
  *   waiting: string[],
- *   onlyTimedWaits?: boolean | undefined,
  *   staleCheckTimeoutSeconds?: number | undefined,
  * }} WaitingOutcome
- * @typedef {SettledOutcome | WaitingOutcome} ReadinessOutcome
+ * @typedef {{ kind: "unexplainedMergeBlock", reason: string }} UnexplainedMergeBlock
+ * @typedef {SettledOutcome | WaitingOutcome | UnexplainedMergeBlock} ReadinessOutcome
  */
 
 export const EXIT = {
@@ -268,7 +268,7 @@ function absentReadinessReasons(facts, checks, expected, requiredChecksOnly) {
  * @param {readonly ReviewerState[]} reviewers
  * @param {boolean} mergeWithoutApproval
  * @param {boolean} requiredChecksOnly
- * @returns {SettledOutcome}
+ * @returns {SettledOutcome | UnexplainedMergeBlock}
  */
 function settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly) {
   if (facts.isDraft) {
@@ -288,7 +288,11 @@ function settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithou
       .map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
   ];
   if (facts.mergeState === "BLOCKED" && facts.reviewDecision !== "REVIEW_REQUIRED") {
-    unknown.push("GitHub blocks the merge and the watcher found no cause");
+    const reason = "GitHub blocks the merge and the watcher found no cause";
+    if (unknown.length === 0) {
+      return { kind: "unexplainedMergeBlock", reason };
+    }
+    unknown.push(reason);
   }
   if (unknown.length > 0) {
     return { kind: "unknown", exitCode: EXIT.unknown, reason: unknown.join("; ") };
@@ -349,23 +353,6 @@ function isOnlyTimedWaits({
   return (
     missingTimed && reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined)
   );
-}
-
-/**
- * @param {readonly ReviewerState[]} pending
- * @param {readonly MissingRequiredCheck[]} missing
- */
-function staleReviewerTimeout(pending, missing) {
-  if (
-    pending.length === 0 ||
-    pending.some((reviewer) => reviewer.staleHead === undefined) ||
-    missing.some(
-      ({ matching }) => !matching.some((reviewer) => reviewer.state === "pending" && reviewer.staleHead !== undefined),
-    )
-  ) {
-    return;
-  }
-  return Math.max(...pending.map((reviewer) => reviewer.timeoutSeconds ?? 0));
 }
 
 /**
@@ -448,9 +435,10 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
   return {
     kind: "waiting",
     waiting,
-    onlyTimedWaits,
     staleCheckTimeoutSeconds:
-      onlyTimedWaits && pending === 0 ? staleReviewerTimeout(pendingReviewers, activeMissingRequired) : undefined,
+      onlyTimedWaits && pendingReviewers.length > 0
+        ? Math.max(...pendingReviewers.map((reviewer) => reviewer.timeoutSeconds ?? 0))
+        : undefined,
   };
 }
 
@@ -488,7 +476,7 @@ export function assessReadiness(
   if (waiting !== null) {
     return waiting;
   }
-  if (firstLook && absent.length > 0) {
+  if (firstLook && absent.length > 0 && !reviewers.some((reviewer) => reviewer.timedOut === true)) {
     return { kind: "waiting", waiting: ["checks may not have registered yet"] };
   }
   return settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly);

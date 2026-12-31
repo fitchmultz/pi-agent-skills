@@ -164,6 +164,7 @@ function workflowTrees(state, field) {
 function confirmedPullRequest(state) {
   const {
     pullRequest: pr,
+    confirmState,
     confirmMergeState,
     confirmMerge,
     confirmHead,
@@ -184,7 +185,7 @@ function confirmedPullRequest(state) {
   return pullRequest(
     state,
     {
-      state: prState,
+      state: confirmState ?? prState,
       mergeable,
       mergeStateStatus: confirmMergeState ?? mergeStateStatus,
       potentialMergeCommit: confirmMerge ?? potentialMergeCommit,

@@ -3,6 +3,7 @@
 
 import { basename } from "node:path";
 import { login } from "./gh-client.mjs";
+import { CHECK_WORKFLOW_SOURCE } from "./github-parse.mjs";
 import { runMatchesPrEvent } from "./github.mjs";
 import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
 import { GREPTILE_STATUS_MARKER } from "./threads.mjs";
@@ -107,16 +108,17 @@ export function matchesReviewerCheckName(check, ruleCheck, baseRef = null) {
  * @returns {boolean}
  */
 function sameReviewerSource(check, active) {
+  const source = check[CHECK_WORKFLOW_SOURCE];
+  const activeSource = active[CHECK_WORKFLOW_SOURCE];
+  if (source !== undefined || activeSource !== undefined) {
+    return source !== undefined && source === activeSource && check.suite !== active.suite;
+  }
   return (
-    ((check.workflow === null || check.workflow.length === 0) &&
-      (active.workflow === null || active.workflow.length === 0) &&
-      check.app !== null &&
-      check.app.length > 0 &&
-      active.app === check.app) ||
-    (check.workflow !== null &&
-      check.workflow.length > 0 &&
-      active.workflow === check.workflow &&
-      check.suite !== active.suite)
+    (check.workflow === null || check.workflow.length === 0) &&
+    (active.workflow === null || active.workflow.length === 0) &&
+    check.app !== null &&
+    check.app.length > 0 &&
+    active.app === check.app
   );
 }
 
@@ -449,13 +451,15 @@ function evaluateCheckReviewer(rule, context) {
   return { name: rule.name, state: "passed", text: `passed ${on}` };
 }
 
+/** @typedef {{ kind: "excluded" | "status" | "current" | "unbound" | "stale", result: ReviewerState }} TextMatch */
+
 /**
  * @param {import("./repo-config.mjs").TextReviewerRule} rule
  * @param {ReviewText} text
  * @param {string} head
  * @param {number} elapsedOnHead
  * @param {boolean} isDraft
- * @returns {{ kind: "excluded" | "status" | "current" | "other", result: ReviewerState } | null}
+ * @returns {TextMatch | null}
  */
 function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
   const isStatus = GREPTILE_STATUS_MARKER.test(text.body);
@@ -471,13 +475,13 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
   const commit = rule.commit.exec(text.body)?.[1] ?? text.commit;
   if (commit === null || commit.length === 0) {
     return {
-      kind: "other",
+      kind: "unbound",
       result: { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` },
     };
   }
   if (commit.length < 7 || !head.startsWith(commit)) {
     return {
-      kind: "other",
+      kind: "stale",
       result: pendingOrTimedOut(
         rule,
         `${verdict} on ${short(commit)}, not on this commit`,
@@ -507,13 +511,14 @@ function matchTextReviewerEntry(rule, text, head, elapsedOnHead, isDraft) {
  *   passed?: ReviewerState | undefined,
  *   excluded?: ReviewerState | undefined,
  *   status?: ReviewerState | undefined,
- *   fallback?: ReviewerState | undefined,
+ *   unbound?: ReviewerState | undefined,
+ *   stale?: ReviewerState | undefined,
  * }} TextGroupSummary
  */
 
 /**
  * @param {TextGroupSummary} group
- * @param {{ kind: "excluded" | "status" | "current" | "other", result: ReviewerState }} matched
+ * @param {TextMatch} matched
  */
 function recordTextMatch(group, matched) {
   if (matched.kind === "current") {
@@ -522,14 +527,16 @@ function recordTextMatch(group, matched) {
     } else {
       group.passed ??= matched.result;
     }
-  } else if (matched.kind === "excluded") {
-    group.excluded ??= matched.result;
   } else {
-    if (matched.kind === "status") {
-      group.status ??= matched.result;
-    }
-    group.fallback ??= matched.result;
+    group[matched.kind] ??= matched.result;
   }
+}
+
+/** @param {TextGroupSummary} group */
+function textGroupFallback(group) {
+  // Within one timestamp, explicit progress is actionable, and an unbound
+  // score is more informative than a score known to belong to another commit.
+  return group.status ?? group.unbound ?? group.stale;
 }
 
 /**
@@ -545,7 +552,7 @@ function settleTextGroup(group, priorStatus, priorFallback) {
   if (group.passed !== undefined) {
     return priorStatus ?? group.status ?? group.passed;
   }
-  if (group.excluded !== undefined && priorFallback === undefined && group.fallback === undefined) {
+  if (group.excluded !== undefined && priorFallback === undefined && textGroupFallback(group) === undefined) {
     return group.excluded;
   }
   return;
@@ -583,7 +590,7 @@ function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
         return settled;
       }
       status ??= group.status;
-      fallback ??= group.fallback;
+      fallback ??= textGroupFallback(group);
       group = {};
     }
     groupAt = text.at;
@@ -592,7 +599,7 @@ function evaluateTextReviewer(rule, texts, head, elapsedOnHead, isDraft) {
   return (
     settleTextGroup(group, status, fallback) ??
     fallback ??
-    group.fallback ??
+    textGroupFallback(group) ??
     pendingOrTimedOut(rule, "no review found", head, elapsedOnHead, isDraft)
   );
 }

@@ -52,7 +52,7 @@ export { clip, formatThreadList, formatVerdictComment, formatVerdictThread };
  *   body?: string | null | undefined,
  *   url?: string | null | undefined,
  *   createdAt?: string | null | undefined,
- *   updatedAt?: string | null | undefined,
+ *   lastEditedAt?: string | null | undefined,
  *   isMinimized?: boolean | null | undefined,
  * }} RawIssueCommentNode
  * @typedef {{
@@ -444,7 +444,8 @@ export function normalizeIssueComment(node, headSha = null) {
     body,
     url: node.url ?? null,
     createdAt,
-    updatedAt: node.updatedAt ?? createdAt,
+    // GitHub's updatedAt also moves for metadata changes such as minimization.
+    updatedAt: node.lastEditedAt ?? createdAt,
     isMinimized: node.isMinimized === true,
     attribution,
     isReviewFlag,

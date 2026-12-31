@@ -9,6 +9,7 @@
 // custom wrappers where token lookup fails, and all GraphQL mutations.
 // Plain `gh` handles REST itself so a wrapper can route by repository.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -76,6 +77,36 @@ export const POLL_INTERVAL_HELP = `fixed seconds between polls (minimum ${MIN_IN
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const HEARTBEAT_SECONDS = 300;
 const DEFAULT_API_BASE_URL = "https://api.github.com";
+
+/** @type {AsyncLocalStorage<AbortSignal>} */
+const watcherCli = new AsyncLocalStorage();
+
+export function watcherCliSignal() {
+  return watcherCli.getStore();
+}
+
+/** @param {() => Promise<number>} run */
+export async function runWatcherCli(run) {
+  const controller = new AbortController();
+  function restoreDefaultSignals() {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
+  /** @param {NodeJS.Signals} signal */
+  function interrupt(signal) {
+    // Cancel foreground subprocesses before preserving the watcher's native signal exit.
+    controller.abort();
+    restoreDefaultSignals();
+    process.kill(process.pid, signal);
+  }
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    return await watcherCli.run(controller.signal, run);
+  } finally {
+    restoreDefaultSignals();
+  }
+}
 
 /**
  * @param {unknown} value
@@ -389,6 +420,7 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
  *   timeoutMs?: number | undefined,
  *   cliTimeoutMs?: number | undefined,
  *   beforeRequest?: (() => void) | undefined,
+ *   onRateLimit?: ((error: QueryError, limit: RateLimitInfo, startedAt: number) => void) | undefined,
  * }} [options]
  * @returns {GhClient}
  */
@@ -402,6 +434,7 @@ export function createGhClient(
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     cliTimeoutMs = timeoutMs,
     beforeRequest,
+    onRateLimit,
   } = {},
 ) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
@@ -422,10 +455,12 @@ export function createGhClient(
   function run(args, { input, retryable = true } = {}) {
     return new Promise((resolve, reject) => {
       beforeRequest?.();
+      const timeout = AbortSignal.timeout(cliTimeoutMs);
+      const signal = watcherCliSignal();
       const child = spawn(executable, args, {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         env: sanitizedEnv(env, { host }),
-        signal: AbortSignal.timeout(cliTimeoutMs),
+        signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
       });
       let stdout = "";
       let stderr = "";
@@ -466,6 +501,7 @@ export function createGhClient(
     timeoutMs,
     providedAgent,
     beforeRequest,
+    onRateLimit,
   });
 
   /**
@@ -498,6 +534,7 @@ export function createGhClient(
   async function json(args, { cacheKey, allowAuthRetry = true, input } = {}) {
     const cached = cacheKey !== undefined ? etagCache.get(cacheKey) : undefined;
     const etagArgs = cached !== undefined ? ["-H", `If-None-Match: ${cached.etag}`] : [];
+    const startedAt = performance.now();
     const { code, stdout, stderr } = await run([...args, ...etagArgs, "--include", "--jq", "."], {
       input,
       retryable: allowAuthRetry,
@@ -509,26 +546,29 @@ export function createGhClient(
     }
     const graphqlErrors = args[1] === "graphql" ? extractGraphqlErrors(pages.at(-1)?.body) : [];
     if (code !== 0 || graphqlErrors.length > 0) {
-      handleCliJsonFailure(executable, args, code ?? 1, stderr, pages, allowAuthRetry);
+      handleCliJsonFailure(args, code ?? 1, stderr, pages, allowAuthRetry, startedAt);
     }
     return finalizeCliJson(args, cacheKey, pages, allowAuthRetry);
   }
 
   /**
-   * @param {string} cli
    * @param {readonly string[]} args
    * @param {number} code
    * @param {string} stderr
    * @param {Array<{ status: number, headers: Map<string, string>, body: unknown }>} pages
    * @param {boolean} allowAuthRetry
+   * @param {number} startedAt
    * @returns {never}
    */
-  function handleCliJsonFailure(cli, args, code, stderr, pages, allowAuthRetry) {
-    const err = classifyCliFailure(cli, args, code, stderr, pages, allowAuthRetry);
-    if (err.authError && allowAuthRetry) {
+  function handleCliJsonFailure(args, code, stderr, pages, allowAuthRetry, startedAt) {
+    const error = classifyCliFailure(executable, args, code, stderr, pages, allowAuthRetry);
+    if (error.authError && allowAuthRetry) {
       etagCache.clear();
     }
-    throw err;
+    if (error.rateLimit !== undefined) {
+      onRateLimit?.(error, error.rateLimit, startedAt);
+    }
+    throw error;
   }
 
   /**

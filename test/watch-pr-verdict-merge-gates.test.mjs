@@ -73,6 +73,93 @@ nodeTest("a private repo's rulesets upgrade notice does not hide classic require
   assert.equal(classic403.code, 7, classic403.out);
 });
 
+nodeTest("CLI snapshots distinguish a sole unexplained merge block from actionable or unproven readiness", async () => {
+  const blocked = { pullRequest: open({ mergeStateStatus: "BLOCKED" }), checkRuns: [check("CI", "success")] };
+  const clean = { ...blocked, pullRequest: open() };
+  const once = { config: null, subprocess: true, args: ["--once", "--json", "--sha", HEAD] };
+  const result = await watch([blocked, clean], once);
+  assert.equal(result.code, 9, result.out + result.err);
+  assert.equal(result.err, "");
+  assert.deepEqual(result.sleeps, []);
+  assert.equal(result.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads"))).length, 1);
+  const fields = parseObject(result.out);
+  assert.equal(fields["exitCode"], 9);
+  assert.equal(fields["kind"], "unknown");
+  assert.equal(fields["state"], "OPEN");
+  assert.equal(fields["head"], HEAD);
+  assert.equal(fields["reason"], "GitHub blocks the merge and the watcher found no cause");
+  assert.equal(fields["verdict"], "UNKNOWN: GitHub blocks the merge and the watcher found no cause");
+  assert.deepEqual(fields["merge"], {
+    mergeable: "MERGEABLE",
+    mergeState: "BLOCKED",
+    reviewDecision: null,
+    isDraft: false,
+    baseRef: "main",
+    mergeWithoutApproval: false,
+    unexplainedBlock: true,
+  });
+
+  for (const [checkRuns, code, kind, reason] of /** @type {const} */ ([
+    [[check("CI", "failure")], 4, "blocked", "1 check failed"],
+    [[check("CI", null)], 5, "blocked", "not ready; waiting for: 1 check pending"],
+    [[], 9, "unknown", `no checks on this commit, and nothing says whether any are expected; ${fields["reason"]}`],
+  ])) {
+    const other = await watch([{ ...blocked, checkRuns: [...checkRuns] }], once);
+    assert.equal(other.code, code, other.out + other.err);
+    const otherFields = parseObject(other.out);
+    assert.equal(otherFields["kind"], kind);
+    assert.equal(otherFields["reason"], reason);
+    assert.equal(object(otherFields["merge"])["unexplainedBlock"], undefined);
+  }
+});
+
+nodeTest("CLI waiting receipts mark only a failed readiness identity confirmation", async () => {
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const cli = { config: null, subprocess: true };
+  const once = { ...cli, args: ["--once", "--json", "--sha", HEAD] };
+
+  for (const [confirm, reason, confirmedHead] of /** @type {const} */ ([
+    [{ confirmState: "MERGED" }, "PR state changed during the read", undefined],
+    [{ confirmState: "CLOSED" }, "PR state changed during the read", undefined],
+    [{ confirmBaseRef: "release" }, "PR base changed during the read", undefined],
+    [{ confirmHead: OLD }, "PR head changed during the read", OLD],
+  ])) {
+    const result = await watch([{ ...ready, ...confirm }], once);
+    assert.equal(result.code, 5, result.out + result.err);
+    assert.equal(result.err, "");
+    assert.deepEqual(result.sleeps, []);
+    const fields = parseObject(result.out);
+    assert.equal(fields["exitCode"], 5);
+    assert.equal(fields["verdict"], `BLOCKED: not ready; waiting for: ${reason}`);
+    assert.equal(fields["state"], "OPEN");
+    assert.equal(fields["head"], HEAD);
+    assert.equal(fields["confirmedHead"], confirmedHead);
+    assert.equal(object(fields["merge"])["mergeQueue"], undefined);
+    assert.equal(fields["identityChanged"], true);
+  }
+
+  const timed = await watch([{ ...ready, confirmBaseRef: "release" }], {
+    ...cli,
+    args: ["--json", "--sha", HEAD, "--timeout", "10"],
+  });
+  assert.equal(timed.code, 5, timed.out + timed.err);
+  const timedFields = parseObject(timed.out);
+  assert.equal(timedFields["verdict"], "BLOCKED: timed out after 10 s; waiting for: PR base changed during the read");
+  assert.equal(timedFields["identityChanged"], true);
+
+  const waitingForMerge = await watch([ready], { ...once, args: [...once.args, "--until", "merged"] });
+  assert.equal(waitingForMerge.code, 5, waitingForMerge.out + waitingForMerge.err);
+  const mergeFields = parseObject(waitingForMerge.out);
+  assert.equal(mergeFields["verdict"], "BLOCKED: not ready; waiting for: ready, waiting for merge");
+  assert.equal(mergeFields["identityChanged"], undefined);
+
+  const waitingForHead = await watch([ready], { ...once, args: ["--once", "--json", "--sha", OLD] });
+  assert.equal(waitingForHead.code, 5, waitingForHead.out + waitingForHead.err);
+  const headFields = parseObject(waitingForHead.out);
+  assert.equal(headFields["expectedHead"], OLD);
+  assert.equal(headFields["identityChanged"], undefined);
+});
+
 nodeTest("a reviewer signs off only on the head commit", async () => {
   /**
    * @param {string} score
@@ -657,12 +744,12 @@ nodeTest("Greptile's excluded-author notice satisfies review and does not block 
     checkRuns: [check("Review bot", "success")],
     comments: [{ user: { login: author.login }, updated_at: "2026-11-24T12:00:00Z", body: exclude }],
     issueComments: [
-      { id: "IC_notice", author, body: exclude, updatedAt: "2026-11-24T12:00:00Z" },
+      { id: "IC_notice", author, body: exclude, createdAt: "2026-11-24T12:00:00Z" },
       {
         id: "IC_status",
         author,
         body: "<!-- greptile-status -->\n**medium**: Review status summary",
-        updatedAt: "2026-11-24T11:59:00Z",
+        createdAt: "2026-11-24T11:59:00Z",
       },
     ],
   };
@@ -1021,16 +1108,26 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
     ...ejectedWithFailure,
     pullRequest: open({ mergeQueueEntry: { ...queueEntry, state: "UNMERGEABLE" } }),
   };
-  const headFailed = { ...ejectedWithFailure, checkRuns: [check("CI", "failure")] };
   const cli = { config: null, subprocess: true };
   const adaptive = { ...cli, args: ["--json", "--until", "merged"] };
   const once = { ...cli, args: ["--once", "--json"] };
 
-  for (const [final, code, queueFailure] of /** @type {const} */ ([
-    [ejectedWithFailure, 4, "ejected"],
-    [ejected, 6, "ejected"],
-    [unmergeable, 4, "unmergeable"],
-    [headFailed, 4, undefined],
+  for (const [final, code, queueFailure, reason, failedNames] of /** @type {const} */ ([
+    [
+      ejectedWithFailure,
+      4,
+      "ejected",
+      "ejected from merge queue: 1 check failed on queue commit 4bb79d3",
+      ["[merge queue] Queue CI"],
+    ],
+    [ejected, 6, "ejected", "ejected from merge queue before merging (queue commit 4bb79d3)", []],
+    [
+      unmergeable,
+      4,
+      "unmergeable",
+      "merge queue commit 4bb79d3 failed 1 check (UNMERGEABLE)",
+      ["[merge queue] Queue CI"],
+    ],
   ])) {
     const result = await watch([queued, final], adaptive);
     assert.equal(result.code, code, result.out + result.err);
@@ -1043,8 +1140,14 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
     assert.equal(fields["head"], HEAD);
     assert.equal(fields["state"], "OPEN");
     assert.equal(fields["kind"], "blocked");
+    assert.equal(fields["reason"], reason);
+    assert.deepEqual(
+      objects(object(fields["checks"])["failed"]).map((entry) => entry["name"]),
+      failedNames,
+    );
     const mergeFields = object(fields["merge"]);
     assert.equal(mergeFields["queueFailure"], queueFailure);
+    assert.equal(mergeFields["queueChecksFailed"], queueFailure === "ejected" ? failedNames.length > 0 : undefined);
     if (queueFailure === "unmergeable") {
       assert.equal(object(mergeFields["mergeQueue"])["state"], "UNMERGEABLE");
     } else {
@@ -1057,8 +1160,6 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
       assert.equal(snapshot["kind"], "ready");
       assert.equal(snapshot["head"], fields["head"]);
       assert.equal(object(snapshot["merge"])["queueFailure"], undefined);
-    } else if (queueFailure === undefined) {
-      assert.equal(fields["reason"], "1 check failed");
     }
   }
 
@@ -1066,6 +1167,7 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
   assert.equal(queuedSnapshot.code, 5, queuedSnapshot.out);
   const queuedMerge = object(parseObject(queuedSnapshot.out)["merge"]);
   assert.equal(queuedMerge["queueFailure"], undefined);
+  assert.equal(queuedMerge["queueChecksFailed"], undefined);
   assert.deepEqual(queuedMerge["mergeQueue"], {
     id: queueEntry.id,
     state: queueEntry.state,
@@ -1083,6 +1185,13 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
   assert.equal(landedFields["mergeCommit"], queueSha);
   assert.equal(landedFields["merge"], undefined);
 
+  const closed = { pullRequest: open({ state: "CLOSED" }) };
+  const closedResult = await watch([queued, closed], adaptive);
+  assert.equal(closedResult.code, 6, closedResult.out + closedResult.err);
+  const closedFields = parseObject(closedResult.out);
+  assert.equal(closedFields["verdict"], "BLOCKED: pull request is closed without a merge");
+  assert.equal(closedFields["merge"], undefined);
+
   const moved = { ...ready, pullRequest: open({ headRefOid: OLD, mergeQueueEntry: null }) };
   const reached = await watch([queued, moved], { ...cli, args: ["--json"] });
   assert.equal(reached.code, 0, reached.out);
@@ -1091,3 +1200,82 @@ nodeTest("adaptive JSON retains the actual merge queue blocker after GitHub remo
   assert.equal(reachedFields["kind"], "ready");
   assert.equal(object(reachedFields["merge"])["queueFailure"], undefined);
 });
+
+nodeTest(
+  "same-head queue loss survives an immediate head, thread, or conflict blocker without changing the verdict",
+  async () => {
+    const queueSha = "4bb79d38ac92ef62b2d35f24b8a1ec284941db97";
+    const queueEntry = { id: "MQE_1", state: "AWAITING_CHECKS", position: 1, headCommit: { oid: queueSha } };
+    const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+    const queued = { ...ready, pullRequest: open({ mergeQueueEntry: queueEntry }) };
+    const ejected = { ...ready, queueHead: queueSha, queueCheckRuns: [check("Queue CI", "failure")] };
+    const headFailed = { ...ejected, checkRuns: [check("CI", "failure")] };
+    const headOnlyFailed = { ...headFailed, queueCheckRuns: [check("Queue CI", "cancelled")] };
+    const threadBlocked = { ...ejected, threads: [thread("src/a.ts", 10, "Fix this")] };
+    const conflicting = { ...ejected, pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) };
+    const cli = { config: null, subprocess: true };
+    const adaptive = { ...cli, args: ["--json", "--until", "merged", "--sha", HEAD] };
+    const once = { ...cli, args: ["--once", "--json", "--sha", HEAD] };
+
+    for (const [final, code, headline, headFailures, queueChecksFailed] of /** @type {const} */ ([
+      [headFailed, 4, "BLOCKED: 1 check failed", ["CI"], true],
+      [headOnlyFailed, 4, "BLOCKED: 1 check failed", ["CI"], false],
+      [threadBlocked, 3, "BLOCKED: 1 unresolved review thread", [], true],
+      [conflicting, 2, "BLOCKED: merge conflicts with main", [], true],
+    ])) {
+      const result = await watch([queued, final], adaptive);
+      assert.equal(result.code, code, result.out + result.err);
+      assert.deepEqual(result.sleeps, [15_000]);
+      const fields = parseObject(result.out);
+      assert.equal(fields["exitCode"], code);
+      assert.equal(fields["verdict"], headline);
+      assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+      assert.equal(object(fields["merge"])["queueChecksFailed"], queueChecksFailed);
+      assert.equal(object(fields["merge"])["mergeQueue"], undefined);
+      assert.deepEqual(
+        objects(object(fields["checks"])["failed"]).map((entry) => entry["name"]),
+        queueChecksFailed ? [...headFailures, "[merge queue] Queue CI"] : headFailures,
+      );
+
+      const fresh = await watch([final], once);
+      assert.equal(fresh.code, code, fresh.out + fresh.err);
+      assert.equal(fresh.err, "");
+      assert.deepEqual(fresh.sleeps, []);
+      const freshFields = parseObject(fresh.out);
+      assert.equal(freshFields["exitCode"], code);
+      assert.equal(freshFields["verdict"], headline);
+      assert.equal(object(freshFields["merge"])["queueFailure"], undefined);
+      assert.equal(object(freshFields["merge"])["queueChecksFailed"], undefined);
+      assert.deepEqual(
+        objects(object(freshFields["checks"])["failed"]).map((entry) => entry["name"]),
+        headFailures,
+      );
+    }
+
+    const requeued = {
+      ...headFailed,
+      pullRequest: open({ mergeQueueEntry: { ...queueEntry, id: "MQE_2" } }),
+    };
+    const requeueResult = await watch([queued, requeued], adaptive);
+    assert.equal(requeueResult.code, 4, requeueResult.out + requeueResult.err);
+    const requeueMerge = object(parseObject(requeueResult.out)["merge"]);
+    assert.equal(requeueMerge["queueFailure"], undefined);
+    assert.equal(object(requeueMerge["mergeQueue"])["id"], "MQE_2");
+
+    const moved = { ...headFailed, pullRequest: open({ headRefOid: OLD }) };
+    const movedResult = await watch([queued, moved], adaptive);
+    assert.equal(movedResult.code, 4, movedResult.out + movedResult.err);
+    const movedFields = parseObject(movedResult.out);
+    assert.equal(movedFields["head"], OLD);
+    assert.equal(object(movedFields["merge"])["queueFailure"], undefined);
+
+    const selected = await watch([{ ...queued, checkRuns: [check("CI", null)] }, headFailed], {
+      ...cli,
+      args: ["--json", "--check", "CI"],
+    });
+    assert.equal(selected.code, 4, selected.out + selected.err);
+    const selectedFields = parseObject(selected.out);
+    assert.match(String(selectedFields["verdict"]), /^BLOCKED: selected checks failed: CI \(failure\)/);
+    assert.equal(selectedFields["merge"], undefined);
+  },
+);

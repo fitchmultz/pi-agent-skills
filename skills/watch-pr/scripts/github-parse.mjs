@@ -5,6 +5,9 @@ import { basename } from "node:path";
 import { QueryError, readTogether } from "./gh-client.mjs";
 import { nestedRecord } from "./threads.mjs";
 
+// Used for matching only. Symbol keys do not change the JSON check receipt.
+export const CHECK_WORKFLOW_SOURCE = Symbol("checkWorkflowSource");
+
 /**
  * @typedef {import("./repo-config.mjs").PrTarget} PrTarget
  * @typedef {{ number: number, baseRef: string | null }} RunPrRef
@@ -32,6 +35,7 @@ import { nestedRecord } from "./threads.mjs";
  *   detailsUrl?: string | null | undefined,
  *   suite?: number | undefined,
  *   unverified?: boolean | undefined,
+ *   [CHECK_WORKFLOW_SOURCE]?: string,
  * }} CheckItem
  * @typedef {{
  *   id: string | null,
@@ -201,9 +205,6 @@ export function runMatchesPrEvent(run, { prNumber, baseRef }) {
   );
 }
 
-/** @param {WorkflowRunItem} run */
-export const workflowKey = (run) => `${run.path} ${run.event}`;
-
 /**
  * Both the workflow and its jobs can omit PR associations (notably for forks).
  * A different source rules a PR out, but a matching source can target several
@@ -255,6 +256,19 @@ function isMissingRunError(error) {
  */
 function isPrWorkflowEvent(run) {
   return run.event === "pull_request" || run.event === "pull_request_target";
+}
+
+/**
+ * PR events are scoped to the requested PR before comparing runs. Other events
+ * can apply to the same commit from different refs, and count separately.
+ * @param {WorkflowRunItem} run
+ */
+export function workflowKey(run) {
+  return JSON.stringify(
+    isPrWorkflowEvent(run)
+      ? [run.path, run.event]
+      : [run.path, run.event, run.headBranch, run.headRepository?.toLowerCase() ?? null],
+  );
 }
 
 /**
@@ -696,52 +710,81 @@ export function workflowFilesFromTree(tree, event, canInfer = false) {
  * @param {ReadonlyMap<number, WorkflowRunItem>} bySuite
  * @param {ReadonlyMap<string, WorkflowRunItem>} latestRun
  * @param {ReadonlySet<number> | undefined} unverified
- * @returns {CheckItem[]}
+ * @returns {{ checks: CheckItem[], retained: CheckItem[] }}
  */
 export function buildCheckItems(jobs, runs, bySuite, latestRun, unverified) {
-  const newest = latestByKey(
-    jobs,
-    (check) => {
-      const suiteId = check.check_suite?.id;
-      const run = suiteId !== undefined ? bySuite.get(suiteId) : undefined;
-      return `${run !== undefined ? workflowKey(run) : `suite ${String(suiteId)}`}\n${check.name}`;
-    },
-    (check) => check.check_suite?.id,
-    unverified,
-  );
-  /** @type {CheckItem[]} */
-  const checks = [...newest.values()]
-    .filter((check) => {
-      const suiteId = check.check_suite?.id;
-      const run = suiteId !== undefined ? bySuite.get(suiteId) : undefined;
+  /** @param {RawCheckRun} check */
+  const suiteOf = (check) => check.check_suite?.id;
+  /** @param {RawCheckRun} check */
+  const runOf = (check) => {
+    const suite = suiteOf(check);
+    return suite !== undefined ? bySuite.get(suite) : undefined;
+  };
+  /** @param {RawCheckRun} check */
+  const jobKey = (check) => {
+    const run = runOf(check);
+    return `${run !== undefined ? workflowKey(run) : `suite ${String(suiteOf(check))}`}\n${check.name}`;
+  };
+
+  /**
+   * @param {readonly RawCheckRun[]} items
+   * @param {ReadonlyMap<string, WorkflowRunItem>} latestRuns
+   * @param {ReadonlySet<number>} [unverifiedSuites]
+   */
+  const latestJobs = (items, latestRuns, unverifiedSuites) =>
+    [...latestByKey(items, jobKey, suiteOf, unverifiedSuites).values()].filter((check) => {
+      const run = runOf(check);
       if (!run) {
         return true;
       }
-      const latest = latestRun.get(workflowKey(run));
+      const latest = latestRuns.get(workflowKey(run));
       return latest === run || latest?.status === "completed";
-    })
-    .map((check) => {
-      const suiteId = check.check_suite?.id;
-      const run = suiteId !== undefined ? bySuite.get(suiteId) : undefined;
-      /** @type {CheckItem} */
-      const item = {
-        id: check.id,
-        name: check.name,
-        workflow: run?.name ?? null,
-        app: check.app?.slug ?? null,
-        state: stateOf(check),
-        detail: check.status !== "completed" ? check.status : check.conclusion,
-        link: check.html_url ?? check.details_url ?? "",
-        detailsUrl: check.details_url,
-      };
-      if (suiteId !== undefined) {
-        item.suite = suiteId;
-        if (unverified?.has(suiteId) === true) {
-          item.unverified = true;
-        }
-      }
-      return item;
     });
+
+  /** @param {RawCheckRun} check @returns {CheckItem} */
+  const checkItem = (check) => {
+    const suite = suiteOf(check);
+    const run = runOf(check);
+    return {
+      id: check.id,
+      name: check.name,
+      workflow: run?.name ?? null,
+      app: check.app?.slug ?? null,
+      state: stateOf(check),
+      detail: check.status !== "completed" ? check.status : check.conclusion,
+      link: check.html_url ?? check.details_url ?? "",
+      detailsUrl: check.details_url,
+      ...(run !== undefined ? { [CHECK_WORKFLOW_SOURCE]: workflowKey(run) } : {}),
+      ...(suite !== undefined ? { suite } : {}),
+      ...(suite !== undefined && unverified?.has(suite) === true ? { unverified: true } : {}),
+    };
+  };
+
+  const activeJobs = latestJobs(jobs, latestRun, unverified);
+  const checks = activeJobs.map(checkItem);
+  /** @type {CheckItem[]} */
+  let retained = [];
+  if (unverified !== undefined && unverified.size > 0) {
+    // Keep the ordinary commit-wide result, including ambiguous failures.
+    // A named check can also report a terminal rejection confirmed for the PR,
+    // but must not fall back to a pass over newer unverified evidence.
+    const active = new Set(activeJobs);
+    /** @param {number | undefined} suite */
+    const verified = (suite) => suite === undefined || !unverified.has(suite);
+    const verifiedRuns = latestByKey(
+      runs.filter((run) => verified(run.suite)),
+      workflowKey,
+      (run) => run.suite,
+      undefined,
+    );
+    retained = latestJobs(
+      jobs.filter((check) => verified(suiteOf(check))),
+      verifiedRuns,
+    )
+      .filter((check) => !active.has(check) && check.status === "completed" && stateOf(check) !== "passed")
+      .map(checkItem);
+  }
+
   for (const run of runs) {
     const state = stateOf(run);
     const counts = state === "pending" || (state === "failed" && latestRun.get(workflowKey(run)) === run);
@@ -758,7 +801,7 @@ export function buildCheckItems(jobs, runs, bySuite, latestRun, unverified) {
       ...(unverified?.has(run.suite) === true ? { unverified: true } : {}),
     });
   }
-  return checks;
+  return { checks, retained };
 }
 
 /**

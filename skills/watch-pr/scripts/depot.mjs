@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DEFAULT_REQUEST_TIMEOUT_MS } from "./gh-client.mjs";
+import { DEFAULT_REQUEST_TIMEOUT_MS, watcherCliSignal } from "./gh-client.mjs";
+import { isRecord, strOrNull } from "./github-parse.mjs";
 
 const exec = promisify(execFile);
 
@@ -39,7 +40,6 @@ const exec = promisify(execFile);
  * @typedef {{
  *   run_id: string,
  *   repo?: string,
- *   head_sha?: string,
  *   sha?: string,
  * }} DepotRun
  */
@@ -72,14 +72,6 @@ export function depotGitHubRepo(value) {
 }
 
 /**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
  * Depot is not a GitHub CLI; strip ambient GitHub credentials like the GitHub helpers.
  * @param {NodeJS.ProcessEnv} [baseEnv]
  * @returns {NodeJS.ProcessEnv}
@@ -95,10 +87,20 @@ function depotEnv(baseEnv = process.env) {
 
 /**
  * @param {unknown} value
- * @returns {value is DepotRun}
+ * @returns {DepotRun | null}
  */
-function isDepotRun(value) {
-  return isRecord(value) && typeof value["run_id"] === "string";
+function parseDepotRun(value) {
+  if (!isRecord(value) || typeof value["run_id"] !== "string") {
+    return null;
+  }
+  const repo = strOrNull(value["repo"]);
+  // PRs carry a source commit; pushes use the execution commit.
+  const sha = [value["head_sha"], value["sha"]].map(strOrNull).find((part) => part !== null && part.length > 0);
+  return {
+    run_id: value["run_id"],
+    ...(repo === null ? {} : { repo }),
+    ...(sha === undefined || sha === null ? {} : { sha }),
+  };
 }
 
 /**
@@ -175,7 +177,12 @@ export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT
   /** @type {string} */
   let stdout;
   try {
-    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer: Infinity, env: depotEnv() }));
+    ({ stdout } = await exec("depot", argv, {
+      timeout: timeoutMs,
+      maxBuffer: Infinity,
+      env: depotEnv(),
+      signal: watcherCliSignal(),
+    }));
   } catch (error) {
     const detail = formatExecDetail(error, timeoutMs);
     throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0] ?? ""}`, { cause: error });
@@ -205,15 +212,15 @@ export async function resolveDepotRun({ org, id }) {
     if (!stderr.includes("not_found: Workflow not found")) {
       throw error;
     }
-    const run = await depotJson(org, ["run", "show", id]);
-    if (!isDepotRun(run) || run.run_id !== id) {
+    const run = parseDepotRun(await depotJson(org, ["run", "show", id]));
+    if (run?.run_id !== id) {
       throw new DepotError(`Depot returned no run for ${id}`);
     }
     return { run, workflowId: null };
   }
-  const run = isRecord(result) ? result["run"] : undefined;
+  const run = parseDepotRun(isRecord(result) ? result["run"] : undefined);
   const workflow = isRecord(result) ? result["workflow"] : undefined;
-  if (!isDepotRun(run) || !isRecord(workflow) || workflow["workflow_id"] !== id) {
+  if (run === null || !isRecord(workflow) || workflow["workflow_id"] !== id) {
     throw new DepotError(`Depot returned no parent run for workflow ${id}`);
   }
   return { run, workflowId: id };

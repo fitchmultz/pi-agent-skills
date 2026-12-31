@@ -28,6 +28,8 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   mergeWithoutApproval: boolean,
  *   mergeQueue?: MergeQueueInfo | undefined,
  *   queueFailure?: MergeQueueFailure | undefined,
+ *   queueChecksFailed?: boolean,
+ *   unexplainedBlock?: true,
  * }} VerdictMerge
  * @typedef {SettledOutcome & {
  *   verdict: string,
@@ -38,6 +40,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   mergeCommit?: string | null | undefined,
  *   startHead?: string | undefined,
  *   confirmedHead?: string | undefined,
+ *   identityChanged?: true,
  *   staleCheckTimeoutSeconds?: number | undefined,
  *   checks?: CheckBuckets | undefined,
  *   expected?: ExpectedChecks | undefined,
@@ -269,13 +272,26 @@ function openOptionalFields(fields, opt) {
 }
 
 /**
+ * @param {MergeQueueFailure | undefined} queueFailure
+ * @param {boolean} queueChecksFailed
+ */
+function queueFailureFields(queueFailure, queueChecksFailed) {
+  if (queueFailure === undefined) {
+    return {};
+  }
+  return queueFailure === "ejected" ? { queueFailure, queueChecksFailed } : { queueFailure };
+}
+
+/**
  * @param {{
  *   facts: PrFacts,
  *   startHead: string | null,
  *   confirmedHead?: string | null | undefined,
+ *   identityChanged?: true,
  *   buckets?: CheckBuckets | undefined,
  *   failedQueueChecks?: readonly CheckItem[] | undefined,
  *   queueFailure?: MergeQueueFailure | undefined,
+ *   unexplainedBlock?: true,
  *   expected?: ExpectedChecks | undefined,
  *   reviewers?: readonly ReviewerState[] | undefined,
  *   mergeWithoutApproval?: boolean | undefined,
@@ -291,9 +307,11 @@ export function verdictFields(
     facts,
     startHead,
     confirmedHead = null,
+    identityChanged,
     buckets,
     failedQueueChecks = [],
     queueFailure,
+    unexplainedBlock,
     expected,
     reviewers,
     mergeWithoutApproval = false,
@@ -304,7 +322,14 @@ export function verdictFields(
   outcome,
 ) {
   /** @type {VerdictFields} */
-  const identity = { ...outcome, verdict: headline(outcome), pr: facts.url, head: facts.head, state: facts.state };
+  const identity = {
+    ...outcome,
+    verdict: headline(outcome),
+    pr: facts.url,
+    head: facts.head,
+    state: facts.state,
+    ...(identityChanged === true ? { identityChanged } : {}),
+  };
   if (facts.state === "MERGED") {
     return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
   }
@@ -326,7 +351,8 @@ export function verdictFields(
       baseRef: facts.baseRef,
       mergeWithoutApproval,
       ...(facts.mergeQueue !== null ? { mergeQueue: facts.mergeQueue } : {}),
-      ...(queueFailure !== undefined ? { queueFailure } : {}),
+      ...queueFailureFields(queueFailure, failedQueueChecks.length > 0),
+      ...(unexplainedBlock === true ? { unexplainedBlock } : {}),
     },
   };
   return openOptionalFields(base, { confirmedHead, expected, reviewers, threads, unaddressedComments });

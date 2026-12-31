@@ -197,7 +197,7 @@ function hasRateLimitSignal(bodyMsg, status, graphqlErrors, secondary, reset, af
     return true;
   }
   const quotaError =
-    graphqlErrors.some((e) => e.type === "RATE_LIMITED") ||
+    graphqlErrors.some((e) => e.type === "RATE_LIMITED" || e.type === "RATE_LIMIT") ||
     /^API rate limit exceeded\b/i.test(bodyMsg) ||
     status === 429;
   return quotaError && (status === 429 || reset !== undefined || after !== undefined);

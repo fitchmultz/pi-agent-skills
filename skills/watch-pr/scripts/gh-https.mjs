@@ -7,7 +7,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { QueryError, classifyHttpsFailure, extractGraphqlErrors, firstLine } from "./gh-rate-limit.mjs";
 
 /**
- * @typedef {import("./gh-rate-limit.mjs").HttpsResponse} HttpsResponse
+ * @typedef {import("./gh-rate-limit.mjs").HttpsResponse & { startedAt: number }} HttpsResponse
  * @typedef {{ code: number | null, stdout: string, stderr: string }} CliRunResult
  * @typedef {{ etag: string, value: unknown }} CachedEtagEntry
  * @typedef {{
@@ -268,6 +268,7 @@ export function createEtagCache() {
  *   timeoutMs: number,
  *   providedAgent: import("node:https").Agent | import("node:http").Agent | undefined,
  *   beforeRequest?: (() => void) | undefined,
+ *   onRateLimit?: ((error: QueryError, limit: import("./gh-rate-limit.mjs").RateLimitInfo, startedAt: number) => void) | undefined,
  * }} config
  */
 export function createHttpsTransport({
@@ -279,6 +280,7 @@ export function createHttpsTransport({
   timeoutMs,
   providedAgent,
   beforeRequest,
+  onRateLimit,
 }) {
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
   /** @type {"https" | "cli" | null} */
@@ -377,6 +379,7 @@ export function createHttpsTransport({
   function requestOnce(url, method, token, extraHeaders, body, redirectCount = 0) {
     return new Promise((resolve, reject) => {
       beforeRequest?.();
+      const startedAt = performance.now();
       const mod = url.protocol === "http:" ? http : https;
       /** @type {Record<string, string>} */
       const headers = {
@@ -430,7 +433,7 @@ export function createHttpsTransport({
         if (status === 304 || status === 204) {
           res.resume();
           res.on("end", () => {
-            resolveOnce({ status, headers: responseHeaders, body: undefined, rawBody: "" });
+            resolveOnce({ status, headers: responseHeaders, body: undefined, rawBody: "", startedAt });
           });
           res.on("error", (error) => {
             rejectOnce(new QueryError(`GitHub API ${method} ${url.pathname} stream error: ${error.message}`));
@@ -446,7 +449,7 @@ export function createHttpsTransport({
         });
         stream.on("end", () => {
           const rawBody = Buffer.concat(chunks).toString("utf8");
-          resolveOnce({ status, headers: responseHeaders, body: parseJSON(rawBody), rawBody });
+          resolveOnce({ status, headers: responseHeaders, body: parseJSON(rawBody), rawBody, startedAt });
         });
         /** @param {Error} error */
         const onStreamError = (error) => {
@@ -600,6 +603,20 @@ export function createHttpsTransport({
   }
 
   /**
+   * @param {HttpsResponse} response
+   * @param {string} path
+   * @param {readonly import("./gh-rate-limit.mjs").GraphqlErrorLike[]} [graphqlErrors]
+   * @returns {QueryError}
+   */
+  function responseFailure(response, path, graphqlErrors) {
+    const error = classifyHttpsFailure(response, path, graphqlErrors);
+    if (error.rateLimit !== undefined) {
+      onRateLimit?.(error, error.rateLimit, response.startedAt);
+    }
+    return error;
+  }
+
+  /**
    * @param {string} path
    * @param {URL} firstUrl
    * @param {HttpsResponse} firstPage
@@ -629,7 +646,7 @@ export function createHttpsTransport({
       seenUrls.add(nextUrl.href);
       const page = await requestOnce(nextUrl, "GET", token, {}, undefined);
       if (page.status < 200 || page.status >= 300) {
-        throw classifyHttpsFailure(page, path);
+        throw responseFailure(page, path);
       }
       if (page.body === undefined) {
         throw new QueryError(`GitHub API ${path} did not return JSON`);
@@ -657,7 +674,7 @@ export function createHttpsTransport({
         return etagCache.refresh(cacheKey, cached, firstPage.headers);
       }
       if (firstPage.status < 200 || firstPage.status >= 300) {
-        throw classifyHttpsFailure(firstPage, path);
+        throw responseFailure(firstPage, path);
       }
       if (firstPage.body === undefined) {
         throw new QueryError(`GitHub API ${path} did not return JSON`);
@@ -701,7 +718,7 @@ export function createHttpsTransport({
         );
         const graphqlErrors = extractGraphqlErrors(response.body);
         if (response.status < 200 || response.status >= 300 || graphqlErrors.length > 0) {
-          throw classifyHttpsFailure(response, "graphql", graphqlErrors);
+          throw responseFailure(response, "graphql", graphqlErrors);
         }
         if (response.body === undefined) {
           throw new QueryError("GitHub API graphql did not return JSON");
@@ -731,7 +748,7 @@ export function createHttpsTransport({
     return withHttpsAuth(async (token) => {
       const response = await requestOnce(url, "GET", token, {}, undefined);
       if (response.status !== 200) {
-        throw classifyHttpsFailure(response, path);
+        throw responseFailure(response, path);
       }
       return response.rawBody;
     });
