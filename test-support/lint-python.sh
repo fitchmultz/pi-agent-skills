@@ -104,59 +104,24 @@ if ! version_at_least "$ty_version" 1 5 0; then
   exit 1
 fi
 
-pip_audit_cmd=()
-if ((offline == 0)); then
-  pip_audit_bin=$(command -v pip-audit || true)
-  if [[ -n "$pip_audit_bin" ]]; then
-    pip_audit_version=$("$pip_audit_bin" --version | awk '{print $2}')
-    if version_at_least "$pip_audit_version" 2 10 1; then
-      pip_audit_cmd=("$pip_audit_bin")
-    fi
-  fi
-  if ((${#pip_audit_cmd[@]} == 0)); then
-    uvx_bin=$(command -v uvx || true)
-    if [[ -n "$uvx_bin" ]]; then
-      pip_audit_cmd=("$uvx_bin" --from pip-audit==2.10.1 pip-audit)
-    else
-      pip_audit_cmd=("$uv_bin" tool run --from pip-audit==2.10.1 pip-audit)
-    fi
-  fi
-fi
-
 run_owned "$ruff_bin" check .
 run_owned "$ruff_bin" format --check .
 
-offline_notice_printed=0
 git ls-files -z --cached --others --exclude-standard -- '*.py' >"$tmp_dir/python"
 while IFS= read -r -d '' script; do
   [[ -f "$script" ]] || continue
   args=(check --error-on-warning --output-format concise --extra-search-path "$(dirname -- "$script")")
-  is_pep723=0
   if grep -Eq '^# /// script[[:space:]]*$' "$script"; then
-    is_pep723=1
     run_owned "$uv_bin" lock --check --script "$script"
     run_owned "$uv_bin" sync --locked --script "$script"
     script_python=$("$uv_bin" python find --script "$script")
     args+=(--python "$script_python")
   fi
   run_owned "$ty_bin" "${args[@]}" -- "$script"
-  if ((is_pep723 == 1)); then
-    audit_dir=$(mktemp -d "$tmp_dir/pylock.XXXXXX")
-    run_owned "$uv_bin" export --locked --script "$script" \
-      --format pylock.toml --output-file "$audit_dir/pylock.toml" >/dev/null
-    if ((offline == 1)); then
-      if ((offline_notice_printed == 0)); then
-        printf '%s\n' 'lint-python.sh: skipping pip-audit (--offline)' >&2
-        offline_notice_printed=1
-      fi
-    elif grep -q '^\[\[packages\]\]' "$audit_dir/pylock.toml"; then
-      audit_args=(--strict --locked)
-      if [[ "$script" == "skills/dogfood/scripts/analyze-video.py" ]]; then
-        audit_args+=(--ignore-vuln CVE-2026-137940)
-      fi
-      run_owned "${pip_audit_cmd[@]}" "${audit_args[@]}" "$audit_dir"
-    else
-      printf 'lint-python.sh: skipping pip-audit for %s (pylock.toml has no third-party packages)\n' "$script" >&2
-    fi
-  fi
 done <"$tmp_dir/python"
+
+audit_args=(run --no-project test-support/audit_pep723_locks.py)
+if ((offline == 1)); then
+  audit_args+=(--offline)
+fi
+run_owned "$uv_bin" "${audit_args[@]}"

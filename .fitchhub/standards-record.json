@@ -1,67 +1,36 @@
 {
-  "$schema": "https://fitchhub.com/standards/waivers.schema.json",
+  "$schema": "https://fitchhub.com/standards/agent-baseline/v1.9/waivers.schema.json",
   "standards": [
     {
       "slug": "agent-baseline",
-      "version": "v1.8",
-      "url": "https://fitchhub.com/standards/agent-baseline/v1.8.md"
+      "version": "v1.9",
+      "url": "https://fitchhub.com/standards/agent-baseline/v1.9.md"
     },
     {
       "slug": "oxlint-oxfmt",
-      "version": "v6.4",
-      "url": "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md"
+      "version": "v6.5",
+      "url": "https://fitchhub.com/standards/oxlint-oxfmt/v6.5.md"
     },
     {
       "slug": "python",
-      "version": "v1.6",
-      "url": "https://fitchhub.com/standards/python/v1.6.md"
+      "version": "v1.6.2",
+      "url": "https://fitchhub.com/standards/python/v1.6.2.md"
     }
   ],
   "sizeOverrides": [],
   "waivers": [
     {
-      "id": "skip-lib-check-root-tsconfig",
-      "rule": "oxlint-oxfmt/4.2-skip-lib-check",
-      "scope": "tsconfig.json",
-      "approvedBy": "standards-audit-primitives-update",
-      "approvedAt": "2026-12-30",
-      "expiresOn": "2027-06-30",
-      "reason": "The pinned Pi host SDKs and their transitive dependencies ship declarations that fail under TypeScript 7.1.2; the root project does not own those declarations.",
-      "compensatingCheck": "The repository owns no .d.ts, .d.mts, or .d.cts files. tsconfig.browser.json and skills/diagram-creation/scripts/tsconfig.json keep skipLibCheck false. npm run check:runtime verifies the packed tarball against the Pi hosts.",
-      "removalCommand": "sh test-support/probe-skip-lib-check.sh tsconfig.json"
-    },
-    {
-      "id": "skip-lib-check-roam-tsconfig",
-      "rule": "oxlint-oxfmt/4.2-skip-lib-check",
-      "scope": "roam/tsconfig.json",
-      "approvedBy": "standards-audit-primitives-update",
-      "approvedAt": "2026-12-30",
-      "expiresOn": "2027-06-30",
-      "reason": "Pi Roam 1.12.0 includes upstream declarations in its plugin tsconfig that fail under TypeScript 7.1.2; the Roam plugin does not own those declarations.",
-      "compensatingCheck": "The repository owns no .d.ts, .d.mts, or .d.cts files. tsconfig.browser.json and skills/diagram-creation/scripts/tsconfig.json keep skipLibCheck false. npm run check:runtime verifies the packed plugin against Roam.",
-      "removalCommand": "sh test-support/probe-skip-lib-check.sh roam/tsconfig.json"
-    },
-    {
-      "id": "dual-typescript-6-analyzer-api",
-      "rule": "oxlint-oxfmt/5.1-typescript-7-toolchain",
-      "scope": "package.json",
-      "approvedBy": "standards-audit-primitives-update",
-      "approvedAt": "2026-12-30",
-      "expiresOn": "2027-06-30",
-      "reason": "skills/code-smells/scripts/structure-graph.mjs calls classic TypeScript compiler APIs that @typescript/native (typescript@7.1.2) does not expose. skills/code-smells/scripts/structure-tools.mjs loads precinct@13.0.1 and filing-cabinet@6.0.0, both declaring typescript ^6.0.3.",
-      "compensatingCheck": "npm run typecheck runs @typescript/native (typescript@7.1.2) exclusively across all five tsconfig projects, and tsrs@7.1.0 backs oxlint --type-aware.",
-      "removalCommand": "command -v node >/dev/null 2>&1 || exit 2; for pkg in @typescript/native precinct filing-cabinet; do test -f \"./node_modules/$pkg/package.json\" || exit 2; done; node --input-type=commonjs -e 'try { const native = require(\"@typescript/native\"); const { Range, SemVer } = require(\"semver\"); const version = new SemVer(require(\"./node_modules/@typescript/native/package.json\").version); const manifests = [\"precinct\", \"filing-cabinet\"].map(name => require(`./node_modules/${name}/package.json`)); const ranges = manifests.flatMap(pkg => [pkg.dependencies?.typescript, pkg.optionalDependencies?.typescript, pkg.peerDependencies?.typescript]).filter(range => range !== undefined).map(range => new Range(range, { includePrerelease: true })); const hasApis = native.sys != null && typeof native.sys === \"object\" && [\"getParsedCommandLineOfConfigFile\", \"flattenDiagnosticMessageText\", \"getConfigFileParsingDiagnostics\"].every(name => typeof native[name] === \"function\"); process.exitCode = hasApis && ranges.every(range => range.test(version)) ? 0 : 1; } catch (error) { console.error(error); process.exitCode = 2; }'"
-    },
-    {
       "id": "pip-audit-pillow-cve-2026-137940",
       "rule": "python/5.2-pip-audit-clean",
       "scope": "skills/dogfood/scripts/analyze-video.py.lock",
-      "approvedBy": "standards-audit-primitives-update",
-      "approvedAt": "2026-12-30",
+      "approvedBy": "fitchmultz",
+      "decidedBy": "standards-audit-primitives-update",
+      "decisionRef": "V19-PAS-12",
+      "approvedAt": "2026-12-31",
       "expiresOn": "2027-03-31",
-      "reason": "Pillow 13.0.0 is the latest PyPI release and has no fix for CVE-2026-137940 (PIL.ImageMath integer divide/modulo INT32_MIN / -1). skills/dogfood/scripts/analyze-video.py uses only PIL.Image, PIL.ImageDraw, and PIL.ImageFont, never ImageMath.",
-      "compensatingCheck": "bash test-support/lint-python.sh runs pip-audit --strict --locked on exported PEP 723 pylock.toml files, ignoring only CVE-2026-137940 for analyze-video.py. The script requires Python >=3.12 to avoid the end-of-life Pillow 11 and 12 releases.",
-      "removalCommand": "sh test-support/probe-pillow-cve.sh"
+      "reason": "Pillow 13.0.0 has no fixed release for CVE-2026-137940. Contact sheets use Image, ImageDraw, and ImageFont, never the affected ImageMath arithmetic.",
+      "compensatingCheck": "test-support/audit_pep723_locks.py runs pip-audit --strict --locked on every populated script lock. Only the unfixed Pillow 13.0.0 finding in this lock is accepted. Review and update as soon as a fix is published.",
+      "removalCommand": "uv run --no-project test-support/audit_pep723_locks.py --probe-pillow || { [ $? -eq 42 ] && exit 1; exit 2; }"
     }
   ]
 }

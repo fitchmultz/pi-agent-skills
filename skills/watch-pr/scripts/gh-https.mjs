@@ -41,7 +41,10 @@ export function parseJSON(text) {
     /** @type {unknown} */
     const parsed = JSON.parse(text);
     return parsed;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
     return;
   }
 }

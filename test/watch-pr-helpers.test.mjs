@@ -20,6 +20,7 @@ import {
   DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
   configPath,
   loadConfig,
+  parsePrTarget,
   parseSeconds,
   resolveGitHubCli,
   resolveRepo,
@@ -336,6 +337,28 @@ await test("repo-config parses numeric seconds permissively and requires an anch
   });
   assert.equal(await resolveRemote("https://notgithub.com/workos/tars.git"), null);
   assert.equal(await resolveRemote("git@evil-github.com:workos/tars.git"), null);
+});
+
+await test("PR targets keep the repository and complete PR number from the URL", async () => {
+  const url = "https://github.com/acme/.github/pull/123";
+  for (const suffix of ["", "/files", "?diff=split", "#discussion_r42"]) {
+    assert.deepEqual((await parsePrTarget(url + suffix)).pr, {
+      owner: "acme",
+      repo: ".github",
+      number: 123,
+      host: "github.com",
+    });
+  }
+  for (const invalid of [
+    `${url}abc`,
+    "https://github.com/acme?x/app/pull/123",
+    "https://github.com/acme/app#other/pull/123",
+    "https://github.com/acme/../pull/123",
+    "9007199254740993",
+  ]) {
+    assert.ok((await parsePrTarget(invalid, { repo: "acme/app" })).error !== undefined, invalid);
+  }
+  assert.equal(await resolveRepo({ repo: "acme/app?other" }), null);
 });
 
 await test("ordinary polls slow down at three and ten minutes unless an interval is explicit", () => {

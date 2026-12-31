@@ -12,13 +12,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "../test-support/source-files.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "skills/dogfood/scripts/vfr.py");
+const analyzer = path.join(root, "skills/dogfood/scripts/analyze-video.py");
 const pythonCommand = process.env["PYTHON"] ?? (process.platform === "win32" ? "python" : "python3");
 const pythonProbe = spawnSync(pythonCommand, ["-c", "import sys; print(sys.executable)"], {
   encoding: "utf8",
@@ -127,7 +128,7 @@ for mean, kind in [(255, "white_blank"), (0, "black_blank")]:
         (2, kind), (3, kind), (4, kind), (5, kind)
     ]
 `,
-      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+      analyzer,
     ],
     { encoding: "utf8" },
   );
@@ -225,16 +226,24 @@ assert analyzer["label_font"]() == "font"
 assert analyzer["label_font"]() == "font"
 assert calls["truetype"] == 1
 `,
-      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+      analyzer,
     ],
     { encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);
 });
 
+const inCI = Boolean(process.env["CI"]);
+// lint:python syncs the analyzer's PEP 723 environment before the static lane.
+const videoPython = inCI
+  ? execFileSync("uv", ["python", "find", "--script", analyzer], { encoding: "utf8" }).trim()
+  : python;
 const hasCv2AndFfmpeg =
-  spawnSync(python, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
-  spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).status === 0;
+  spawnSync(videoPython, ["-c", "import cv2, numpy, PIL"], { encoding: "utf8" }).status === 0 &&
+  ["ffmpeg", "ffprobe"].every((tool) => spawnSync(tool, ["-version"]).status === 0);
+if (inCI) {
+  assert.ok(hasCv2AndFfmpeg, "Run npm run lint:python and install FFmpeg with ffprobe for video tests");
+}
 
 await test("contact sheets keep every half-second frame of a 2 FPS video", { skip: !hasCv2AndFfmpeg }, (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "dogfood-contacts-"));
@@ -245,9 +254,9 @@ await test("contact sheets keep every half-second frame of a 2 FPS video", { ski
   });
   assert.equal(encoded.status, 0, encoded.stderr);
   const result = spawnSync(
-    python,
+    videoPython,
     [
-      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+      analyzer,
       `--video=${video}`,
       `--out-dir=${dir}`,
       "--sample-fps=6",
@@ -310,7 +319,7 @@ await test(
       );
       assert.equal(encoded.status, 0, encoded.stderr);
       const checked = spawnSync(
-        python,
+        videoPython,
         [
           "-B",
           "-c",
@@ -362,7 +371,7 @@ assert abs(marker_x(decoded[target]) - marker_x(decoded[target + 1])) >= 8, targ
 assert not np.array_equal(during, jpeg_roundtrip(decoded[target - 1])), target
 assert not np.array_equal(during, jpeg_roundtrip(decoded[target + 1])), target
 `,
-          path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+          analyzer,
           video,
           outDir,
         ],
@@ -873,7 +882,7 @@ assert analyzer["probe_frame_pts"](Path("video.webm")) == FramePts([0.0, 0.5, 1.
 FakeResult.stdout = "10.000000\\n10.500000\\n11.000000\\n"
 assert analyzer["probe_frame_pts"](Path("video.webm")) == FramePts([0.0, 0.5, 1.0])
 `,
-      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+      analyzer,
     ],
     { encoding: "utf8" },
   );
@@ -956,7 +965,7 @@ with tempfile.TemporaryDirectory() as td:
     else:
         raise AssertionError("expected RuntimeError from failed imwrite")
 `,
-      path.join(root, "skills/dogfood/scripts/analyze-video.py"),
+      analyzer,
     ],
     { encoding: "utf8" },
   );
@@ -966,7 +975,6 @@ with tempfile.TemporaryDirectory() as td:
 await test("video analysis validates explicit actions and positive args before creating directories", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "dogfood-analyze-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const analyzer = path.join(root, "skills/dogfood/scripts/analyze-video.py");
   const video = path.join(dir, "video.webm");
   writeFileSync(video, "video");
   const missingOut = path.join(dir, "out-missing-actions");

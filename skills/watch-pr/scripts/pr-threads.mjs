@@ -190,6 +190,9 @@ function readItems(path, option, key) {
   try {
     parsed = JSON.parse(content);
   } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
     throw new UsageError(`${option} requires valid JSON: ${errorMessage(error)}`);
   }
   /** @type {unknown} */

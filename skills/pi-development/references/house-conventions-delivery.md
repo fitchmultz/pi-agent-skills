@@ -33,7 +33,8 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 ## Lint, format, and tests
 
 - Lint with `oxlint` using `tsrs` (`tsrs-lint` for type-aware linting) and format with `oxfmt`, keeping `tsc` (including secondary configs such as declarations or JXA) as a separate required compiler gate. New repositories use `.oxlintrc.jsonc` and `.oxfmtrc.json` at the root (existing `.oxlintrc.json` files remain valid).
-- Follow the engineering standard at the version that the repository's `AGENTS.md` names. Record an exception in the repository. Do not add a suppression comment.
+- Follow the editions pinned in `.fitchhub/standards-record.json`. Keep standing waivers there, with owner approval, compensating checks, and an expiry or a precise removal probe. For a narrow tool exception that preserves the contract, explain the reason at the affected operation.
+- Pair the native compiler-comment rule with the standard's Oxlint plugin for checked JavaScript and alternate directive spellings. Keep declaration checking enabled. If a host SDK blocks it, try an update, document the exact diagnostics per project, and strictly check maintained declarations separately. Test published types from an external installation of the packed artifact with strict declaration and exact optional property checks.
 - Tests use `node --test` on files named `test/<subject>.test.ts`. `npm test` runs all of them offline, with no credentials and no paid calls.
 - Keep at least one test that loads the extension through the real host and exercises the changed tool, command, or event.
 - In that test, take the host from the variables that shared CI sets: `PI_HOST_INDEX` (the SDK entry) and `PI_HOST_CLI` (the CLI). Assert `PI_COMPAT_EXPECTED_VERSION` and `PI_COMPAT_EXPECTED_PACKAGE_DIR` when they are set. Without them, use the development pin.
@@ -55,7 +56,7 @@ Words: the _fleet_ is the list of repositories in `fleet.json`. An _npm channel_
 ## CI
 
 - A public package is in the fleet: an entry in `fleet.json` and a workflow named `Pi compatibility`.
-- Use the caller template in `docs/integration.md`: `fitchmultz/.github/.github/workflows/pi-compatibility.yml@main`. The reusable workflow pins its own commit for the run.
+- Use the caller template in `docs/integration.md`. Pin external actions and privileged reusable workflows to reviewed full commit SHAs, and containers to image digests. Only first-party checks with explicit read-only or empty permissions, no secrets, and no OIDC may float. Use the same automation commit for qualification, versioning, and publication, including nested workflows and scripts. This does not change package dependency tracking.
 - The job `compatibility` of that template gives the check `compatibility / compatibility`. `main` requires it.
 - Add your own jobs only for a check that the shared workflow cannot do: a desktop application, a browser, a paid provider.
 - Shared CI selects the hosts in each run: the latest official release and the current fork `main`. Do not write a host version or a fork commit into a workflow or a script of a package.

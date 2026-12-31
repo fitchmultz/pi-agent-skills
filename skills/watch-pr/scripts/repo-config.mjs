@@ -302,6 +302,9 @@ export function loadConfig(path) {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
     fail(path, `not valid JSON: ${errorMessage(error)}`);
   }
   if (!isRecord(parsed)) {
@@ -428,6 +431,11 @@ function parseGitHubRepoUrl(remote) {
  */
 const isNonEmpty = (value) => value !== undefined && value.length > 0;
 
+/** @param {string | undefined} value @returns {value is string} */
+function isRepoSegment(value) {
+  return isNonEmpty(value) && value !== "." && value !== ".." && !/[/\\?#%\s]/u.test(value);
+}
+
 /**
  * @param {string} repo
  * @returns {RepoRef | null}
@@ -466,7 +474,9 @@ export async function resolveRepo({ owner, repo, cwd = process.cwd() } = {}) {
       resolvedRepo = origin?.repo;
     }
   }
-  return isNonEmpty(resolvedOwner) && isNonEmpty(resolvedRepo) ? { owner: resolvedOwner, repo: resolvedRepo } : null;
+  return isRepoSegment(resolvedOwner) && isRepoSegment(resolvedRepo)
+    ? { owner: resolvedOwner, repo: resolvedRepo }
+    : null;
 }
 
 /**
@@ -482,7 +492,7 @@ export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() }
   let number = targetText.replace(/^#/, "");
   /** @type {string | undefined} */
   let host;
-  const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(targetText);
+  const url = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)(?=[/?#]|$)/u.exec(targetText);
   if (url) {
     const [, urlOwner, urlRepo, urlNumber] = url;
     if (urlOwner !== undefined && urlRepo !== undefined && urlNumber !== undefined) {
@@ -492,7 +502,7 @@ export async function parsePrTarget(target, { owner, repo, cwd = process.cwd() }
       host = "github.com";
     }
   }
-  if (!/^[1-9]\d*$/.test(number)) {
+  if (!/^[1-9]\d*$/.test(number) || !Number.isSafeInteger(Number(number))) {
     return { error: `not a pull request number or URL: ${targetText}` };
   }
   const resolved = await resolveRepo({ owner: parsedOwner, repo: parsedRepo, cwd });
