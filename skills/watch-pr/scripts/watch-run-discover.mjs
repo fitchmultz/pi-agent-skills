@@ -1,5 +1,12 @@
 import { basename } from "node:path";
-import { DepotError, depotJson, parseDepotUrl } from "./depot.mjs";
+import {
+  DepotError,
+  depotCommitMatches,
+  depotJson,
+  depotSameRepo,
+  depotVerifiedCommit,
+  parseDepotUrl,
+} from "./depot.mjs";
 import { QueryError, segment } from "./gh-client.mjs";
 import { isNotFoundError, isRecord, numOrNull, recordArray, strOrNull } from "./github-parse.mjs";
 import { resolveHeadCommit, resolveRepo } from "./repo-config.mjs";
@@ -353,7 +360,40 @@ async function depotCommit(client, { commit, branch, repository }) {
   if (sha === null || !/^[0-9a-f]{40}$/i.test(sha)) {
     throw new QueryError(`GitHub returned no commit for ${owner}/${repo} branch ${branch}`);
   }
-  return sha;
+  return sha.toLowerCase();
+}
+
+/**
+ * @param {Record<string, unknown>} entry
+ * @param {RepoRef} repository
+ * @param {string} sha
+ * @returns {boolean}
+ */
+function matchesDepotListEntry(entry, repository, sha) {
+  if ("repo" in entry && !depotSameRepo(entry["repo"], repository)) {
+    return false;
+  }
+  if ("head_sha" in entry || "sha" in entry) {
+    return depotCommitMatches(depotVerifiedCommit(entry), sha);
+  }
+  return true;
+}
+
+/**
+ * @param {Record<string, unknown>[]} eligible
+ * @param {string} sha
+ * @returns {string}
+ */
+function expectedDepotCommit(eligible, sha) {
+  if (sha.length === 40) {
+    return sha;
+  }
+  const commits = new Set(eligible.map((entry) => depotVerifiedCommit(entry)).filter((value) => value !== null));
+  if (commits.size > 1) {
+    throw new DepotError(`Depot matched multiple commits for ${sha}; pass the full commit SHA`);
+  }
+  const [onlyCommit] = commits;
+  return onlyCommit ?? sha;
 }
 
 /**
@@ -385,7 +425,9 @@ export async function discoverDepotRun(discovery, org, client) {
   if (!Array.isArray(raw)) {
     throw new DepotError("Depot returned an invalid workflow list");
   }
-  const { run } = selectWorkflowRun(recordArray(raw), parseWorkflowSelector(workflow), "workflow_path");
+  const eligible = recordArray(raw).filter((entry) => matchesDepotListEntry(entry, repository, sha));
+  const expectedCommit = expectedDepotCommit(eligible, sha);
+  const { run } = selectWorkflowRun(eligible, parseWorkflowSelector(workflow), "workflow_path");
   if (run === undefined) {
     if (raw.length >= DEPOT_WORKFLOW_LIMIT) {
       throw new DepotError(
@@ -399,5 +441,7 @@ export async function discoverDepotRun(discovery, org, client) {
   if (target === null) {
     throw new DepotError("Depot returned a workflow without a valid ID");
   }
+  target.expectedRepo = repository;
+  target.expectedCommit = expectedCommit;
   return { target, name: strOrNull(run["name"]) ?? strOrNull(run["workflow_path"]) ?? "Depot CI" };
 }

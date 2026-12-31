@@ -4,6 +4,8 @@ import { DEFAULT_REQUEST_TIMEOUT_MS, watcherCliSignal } from "./gh-client.mjs";
 import { isRecord, strOrNull } from "./github-parse.mjs";
 
 const exec = promisify(execFile);
+const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/i;
+const PR_HEAD_ONLY_TRIGGERS = new Set(["pull_request", "pull_request_target"]);
 
 /**
  * @typedef {{
@@ -12,6 +14,8 @@ const exec = promisify(execFile);
  *   id: string,
  *   jobId: string | null,
  *   attemptId: string | null,
+ *   expectedRepo?: import("./repo-config.mjs").RepoRef | undefined,
+ *   expectedCommit?: string | undefined,
  * }} DepotTarget
  * @typedef {{
  *   attempt_id: string,
@@ -41,6 +45,7 @@ const exec = promisify(execFile);
  *   run_id: string,
  *   repo?: string,
  *   sha?: string,
+ *   commit?: string,
  * }} DepotRun
  */
 
@@ -72,6 +77,54 @@ export function depotGitHubRepo(value) {
 }
 
 /**
+ * @param {unknown} rawRepo
+ * @param {import("./repo-config.mjs").RepoRef} expected
+ * @returns {boolean}
+ */
+export function depotSameRepo(rawRepo, expected) {
+  const actual = typeof rawRepo === "string" ? depotGitHubRepo(rawRepo) : null;
+  return (
+    actual !== null &&
+    actual.owner.toLowerCase() === expected.owner.toLowerCase() &&
+    actual.repo.toLowerCase() === expected.repo.toLowerCase()
+  );
+}
+
+/**
+ * Extract the verified 40-character source commit SHA from a Depot run or workflow record.
+ * Prefers `head_sha`; falls back to execution `sha` only when `head_sha` is absent or empty
+ * and the trigger is not a pull-request event whose execution `sha` is a merge or base commit.
+ * @param {Record<string, unknown>} record
+ * @returns {string | null}
+ */
+export function depotVerifiedCommit(record) {
+  const rawHead = record["head_sha"];
+  if (rawHead !== undefined && rawHead !== null && rawHead !== "") {
+    return typeof rawHead === "string" && FULL_COMMIT_SHA.test(rawHead) ? rawHead.toLowerCase() : null;
+  }
+  const trigger = strOrNull(record["trigger"])?.toLowerCase();
+  if (trigger !== undefined && PR_HEAD_ONLY_TRIGGERS.has(trigger)) {
+    return null;
+  }
+  const rawSha = record["sha"];
+  return typeof rawSha === "string" && FULL_COMMIT_SHA.test(rawSha) ? rawSha.toLowerCase() : null;
+}
+
+/**
+ * @param {string | null | undefined} actualCommit
+ * @param {string} expectedCommit
+ * @returns {boolean}
+ */
+export function depotCommitMatches(actualCommit, expectedCommit) {
+  if (actualCommit === null || actualCommit === undefined || !FULL_COMMIT_SHA.test(actualCommit)) {
+    return false;
+  }
+  const actual = actualCommit.toLowerCase();
+  const expected = expectedCommit.toLowerCase();
+  return expected.length === 40 ? actual === expected : actual.startsWith(expected);
+}
+
+/**
  * Depot is not a GitHub CLI; strip ambient GitHub credentials like the GitHub helpers.
  * @param {NodeJS.ProcessEnv} [baseEnv]
  * @returns {NodeJS.ProcessEnv}
@@ -96,10 +149,12 @@ function parseDepotRun(value) {
   const repo = strOrNull(value["repo"]);
   // PRs carry a source commit; pushes use the execution commit.
   const sha = [value["head_sha"], value["sha"]].map(strOrNull).find((part) => part !== null && part.length > 0);
+  const commit = depotVerifiedCommit(value);
   return {
     run_id: value["run_id"],
     ...(repo === null ? {} : { repo }),
     ...(sha === undefined || sha === null ? {} : { sha }),
+    ...(commit === null ? {} : { commit }),
   };
 }
 
