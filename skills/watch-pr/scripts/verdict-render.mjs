@@ -38,6 +38,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  *   mergeCommit?: string | null | undefined,
  *   startHead?: string | undefined,
  *   confirmedHead?: string | undefined,
+ *   staleCheckTimeoutSeconds?: number | undefined,
  *   checks?: CheckBuckets | undefined,
  *   expected?: ExpectedChecks | undefined,
  *   requiredChecksOnly?: boolean | undefined,

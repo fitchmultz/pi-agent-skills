@@ -1,5 +1,5 @@
 import { EXIT } from "./verdict.mjs";
-import { matchingVerifiedChecks, staleCheckText } from "./verdict-checks.mjs";
+import { matchesReviewerCheckName, matchingVerifiedChecks, staleCheckCap, staleCheckText } from "./verdict-checks.mjs";
 
 /**
  * @param {{
@@ -8,10 +8,11 @@ import { matchingVerifiedChecks, staleCheckText } from "./verdict-checks.mjs";
  *   names: readonly string[],
  *   required: readonly string[],
  *   stale: ReadonlyMap<string, import("./verdict-checks.mjs").StaleCheck>,
+ *   reviewers: readonly import("./repo-config.mjs").ReviewerRule[],
  * }} input
  * @returns {import("./verdict.mjs").ReadinessOutcome}
  */
-export function assessSelectedChecks({ facts, checks, names, required, stale }) {
+export function assessSelectedChecks({ facts, checks, names, required, stale, reviewers }) {
   const { head, baseRef } = facts;
   const matching = names.map((name) => ({
     name,
@@ -32,14 +33,31 @@ export function assessSelectedChecks({ facts, checks, names, required, stale }) 
   }
   /** @type {string[]} */
   const waiting = [];
+  /** @type {number[]} */
+  const staleCaps = [];
   for (const entry of matching) {
     if (entry.checks.length === 0) {
       const prior = stale.get(entry.name);
       const reason = prior === undefined ? `not started on ${head.slice(0, 7)}` : staleCheckText(prior, head);
       waiting.push(`${entry.name}: ${reason}`);
+      if (prior !== undefined) {
+        const configured = reviewers.flatMap((rule) =>
+          rule.check !== undefined && matchesReviewerCheckName(prior.check, rule.check, baseRef)
+            ? [staleCheckCap(rule.timeoutSeconds)]
+            : [],
+        );
+        staleCaps.push(Math.min(staleCheckCap(undefined), ...configured));
+      }
     } else if (entry.checks.some((check) => check.state === "pending")) {
       waiting.push(`${entry.name}: pending on ${head.slice(0, 7)}`);
     }
   }
-  return waiting.length > 0 ? { kind: "waiting", waiting } : { kind: "ready", exitCode: EXIT.ready };
+  if (waiting.length === 0) {
+    return { kind: "ready", exitCode: EXIT.ready };
+  }
+  return {
+    kind: "waiting",
+    waiting,
+    ...(waiting.length === staleCaps.length ? { staleCheckTimeoutSeconds: Math.max(...staleCaps) } : {}),
+  };
 }

@@ -49,8 +49,9 @@ export const BASE = "000000000000000000000000000000000000base";
  *   confirmBaseRef?: string, confirmBaseHead?: string, confirmDefaultHead?: string,
  *   replyComment?: unknown, resolveConfirmed?: boolean, comparison?: unknown,
  *   runs?: (JsonObject & {id: number})[], runDetails?: Record<number, unknown>, workflowPages?: unknown[][],
- *   commits?: string[], checkRuns?: unknown[], checkRunsBySha?: Record<string, unknown[]>,
+ *   commits?: string[], forcePushes?: unknown[], checkRuns?: unknown[], checkRunsBySha?: Record<string, unknown[]>,
  *   checkRunPagesBySha?: Record<string, unknown[][]>,
+ *   statusesBySha?: Record<string, unknown[]>, runsBySha?: Record<string, unknown[]>, restEtags?: Record<string, string>,
  *   statuses?: unknown[], queueHead?: string, queueCheckRuns?: unknown[],
  *   queueStatuses?: unknown[], queueRuns?: unknown[], rules?: unknown[], branch?: unknown,
  *   reviews?: unknown[], prFiles?: unknown[]
@@ -354,6 +355,7 @@ function pullRequestWithCommits(state) {
   return {
     ...state.pullRequest,
     commits: { nodes: (state.commits ?? []).map((oid) => ({ commit: { oid } })) },
+    timelineItems: { nodes: state.forcePushes ?? [] },
   };
 }
 
@@ -541,10 +543,10 @@ function threadResponse(state, query, field, calls, input) {
  * @param {Print} print
  */
 function printRest(state, path, paginate, print) {
-  const prior = priorCheckPages(state, path);
+  const prior = priorEvidencePages(state, path);
   if (prior !== null) {
-    for (const checks of paginate ? prior : prior.slice(0, 1)) {
-      print({ check_runs: checks });
+    for (const page of paginate ? prior : prior.slice(0, 1)) {
+      print(page);
     }
     return;
   }
@@ -568,14 +570,23 @@ function printRest(state, path, paginate, print) {
   }
 }
 
-/** @param {Poll} state @param {string} path @returns {unknown[][] | null} */
-function priorCheckPages(state, path) {
-  const sha = /\/commits\/([^/]+)\/check-runs\?/.exec(path)?.[1];
-  const queueSha = state.queueHead ?? state.pullRequest?.mergeQueueEntry?.headCommit?.oid;
-  if (sha === undefined || sha === state.pullRequest?.headRefOid || sha === queueSha) {
+/** @param {Poll} state @param {string} path @returns {unknown[] | null} */
+function priorEvidencePages(state, path) {
+  const commit = /\/commits\/([^/]+)\/(check-runs|status)\?/.exec(path);
+  const run = /\/actions\/runs\?head_sha=([^&]+)/.exec(path);
+  const sha = commit?.[1] ?? run?.[1];
+  const pr = defined(state.pullRequest);
+  const queueSha = state.queueHead ?? pr.mergeQueueEntry?.headCommit?.oid;
+  if (sha === undefined || [pr.headRefOid, queueSha].includes(sha)) {
     return null;
   }
-  return state.checkRunPagesBySha?.[sha] ?? [state.checkRunsBySha?.[sha] ?? []];
+  if (run !== null) {
+    return [{ workflow_runs: state.runsBySha?.[sha] ?? [] }];
+  }
+  if (commit?.[2] === "status") {
+    return [{ statuses: state.statusesBySha?.[sha] ?? [] }];
+  }
+  return (state.checkRunPagesBySha?.[sha] ?? [state.checkRunsBySha?.[sha] ?? []]).map((check_runs) => ({ check_runs }));
 }
 
 /** @param {Poll} state @param {string} path */
@@ -735,7 +746,14 @@ function createVerdictCliHandler(polls = [], fail) {
         if (path === "graphql") {
           print(graphqlResponse(state, query, field, calls, input));
         } else {
-          printRest(state, path, argv.includes("--paginate"), print);
+          const etag = state.restEtags?.[path];
+          if (etag !== undefined && argv.includes(`If-None-Match: ${etag}`)) {
+            print(undefined, 304, { ETag: etag });
+          } else {
+            printRest(state, path, argv.includes("--paginate"), (body, status, headers) =>
+              print(body, status, etag === undefined ? headers : { ...headers, ETag: etag }),
+            );
+          }
         }
         return { code: 0, stdout, stderr: "" };
       },

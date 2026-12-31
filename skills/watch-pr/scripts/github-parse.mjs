@@ -135,6 +135,22 @@ export function parseRecentCommits(commits, head) {
 }
 
 /**
+ * @param {unknown} timelineItems
+ * @returns {{ before: string | null, after: string | null }[]}
+ */
+export function parseForcePushes(timelineItems) {
+  const nodes = isRecord(timelineItems) ? recordArray(timelineItems["nodes"]) : [];
+  // GitHub's timeline is oldest first. Preserve its ordering for tied timestamps.
+  return nodes
+    .reverse()
+    .sort((a, b) => (strOrNull(b["createdAt"]) ?? "").localeCompare(strOrNull(a["createdAt"]) ?? ""))
+    .map((node) => ({
+      before: strOrNull(nestedRecord(node, ["beforeCommit"])?.["oid"]),
+      after: strOrNull(nestedRecord(node, ["afterCommit"])?.["oid"]),
+    }));
+}
+
+/**
  * State of a check run or workflow run from its `status` and `conclusion`.
  * @param {{ status: string, conclusion: string | null }} item
  * @returns {"passed" | "skipped" | "pending" | "failed"}

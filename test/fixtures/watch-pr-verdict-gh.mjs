@@ -102,6 +102,7 @@ function withThreads(state, query) {
   const response = pullRequest(state, {
     ...record(pr),
     commits: { nodes: array(state["commits"] ?? []).map((oid) => ({ commit: { oid } })) },
+    timelineItems: { nodes: state["forcePushes"] ?? [] },
     ...(missing ? { baseRef: { compare: null } } : {}),
     comments: {
       pageInfo: { hasPreviousPage: Boolean(issueCommentsHasPreviousPage) },
@@ -264,6 +265,7 @@ function graphqlResponse(state, query, field, input, log) {
     return pullRequest(state, {
       ...record(state["pullRequest"]),
       commits: { nodes: array(state["commits"] ?? []).map((oid) => ({ commit: { oid } })) },
+      timelineItems: { nodes: state["forcePushes"] ?? [] },
     });
   }
   if (query.includes("reviewThreads")) {
@@ -332,7 +334,7 @@ function restPages(state, path, paginate) {
   const sha = shaText(pr["headRefOid"]);
   const { headCommit } = record(pr["mergeQueueEntry"] ?? {});
   const queueSha = state["queueHead"] ?? record(headCommit ?? {})["oid"];
-  const prior = priorCheckPages(state, path, sha, queueSha);
+  const prior = priorEvidencePages(state, path, sha, queueSha);
   if (prior !== null) {
     return paginate ? prior : prior.slice(0, 1);
   }
@@ -352,10 +354,18 @@ function restPages(state, path, paginate) {
 }
 
 /** @param {JsonObject} state @param {string} path @param {string} current @param {unknown} queueSha */
-function priorCheckPages(state, path, current, queueSha) {
-  const sha = /\/commits\/([^/]+)\/check-runs\?/.exec(path)?.[1];
+function priorEvidencePages(state, path, current, queueSha) {
+  const commit = /\/commits\/([^/]+)\/(check-runs|status)\?/.exec(path);
+  const run = /\/actions\/runs\?head_sha=([^&]+)/.exec(path);
+  const sha = commit?.[1] ?? run?.[1];
   if (sha === undefined || sha === current || sha === queueSha) {
     return null;
+  }
+  if (run !== null) {
+    return [{ workflow_runs: record(state["runsBySha"] ?? {})[sha] ?? [] }];
+  }
+  if (commit?.[2] === "status") {
+    return [{ statuses: record(state["statusesBySha"] ?? {})[sha] ?? [] }];
   }
   const pages = record(state["checkRunPagesBySha"] ?? {})[sha];
   return array(pages ?? [record(state["checkRunsBySha"] ?? {})[sha] ?? []]).map((check_runs) => ({ check_runs }));

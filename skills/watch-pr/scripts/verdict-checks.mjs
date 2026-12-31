@@ -43,7 +43,7 @@ import { classifyWorkflow } from "./triggers.mjs";
  *   elapsedSeconds?: number | undefined,
  *   staleHead?: string | undefined,
  * }} ReviewerState
- * @typedef {{ head: string, detail: string }} StaleCheck
+ * @typedef {{ head: string, check: CheckItem }} StaleCheck
  * @typedef {{
  *   head: string,
  *   baseRef?: string | null | undefined,
@@ -57,6 +57,10 @@ import { classifyWorkflow } from "./triggers.mjs";
  */
 
 const STALE_CHECK_TIMEOUT_SECONDS = 300;
+
+/** @param {number | undefined} configured */
+export const staleCheckCap = (configured) =>
+  Math.min(configured ?? STALE_CHECK_TIMEOUT_SECONDS, STALE_CHECK_TIMEOUT_SECONDS);
 
 /** @param {string} sha */
 const short = (sha) => sha.slice(0, 7);
@@ -190,7 +194,7 @@ export function matchingVerifiedChecks(checks, name, baseRef, required) {
  * @returns {string}
  */
 export function staleCheckText(stale, head) {
-  return `${stale.detail} on ${short(stale.head)}, not on ${short(head)}`;
+  return `${stale.check.detail ?? stale.check.state} on ${short(stale.head)}, not on ${short(head)}`;
 }
 
 /**
@@ -402,7 +406,7 @@ function checkNotStarted(rule, { head, elapsedOnHead = 0, isDraft = false, stale
   if (stale === undefined) {
     return pendingOrTimedOut(rule, `not started on ${short(head)}`, head, elapsedOnHead, isDraft);
   }
-  const timeoutSeconds = Math.min(rule.timeoutSeconds ?? STALE_CHECK_TIMEOUT_SECONDS, STALE_CHECK_TIMEOUT_SECONDS);
+  const timeoutSeconds = staleCheckCap(rule.timeoutSeconds);
   return {
     ...pendingOrTimedOut({ ...rule, timeoutSeconds }, staleCheckText(stale, head), head, elapsedOnHead, isDraft),
     staleHead: stale.head,

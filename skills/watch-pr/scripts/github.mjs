@@ -20,6 +20,7 @@ import {
   parseCheckRuns,
   parseCombinedStatuses,
   parseComparisonResult,
+  parseForcePushes,
   parseMergeQueue,
   parseRecentCommits,
   parseWorkflowRuns,
@@ -60,6 +61,7 @@ export { runMatchesPrEvent };
  *   author: string | null,
  *   changedFilesCount: number | null,
  *   recentCommits: readonly string[],
+ *   forcePushes: ReturnType<typeof parseForcePushes>,
  *   threads: ReviewThread[],
  *   resurfacedThreads: ReviewThread[],
  *   allThreads: ReviewThread[],
@@ -84,6 +86,10 @@ const MERGE_COMMIT = `oid parents(first:3){nodes{oid}}`;
 const DIFF = `headRefOid headRefName headRepository{nameWithOwner} baseRefName baseRefOid baseRef{target{oid}}`;
 const DEFAULT_BRANCH = `defaultBranchRef{target{oid}}`;
 const POTENTIAL_MERGE = `potentialMergeCommit{${MERGE_COMMIT}}`;
+const HEAD_HISTORY = `commits(last:10){nodes{commit{oid}}}
+    timelineItems(last:10,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){
+      nodes{...on HeadRefForcePushedEvent{createdAt beforeCommit{oid} afterCommit{oid}}}
+    }`;
 /** @param {boolean} workflowRefs */
 const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$repo){${workflowRefs ? DEFAULT_BRANCH : ""} pullRequest(number:$number){
@@ -91,7 +97,7 @@ const pullRequestQuery = (workflowRefs) => `query($owner:String!,$repo:String!,$
     url state mergeable isDraft mergedAt mergeStateStatus reviewDecision
     author{__typename login}
     mergeCommit{oid}
-    commits(last:10){nodes{commit{oid}}}
+    ${HEAD_HISTORY}
     mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
     comments(last:100){
       pageInfo{hasPreviousPage}
@@ -131,7 +137,7 @@ const ISSUE_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!,$endCurs
 const CHECK_WATCH_PR = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
     ${DIFF} url state mergedAt mergeCommit{oid}
-    commits(last:10){nodes{commit{oid}}}
+    ${HEAD_HISTORY}
   }}
 }`;
 const COMMIT_EXISTS = `query($owner:String!,$repo:String!,$oid:GitObjectID!){
@@ -165,6 +171,32 @@ fragment workflows on Tree {
   oid
   entries{name type object{... on Blob{text}}}
 }`;
+
+/** @type {WeakMap<GhClient, Map<string, Promise<unknown>>>} */
+const inFlightCheckReads = new WeakMap();
+
+/**
+ * Share only raw responses. PR-specific association and rerun selection run
+ * independently even when two watches read the same commit.
+ * @param {GhClient} client
+ * @param {string} path
+ * @param {boolean} [paginate]
+ */
+function readCheckEndpoint(client, path, paginate = true) {
+  let reads = inFlightCheckReads.get(client);
+  if (reads === undefined) {
+    reads = new Map();
+    inFlightCheckReads.set(client, reads);
+  }
+  const key = `${paginate ? "P" : "S"}:${path}`;
+  const previous = reads.get(key);
+  if (previous !== undefined) {
+    return previous;
+  }
+  const request = client.rest(path, { paginate }).finally(() => reads.delete(key));
+  reads.set(key, request);
+  return request;
+}
 
 /**
  * @param {string | GhClient} executableOrClient
@@ -308,7 +340,9 @@ export function createGitHub(executableOrClient, options) {
    * @returns {Promise<RawCheckRun[]>}
    */
   async function commitCheckRuns({ owner, repo }, sha) {
-    return parseCheckRuns(await client.rest(`repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`));
+    return parseCheckRuns(
+      await readCheckEndpoint(client, `repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`),
+    );
   }
 
   /** @param {PrTarget} pr @param {Record<string, unknown>} node @param {string} head */
@@ -368,6 +402,7 @@ export function createGitHub(executableOrClient, options) {
         author: prAuthor,
         changedFilesCount: numOrNull(last["changedFiles"]),
         recentCommits: parseRecentCommits(last["commits"], head),
+        forcePushes: parseForcePushes(last["timelineItems"]),
         threads: allThreads.filter((thread) => !thread.isResolved),
         resurfacedThreads: allThreads.filter((thread) => thread.hasNewReply),
         allThreads,
@@ -491,14 +526,14 @@ export function createGitHub(executableOrClient, options) {
       const base = `repos/${pr.owner}/${pr.repo}`;
       const [checkRuns, statusPages, runPages] = await readTogether([
         commitCheckRuns(pr, sha),
-        client.rest(`${base}/commits/${sha}/status?per_page=100`),
-        client.rest(`${base}/actions/runs?head_sha=${sha}&per_page=100`),
+        readCheckEndpoint(client, `${base}/commits/${sha}/status?per_page=100`),
+        readCheckEndpoint(client, `${base}/actions/runs?head_sha=${sha}&per_page=100`),
       ]);
       const allRuns = parseWorkflowRuns(runPages);
       const scope =
         facts !== undefined
           ? await scopePrRuns(allRuns, checkRuns, { ...facts, prNumber: pr.number }, (id) =>
-              client.rest(`${base}/actions/runs/${id}`, { paginate: false }),
+              readCheckEndpoint(client, `${base}/actions/runs/${id}`, false),
             )
           : undefined;
       const runs = allRuns.filter((run) => scope?.excluded.has(run.suite) !== true);

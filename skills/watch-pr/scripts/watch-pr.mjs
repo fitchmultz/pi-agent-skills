@@ -50,7 +50,6 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
  * @typedef {import("./verdict.mjs").ExpectedChecks} ExpectedChecks
  * @typedef {import("./verdict.mjs").ReadinessOutcome} ReadinessOutcome
  * @typedef {import("./verdict.mjs").ReviewerState} ReviewerState
- * @typedef {import("./verdict.mjs").VerdictFields} VerdictFields
  * @typedef {{
  *   pr: PrTarget,
  *   startHead: string | null,
@@ -252,7 +251,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = cli;
   const github = createGitHub(shared.client);
-  const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks);
+  const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks, elapsed);
   const reviewerChecks = settings.reviewers.flatMap((rule) => (rule.check !== undefined ? [rule.check] : []));
   const optionalChecks = settings.optionalChecks;
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
@@ -328,6 +327,9 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     tracker.startHead ??= facts.head;
     view.startHead = tracker.startHead;
+    if (!headFirstSeenAt.has(facts.head)) {
+      headFirstSeenAt.set(facts.head, elapsed());
+    }
     if (checkOnly) {
       view.checkOutcome = await observeSelectedChecks(facts);
       return view;
@@ -341,9 +343,9 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       github.commitChecks(pr, facts.head, facts),
       cachedRead(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
     ]);
-    priorChecks.rememberWorkflows(facts.head, checks);
+    priorChecks.rememberWorkflows(facts, checks);
     const names = selectedChecks;
-    const input = { facts, checks, names, required };
+    const input = { facts, checks, names, required, reviewers: settings.reviewers };
     const current = assessSelectedChecks({ ...input, stale: new Map() });
     if (current.kind !== "waiting") {
       return current;
@@ -356,9 +358,6 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   async function observeMergeReadiness(view) {
     const { facts } = view;
     const nowElapsed = elapsed();
-    if (!headFirstSeenAt.has(facts.head)) {
-      headFirstSeenAt.set(facts.head, nowElapsed);
-    }
     const elapsedOnHead = Math.max(0, nowElapsed - (headFirstSeenAt.get(facts.head) ?? nowElapsed));
     const queue = prepareQueueChecks({ activeMergeQueue: tracker.activeMergeQueue, facts, github, pr });
     tracker.activeMergeQueue = queue.activeMergeQueue;
@@ -370,7 +369,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       queue.queueChecksRead,
     ]);
     const { checks, runs } = commitCheckResult;
-    priorChecks.rememberWorkflows(facts.head, checks);
+    priorChecks.rememberWorkflows(facts, checks);
     view.checks = checks;
     view.runs = runs;
     view.buckets = partitionChecks(checks, {
@@ -626,24 +625,45 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
 
   /**
    * @param {ObservationView} view
+   * @param {import("./verdict-render.mjs").SettledOutcome} outcome
+   * @param {number} [staleCap]
+   * @returns {{ done: true, result: WatchResult }}
+   */
+  function settleOutcome(view, outcome, staleCap) {
+    const fields = verdictFields(view, outcome);
+    if (once && options.json && view.facts.state === "OPEN" && staleCap !== undefined) {
+      fields.staleCheckTimeoutSeconds = staleCap;
+    }
+    return { done: true, result: { fields, text: render(fields, view) } };
+  }
+
+  /**
+   * @param {ObservationView} view
    * @param {ReadinessOutcome} outcome
    * @returns {{ done: true, result: WatchResult } | { done: false, wake: number }}
    */
   function finalizeOutcome(view, outcome) {
-    if (outcome.kind === "waiting" && (once || timedOut())) {
-      const still = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
-      return finalizeOutcome(view, still);
-    }
     if (outcome.kind !== "waiting") {
-      /** @type {VerdictFields} */
-      const fields = verdictFields(view, outcome);
-      return { done: true, result: { fields, text: render(fields, view) } };
+      return settleOutcome(view, outcome);
+    }
+    const firstSeen = headFirstSeenAt.get(view.facts.head) ?? elapsed();
+    const staleCap = outcome.staleCheckTimeoutSeconds;
+    const selectedStaleDeadline = checkOnly && staleCap !== undefined ? firstSeen + staleCap : Infinity;
+    if (once || timedOut()) {
+      const why = once ? "not ready" : `timed out after ${timeout} s`;
+      return settleOutcome(view, stillWaiting(outcome.waiting, why), staleCap);
+    }
+    if (staleCap !== undefined && elapsed() >= selectedStaleDeadline) {
+      return settleOutcome(view, {
+        kind: "unknown",
+        exitCode: EXIT.unknown,
+        reason: `timed out after ${staleCap} s; waiting for: ${outcome.waiting.join("; ")}`,
+      });
     }
     lastWaiting = { view, waiting: outcome.waiting };
     logProgress(`waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`);
-    let wake = nextPollAt(elapsed(), interval);
+    let wake = Math.min(nextPollAt(elapsed(), interval), selectedStaleDeadline);
     if (outcome.onlyTimedWaits === true) {
-      const firstSeen = headFirstSeenAt.get(view.facts.head) ?? elapsed();
       const deadlines = (view.reviewers ?? [])
         .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
         .map((reviewer) => firstSeen + (reviewer.timeoutSeconds ?? 0));

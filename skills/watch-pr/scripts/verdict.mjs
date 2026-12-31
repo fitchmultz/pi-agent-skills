@@ -44,7 +44,12 @@ export {
  * @typedef {import("./verdict-render.mjs").BlockPart} BlockPart
  * @typedef {import("./verdict-render.mjs").VerdictMerge} VerdictMerge
  * @typedef {import("./verdict-render.mjs").VerdictFields} VerdictFields
- * @typedef {{ kind: "waiting", waiting: string[], onlyTimedWaits?: boolean | undefined }} WaitingOutcome
+ * @typedef {{
+ *   kind: "waiting",
+ *   waiting: string[],
+ *   onlyTimedWaits?: boolean | undefined,
+ *   staleCheckTimeoutSeconds?: number | undefined,
+ * }} WaitingOutcome
  * @typedef {SettledOutcome | WaitingOutcome} ReadinessOutcome
  */
 
@@ -341,6 +346,27 @@ function isOnlyTimedWaits({
 }
 
 /**
+ * @param {readonly ReviewerState[]} pending
+ * @param {readonly string[]} missing
+ * @param {(check: { name: string, workflow: string | null }) => ReviewerState[]} matchingReviewers
+ */
+function staleReviewerTimeout(pending, missing, matchingReviewers) {
+  if (
+    pending.length === 0 ||
+    pending.some((reviewer) => reviewer.staleHead === undefined) ||
+    missing.some(
+      (name) =>
+        !matchingReviewers({ name, workflow: null }).some(
+          (reviewer) => reviewer.state === "pending" && reviewer.staleHead !== undefined,
+        ),
+    )
+  ) {
+    return;
+  }
+  return Math.max(...pending.map((reviewer) => reviewer.timeoutSeconds ?? 0));
+}
+
+/**
  * @param {PrFacts} facts
  * @param {CheckBuckets} buckets
  * @param {ExpectedChecks} expected
@@ -379,8 +405,9 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
   if (mergeabilityUnknown) {
     waiting.push("GitHub is still computing mergeability");
   }
+  const pendingReviewers = reviewers.filter((reviewer) => reviewer.state === "pending");
   if (!facts.isDraft) {
-    waiting.push(...reviewers.filter((reviewer) => reviewer.state === "pending").map((r) => `${r.name}: ${r.text}`));
+    waiting.push(...pendingReviewers.map((r) => `${r.name}: ${r.text}`));
   }
   if (facts.mergeQueue !== null) {
     const pos = facts.mergeQueue.position !== null ? `#${facts.mergeQueue.position}, ` : "";
@@ -390,19 +417,24 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
   if (waiting.length === 0) {
     return null;
   }
+  const onlyTimedWaits = isOnlyTimedWaits({
+    facts,
+    expected,
+    reviewers,
+    activeMissingRequired,
+    matchingReviewers,
+    uncappedCheck,
+    mergeabilityUnknown,
+    requiredChecksOnly,
+  });
   return {
     kind: "waiting",
     waiting,
-    onlyTimedWaits: isOnlyTimedWaits({
-      facts,
-      expected,
-      reviewers,
-      activeMissingRequired,
-      matchingReviewers,
-      uncappedCheck,
-      mergeabilityUnknown,
-      requiredChecksOnly,
-    }),
+    onlyTimedWaits,
+    staleCheckTimeoutSeconds:
+      onlyTimedWaits && pending === 0
+        ? staleReviewerTimeout(pendingReviewers, activeMissingRequired, matchingReviewers)
+        : undefined,
   };
 }
 
