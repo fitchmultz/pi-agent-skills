@@ -3,6 +3,7 @@
 // short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
 
 import {
+  MAX_AUTH_FAILURES,
   MAX_QUERY_FAILURES,
   QueryError,
   createProgressLogger,
@@ -533,9 +534,10 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    * @param {number} exitCode
    * @param {string} reason
    * @param {boolean} [nonRetryable]
+   * @param {{ attemptLimit: number } | { notBeforeMs: number }} [queryRetry]
    * @returns {WatchResult}
    */
-  function queryBlocked(exitCode, reason, nonRetryable = false) {
+  function queryBlocked(exitCode, reason, nonRetryable = false, queryRetry) {
     const envHost = (env["GH_HOST"] ?? "").trim();
     const host = pr.host ?? (envHost.length > 0 ? envHost : "github.com");
     const url = `https://${host}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -549,6 +551,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
         pr: url,
         githubCli: { executable, source },
         ...(exitCode === EXIT.queryFailed && nonRetryable ? { retryable: false } : {}),
+        ...(once && options.json && queryRetry !== undefined ? { queryRetry } : {}),
         ...(exitCode === EXIT.queryFailed && options.json ? queueEvidence : undefined),
       },
       text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
@@ -639,7 +642,11 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
       openView.reviewers = view.reviewers;
     }
-    const readinessOptions = { firstLook: !once && !seen.has(view.facts.head), staleChecks };
+    const readinessOptions = {
+      firstLook: !once && !seen.has(view.facts.head),
+      reportFirstLook: once,
+      staleChecks,
+    };
     const outcome = assessReadiness(openView, readinessOptions);
     const elapsedOnHead = elapsedAfterReviewerDeadline(outcome);
     if (context === undefined || elapsedOnHead === null) {
@@ -816,7 +823,8 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       return { done: true, result: queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${description}`) };
     }
     if (decision.action === "abort") {
-      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message) };
+      const retry = decision.retryAtMs === undefined ? undefined : { notBeforeMs: decision.retryAtMs };
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, false, retry) };
     }
     lastQueryError = description;
     const waitSeconds = Math.max(0, shared.notBefore - now);
@@ -837,7 +845,10 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
-      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, !error.retryable) };
+      const retry = error.retryable
+        ? { attemptLimit: error.authError ? MAX_AUTH_FAILURES : MAX_QUERY_FAILURES }
+        : undefined;
+      return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, !error.retryable, retry) };
     }
     log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
     lastQueryError = `GitHub query failed: ${error.message}`;

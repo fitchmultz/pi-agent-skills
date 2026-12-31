@@ -16,7 +16,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  * @typedef {{ kind: "merged", exitCode: number }
  *   | { kind: "ready", exitCode: number }
  *   | { kind: "blocked", exitCode: number, reason: string }
- *   | { kind: "unknown", exitCode: number, reason: string }} SettledOutcome
+ *   | { kind: "unknown", exitCode: number, reason: string, needsInitialCheckRecheck?: true }} SettledOutcome
  * @typedef {{ items: string[], before: string[], more: string }} BlockPart
  * @typedef {"ejected" | "unmergeable"} MergeQueueFailure
  * @typedef {{

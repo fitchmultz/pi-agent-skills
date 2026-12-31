@@ -48,6 +48,7 @@ export { QueryError, RULESETS_PLAN_LIMIT, formatRateLimit, rateLimitOf, samlSsoO
  *   kind: "queryFailed" | "timeout",
  *   description: string,
  *   message: string,
+ *   retryAtMs?: number,
  * } | {
  *   action: "wait",
  *   description: string,
@@ -67,6 +68,7 @@ export { QueryError, RULESETS_PLAN_LIMIT, formatRateLimit, rateLimitOf, samlSsoO
 
 /** Consecutive failed polls before a watcher gives up. */
 export const MAX_QUERY_FAILURES = 5;
+export const MAX_AUTH_FAILURES = 2;
 const MIN_INTERVAL_SECONDS = 10;
 export const POLL_INTERVAL_HELP = `fixed seconds between polls (minimum ${MIN_INTERVAL_SECONDS}); default: 15s for 3 min, 30s until 10 min, then 60s`;
 /**
@@ -340,8 +342,18 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
      */
     onRateLimit(rateLimit, { once = false, timedOut = false, timeout = 0, overlapping = false } = {}) {
       const description = formatRateLimit(rateLimit);
+      const nowMs = now();
+      const untilReset = (rateLimit.notBefore - nowMs) / 1000;
+      const fallback = overlapping ? 0 : interval;
+      let waitSeconds = untilReset > 0 ? untilReset : fallback;
       if (once) {
-        return { action: "abort", kind: "queryFailed", description, message: `GitHub query failed: ${description}` };
+        return {
+          action: "abort",
+          kind: "queryFailed",
+          description,
+          message: `GitHub query failed: ${description}`,
+          retryAtMs: nowMs + waitSeconds * 1000,
+        };
       }
       if (timedOut) {
         return {
@@ -354,9 +366,6 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
       if (!overlapping) {
         secondaryInBatch = false;
       }
-      const untilReset = (rateLimit.notBefore - now()) / 1000;
-      const fallback = overlapping ? 0 : interval;
-      let waitSeconds = untilReset > 0 ? untilReset : fallback;
       if (rateLimit.kind === "secondary") {
         // Count and double once per retry batch; remember its longest secondary wait for the next batch.
         if (!secondaryInBatch) {
@@ -386,11 +395,11 @@ export function createRateLimitBackoff({ interval = 60, maxFailures = MAX_QUERY_
     onFailure(error, { once = false, timedOut = false, timeout = 0 } = {}) {
       if (error.authError) {
         authFailures++;
-        const gaveUp = !error.retryable || once || authFailures > 1;
+        const gaveUp = !error.retryable || once || authFailures >= MAX_AUTH_FAILURES;
         if (gaveUp || timedOut) {
           return abortDecision(gaveUp, timeout, error.message, "GitHub query failed");
         }
-        return { action: "retry", failures: authFailures, maxFailures: 1, authRetry: true };
+        return { action: "retry", failures: authFailures, maxFailures: MAX_AUTH_FAILURES - 1, authRetry: true };
       }
       failures++;
       const gaveUp = !error.retryable || once || failures >= maxFailures;

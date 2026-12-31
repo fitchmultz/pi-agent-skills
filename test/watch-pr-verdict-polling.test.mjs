@@ -83,12 +83,14 @@ nodeTest("query failure JSON marks a missing GitHub CLI but not a retryable 502"
       assert.equal(fields["exitCode"], 7);
       assert.equal(fields["pr"], open().url);
       assert.equal(fields["retryable"], false);
+      assert.equal(fields["queryRetry"], undefined);
       assert.equal("head" in fields, false);
       assert.match(String(fields["verdict"]), /^BLOCKED: GitHub query failed: cannot run GitHub CLI/);
     }
     assert.equal(transient["exitCode"], 7);
     assert.equal(transient["pr"], secondUrl);
     assert.equal("retryable" in transient, false);
+    assert.deepEqual(transient["queryRetry"], mode.length === 0 ? undefined : { attemptLimit: 5 });
     assert.match(String(transient["verdict"]), /502: Bad Gateway/);
     assert.equal(multi.calls.length, mode.length === 0 ? 5 : 1);
   }
@@ -279,6 +281,13 @@ nodeTest("an explained merge block or another unknown is not rechecked", async (
   assert.equal(absent.code, 9, absent.out);
   assert.match(verdict(absent)[0], /^UNKNOWN: no checks on this commit/);
   assert.deepEqual(absent.sleeps, [15_000], "only the ordinary wait for checks to register");
+  const once = { args: ["--once", "--json"], config: null };
+  const snapshot = await watch([{ pullRequest: blocked }], once);
+  assert.equal(snapshot.code, 9);
+  assert.equal(parseObject(snapshot.out)["needsInitialCheckRecheck"], true);
+  const knownFailure = await watch([{ pullRequest: blocked, checkRuns: [check("CI", "failure")] }], once);
+  assert.equal(knownFailure.code, 4);
+  assert.equal(parseObject(knownFailure.out)["needsInitialCheckRecheck"], undefined);
 });
 
 nodeTest("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
@@ -347,6 +356,7 @@ nodeTest("a REST primary rate limit on a later page waits without spending query
   const json = await watch([limited(reset)], { args: ["--once", "--json"] });
   assert.equal(json.code, 7);
   assert.equal("retryable" in parseObject(json.out), false);
+  assert.deepEqual(parseObject(json.out)["queryRetry"], { notBeforeMs: reset * 1000 });
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
   const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });
