@@ -149,23 +149,33 @@ await test("the active finding is accepted only with an exact waiver entry", asy
 
 await test("lock discovery handles nested paths and audits only populated, current locks", async (t) => {
   const file = "sub dir/script name.py";
-  for (const { name, stale, version, auditStatus, expected, diagnostic } of [
+  for (const { name, lock, auditResult, expected, diagnostic } of [
     { name: "untracked dependency-free script", expected: 0, diagnostic: /sub dir\/script name\.py: packages = \[\]/u },
-    { name: "tracked stale lock fails offline", stale: true, expected: 2, diagnostic: /needs to be updated/u },
-    { name: "populated lock with a clean audit", version: pillowVersion, auditStatus: 0, expected: 0 },
-    { name: "an unwaived audit finding", version: pillowVersion, auditStatus: 1, expected: 2 },
+    {
+      name: "tracked stale lock fails offline",
+      lock: { stale: true },
+      expected: 2,
+      diagnostic: /needs to be updated/u,
+    },
+    {
+      name: "populated lock with a clean audit",
+      lock: { version: pillowVersion },
+      auditResult: { status: 0 },
+      expected: 0,
+    },
+    { name: "an unwaived audit finding", lock: { version: pillowVersion }, auditResult: { status: 1 }, expected: 2 },
   ]) {
     await t.test(name, () => {
       using dir = mkdtempDisposableSync(path.join(tmpdir(), "lock audit "));
       const cwd = dir.path;
       execFileSync("git", ["init", "-q"], { cwd });
-      writeLock(cwd, file, { version, stale });
-      if (stale === true) {
+      writeLock(cwd, file, lock);
+      if (lock?.stale === true) {
         execFileSync("git", ["add", `${file}.lock`], { cwd });
       }
-      const result = run(cwd, stale === true ? ["--offline"] : [], { status: auditStatus });
+      const result = run(cwd, lock?.stale === true ? ["--offline"] : [], auditResult);
       assert.equal(result.status, expected, result.stderr);
-      assert.equal(existsSync(path.join(cwd, "audit-ran")), auditStatus !== undefined);
+      assert.equal(existsSync(path.join(cwd, "audit-ran")), auditResult !== undefined);
       if (diagnostic !== undefined) {
         assert.match(result.stderr, diagnostic);
       }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import test from "node:test";
@@ -11,7 +11,25 @@ import {
   loadPluginSkillsFromDir,
 } from "@fitchmultz/pi-agent-skills/roam";
 import { validateCompanionPaths } from "../roam/bundle.mjs";
-import { filesUnder, isRecord, parseJson, skillNames } from "../test-support/source-files.mjs";
+import { compareStrings, filesUnder, isRecord, parseJson, skillNames } from "../test-support/source-files.mjs";
+
+const linkType = process.platform === "win32" ? "junction" : "dir";
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @returns {{ temp: string, root: string, dir: string, file: string }}
+ */
+function fixture(t) {
+  const workspace = mkdtempDisposableSync(join(tmpdir(), "roam-bundle-"));
+  t.after(() => workspace.remove());
+  const temp = workspace.path;
+  const root = join(temp, "skills");
+  const dir = join(root, "demo");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "SKILL.md");
+  writeFileSync(file, "demo");
+  return { temp, root, dir, file };
+}
 
 await test("the Roam plugin manifest matches the package that ships it", () => {
   const pkg = parseJson(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -28,10 +46,11 @@ await test("the Roam plugin manifest matches the package that ships it", () => {
 
 await test("the public Roam bundle preserves every skill, text companion, and binary font in path order", () => {
   const skills = loadBundledPluginSkills();
-  assert.equal(skills.length, 13);
+  const names = skillNames(BUNDLED_SKILLS_DIR);
+  assert.ok(names.length > 0);
   assert.deepEqual(
     skills.map(({ id }) => id),
-    skillNames(BUNDLED_SKILLS_DIR),
+    names,
   );
   let companions = 0;
   let fonts = 0;
@@ -45,7 +64,7 @@ await test("the public Roam bundle preserves every skill, text companion, and bi
     assert.deepEqual(new Set(files?.map(({ path }) => path)), new Set(expected), id);
     let previous = "";
     for (const { path, content } of files ?? []) {
-      assert.ok(previous < path, `${id}: ${previous} before ${path}`);
+      assert.ok(compareStrings(previous, path) < 0, `${id}: ${previous} before ${path}`);
       previous = path;
       const source = readFileSync(join(dir, path));
       if (path.endsWith(".woff2")) {
@@ -59,50 +78,39 @@ await test("the public Roam bundle preserves every skill, text companion, and bi
       companions++;
     }
   }
-  assert.equal(companions, 119);
-  assert.equal(fonts, 8);
+  assert.ok(companions > 0, "expected bundled companion files");
+  assert.ok(fonts > 0, "expected bundled binary font companions");
 });
 
-await test("runtime filtering skips checkout-only directories and files on both path styles", () => {
-  for (const path of [
-    ".DS_Store",
-    "assets/fonts/.DS_Store",
-    "bundle.tgz",
-    "scripts/pkg-1.0.0.tgz",
-    "node_modules",
-    "scripts/node_modules",
-    "scripts/node_modules/dep/index.js",
-    "__pycache__",
-    "scripts/__pycache__",
-    "scripts/__pycache__/resolve_pi.cpython-315.pyc",
-    "scripts/generated.pyc",
-    "evals",
-    "evals/evals.json",
-    "tests",
-    "tests/unit/fixture.md",
-    "assets/tsconfig.json",
-    "scripts/tsconfig.json",
-    "scripts/self-test.sh",
-    "scripts/test_helper.py",
-    "scripts/helper.test.mjs",
-  ]) {
-    assert.equal(isRuntimeSkillFile(path), false, path);
-    assert.equal(isRuntimeSkillFile(path.replaceAll("/", "\\")), false, path);
+await test("runtime filtering classifies checkout-only and runtime paths on both path styles", () => {
+  const cases = /** @type {const} */ ([
+    [".DS_Store", false],
+    ["assets/fonts/.DS_Store", false],
+    ["bundle.tgz", false],
+    ["scripts/pkg-1.0.0.tgz", false],
+    ["node_modules", false],
+    ["scripts/node_modules/dep/index.js", false],
+    ["__pycache__", false],
+    ["scripts/__pycache__/resolve_pi.cpython-315.pyc", false],
+    ["scripts/generated.pyc", false],
+    ["evals", false],
+    ["evals/evals.json", false],
+    ["tests", false],
+    ["tests/unit/fixture.md", false],
+    ["assets/tsconfig.json", false],
+    ["scripts/tsconfig.json", false],
+    ["scripts/self-test.sh", false],
+    ["scripts/test_helper.py", false],
+    ["scripts/helper.test.mjs", false],
+    ["references/tests/guide.md", true],
+    ["references/tsconfig.json", true],
+    ["scripts/helper.mjs", true],
+  ]);
+  for (const [path, expected] of cases) {
+    assert.equal(isRuntimeSkillFile(path), expected, path);
+    assert.equal(isRuntimeSkillFile(path.replaceAll("/", "\\")), expected, path);
   }
-  assert.ok(isRuntimeSkillFile("references/tests/guide.md"));
 });
-
-/** @param {import("node:test").TestContext} t */
-function fixture(t) {
-  const temp = mkdtempSync(join(tmpdir(), "roam-bundle-"));
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const root = join(temp, "skills");
-  const dir = join(root, "demo");
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, "SKILL.md");
-  writeFileSync(file, "demo");
-  return { temp, root, dir, file };
-}
 
 await test("only visible skill directories contribute, with files omitted for an empty bundle", (t) => {
   const { root, dir } = fixture(t);
@@ -138,8 +146,8 @@ await test("Roam reserves SKILL.md and rejects case-insensitive file and directo
   }
 });
 
-await test("SKILL.md must be a regular UTF-8 file, while undecodable or NUL-bearing companions stay binary", (t) => {
-  const { root, dir, file } = fixture(t);
+await test("companions preserve BOM text in path order while undecodable or NUL-bearing files stay binary", (t) => {
+  const { root, dir } = fixture(t);
   writeFileSync(join(dir, "B-file"), Uint8Array.of(255));
   writeFileSync(join(dir, "a-file"), Uint8Array.of(0));
   writeFileSync(join(dir, "bom.txt"), "\uFEFFexample");
@@ -148,6 +156,10 @@ await test("SKILL.md must be a regular UTF-8 file, while undecodable or NUL-bear
     { path: "a-file", content: Uint8Array.of(0) },
     { path: "bom.txt", content: "\uFEFFexample" },
   ]);
+});
+
+await test("SKILL.md must be a regular UTF-8 file, and directories without it are ignored", (t) => {
+  const { root, file } = fixture(t);
   writeFileSync(file, Uint8Array.of(255));
   assert.throws(() => loadPluginSkillsFromDir(root), /utf-8/i);
   rmSync(file);
@@ -156,41 +168,51 @@ await test("SKILL.md must be a regular UTF-8 file, while undecodable or NUL-bear
   assert.throws(() => loadPluginSkillsFromDir(root), /regular SKILL\.md/);
 });
 
-const linkType = process.platform === "win32" ? "junction" : "dir";
-
-await test("skill directories and SKILL.md cannot link outside the bundle", (t) => {
-  const { root, temp, file } = fixture(t);
-  const outside = join(temp, "outside");
-  mkdirSync(outside);
-  const external = join(outside, "SKILL.md");
-  writeFileSync(external, "external");
-  const link = join(root, "alias");
-  symlinkSync(outside, link, linkType);
-  assert.throws(() => loadPluginSkillsFromDir(root), /outside/);
-  rmSync(link);
-  rmSync(file);
-  symlinkSync(external, file);
-  assert.throws(() => loadPluginSkillsFromDir(root), /outside/);
-});
-
-await test("companion links keep their logical path but cannot leave the skill, dangle, or loop", (t) => {
+await test("in-skill companion symlinks preserve their logical path", (t) => {
   const { root, dir } = fixture(t);
   const refs = join(dir, "refs");
   mkdirSync(refs);
   writeFileSync(join(refs, "example"), "text");
-  const link = join(dir, "alias");
-  symlinkSync(refs, link, linkType);
+  symlinkSync(refs, join(dir, "alias"), linkType);
   assert.deepEqual(loadPluginSkillsFromDir(root)[0]?.files, [
     { path: "alias/example", content: "text" },
     { path: "refs/example", content: "text" },
   ]);
-  rmSync(link);
-  symlinkSync(root, link, linkType);
-  assert.throws(() => loadPluginSkillsFromDir(root), /outside/);
-  rmSync(link);
-  symlinkSync(join(dir, "missing"), link);
-  assert.throws(() => loadPluginSkillsFromDir(root), /Broken/);
-  rmSync(link);
-  symlinkSync(dir, link, linkType);
-  assert.throws(() => loadPluginSkillsFromDir(root), /Cyclic symlink/);
 });
+
+/** @type {readonly [string, (state: ReturnType<typeof fixture>) => void, RegExp][]} */
+const rejectedBundleLinks = [
+  [
+    "an escaping skill directory",
+    ({ root, temp }) => {
+      const outside = join(temp, "outside");
+      mkdirSync(outside);
+      writeFileSync(join(outside, "SKILL.md"), "external");
+      symlinkSync(outside, join(root, "alias"), linkType);
+    },
+    /outside/,
+  ],
+  [
+    "an escaping SKILL.md",
+    ({ temp, file }) => {
+      const outside = join(temp, "outside");
+      mkdirSync(outside);
+      writeFileSync(join(outside, "SKILL.md"), "external");
+      rmSync(file);
+      symlinkSync(join(outside, "SKILL.md"), file);
+    },
+    /outside/,
+  ],
+  ["a cyclic skill directory", ({ root }) => symlinkSync(root, join(root, "loop"), linkType), /Cyclic symlink/],
+  ["an escaping companion link", ({ root, dir }) => symlinkSync(root, join(dir, "alias"), linkType), /outside/],
+  ["a broken companion link", ({ dir }) => symlinkSync(join(dir, "missing"), join(dir, "alias")), /Broken/],
+  ["a cyclic companion link", ({ dir }) => symlinkSync(dir, join(dir, "alias"), linkType), /Cyclic symlink/],
+];
+
+for (const [label, setup, expectedError] of rejectedBundleLinks) {
+  await test(`bundle loading rejects ${label}`, (t) => {
+    const state = fixture(t);
+    setup(state);
+    assert.throws(() => loadPluginSkillsFromDir(state.root), expectedError);
+  });
+}

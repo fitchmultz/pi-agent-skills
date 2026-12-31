@@ -259,7 +259,7 @@ for (const { name, metadata, stopped } of [
       child.kill("SIGKILL");
       await closed;
     });
-    assert.notEqual(child.pid, undefined);
+    assert.ok(child.pid !== undefined);
     writeFileSync(join(dir, "terminal.json"), JSON.stringify({ pid: child.pid, ...metadata }));
     const result = runVfr(["terminal-stop", dir]);
     assert.equal(result.status, stopped ? 0 : 2, result.stderr);

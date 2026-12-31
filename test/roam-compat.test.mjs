@@ -367,7 +367,9 @@ async function exercisePlugin(t) {
 function checkMaterialized(uploads) {
   /** @type {Map<string, string>} */
   const paths = new Map();
-  const filesOnDisk = readdirSync(uploads, { recursive: true }).filter((path) => basename(path) === "SKILL.md");
+  const filesOnDisk = readdirSync(uploads, { recursive: true, encoding: "utf8" }).filter(
+    (path) => basename(path) === "SKILL.md",
+  );
   for (const { id, files } of bundle) {
     const matches = filesOnDisk.filter((path) => basename(dirname(path)) === id);
     assert.equal(matches.length, 1, id);
