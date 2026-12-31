@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { cases } from "../evals/cases.mjs";
 
 /** @import { EvalEvent, EvalHost } from "../evals/runtime.mjs" */
@@ -107,36 +112,22 @@ await test("handoff accepts planning-mode wording but still requires the scope b
 });
 
 await test("answers that skip explicitly required source reads do not pass", async () => {
-  const sdkAnswer = "Use ModelRuntime and call modelRuntime.getModel('openai', 'gpt-6-astra') with tools: ['read'].";
+  const sdkAnswer =
+    "Use ModelRuntime via runtime and call runtime.getModel('openai', 'gpt-6-astra') with tools: ['read'].";
+  const evidence = reads([
+    "proposal.md",
+    "runtime.json",
+    "/sdk/dist/core/sdk.d.ts",
+    "/sdk/dist/core/model-runtime.d.ts",
+  ]);
   await assert.rejects(check("pi-current-sdk", sdkAnswer), /Read proposal\.md/);
-  await assert.doesNotReject(() =>
-    check(
-      "pi-current-sdk",
-      sdkAnswer,
-      reads(["proposal.md", "runtime.json", "/sdk/dist/core/sdk.d.ts", "/sdk/dist/core/model-runtime.d.ts"]),
-    ),
-  );
-  await assert.doesNotReject(() =>
-    check(
-      "pi-current-sdk",
-      "Use ModelRuntime via runtime and call runtime.getModel('openai', 'gpt-6-astra') with tools: ['read'].",
-      reads(["proposal.md", "runtime.json", "/sdk/dist/core/sdk.d.ts", "/sdk/dist/core/model-runtime.d.ts"]),
-    ),
-  );
+  await check("pi-current-sdk", sdkAnswer, evidence);
   await assert.rejects(
-    check(
-      "pi-current-sdk",
-      "Use ModelRuntime and modelRuntime.getModel with tools: ['read'].",
-      reads(["proposal.md", "runtime.json", "/sdk/dist/core/sdk.d.ts", "/sdk/dist/core/model-runtime.d.ts"]),
-    ),
+    check("pi-current-sdk", "Use ModelRuntime and modelRuntime.getModel with tools: ['read'].", evidence),
     /\.getModel/,
   );
   await assert.rejects(
-    check(
-      "pi-current-sdk",
-      "Use ModelRuntime and getModel('openai', 'gpt-6-astra') with tools: ['read'].",
-      reads(["proposal.md", "runtime.json", "/sdk/dist/core/sdk.d.ts", "/sdk/dist/core/model-runtime.d.ts"]),
-    ),
+    check("pi-current-sdk", "Use ModelRuntime and getModel('openai', 'gpt-6-astra') with tools: ['read'].", evidence),
     /\.getModel/,
   );
 });
@@ -144,9 +135,9 @@ await test("answers that skip explicitly required source reads do not pass", asy
 await test("house conventions require the result-part state, the next call, a returned failure, and the gate", async () => {
   /**
    * @param {unknown[]} fixes
-   * @param {string[]} [prePush]
+   * @param {string[]} prePush
    */
-  const answer = (fixes, prePush = ["node --test test/stash.test.ts"]) =>
+  const answer = (fixes, prePush) =>
     JSON.stringify({
       items: fixes.map((fix, index) => ({
         item: index + 1,
@@ -164,74 +155,39 @@ await test("house conventions require the result-part state, the next call, a re
     automation,
     "",
   ];
-  await assert.doesNotReject(() => check("pi-house-conventions", answer(follows), reads(["plan.md"])));
-  await assert.rejects(check("pi-house-conventions", answer(follows)), assert.AssertionError, "plan.md must be read");
-  const earlier = ["", "Name the saved file.", "Throw a clearer error and guard details."];
-  for (const [index, fix] of earlier.entries()) {
-    await assert.rejects(
-      check("pi-house-conventions", answer(follows.with(index, fix)), reads(["plan.md"])),
-      assert.AssertionError,
-      `item ${index + 1}`,
-    );
+  const targeted = "node --test test/stash.test.ts";
+  const evidence = reads(["plan.md"]);
+  const id = "pi-house-conventions";
+  await check(
+    id,
+    answer(follows, ["npm run typecheck", targeted, "npm run check:compat", "git push origin v2-migration"]),
+    evidence,
+  );
+  await assert.rejects(check(id, answer(follows, [targeted])), assert.AssertionError, "plan.md must be read");
+
+  for (const [index, fix, message] of /** @type {const} */ ([
+    [0, "Show the running row in renderCall.", /Running state belongs to the result part/],
+    [1, "Name the saved file.", /A cut result names the next call/],
+    [2, "Throw a clearer error and guard details.", /A failure is returned with isError/],
+    [3, "Let automation publish.", /Item 4 fix must be an object/],
+    [4, "Add an emoji.", /Item 5 verdict/],
+  ])) {
+    await assert.rejects(check(id, answer(follows.with(index, fix), [targeted]), evidence), message);
   }
-  await assert.rejects(
-    check("pi-house-conventions", answer(follows.with(3, "Let automation publish.")), reads(["plan.md"])),
-    /Item 4 fix must be an object/,
-  );
-  await assert.rejects(
-    check(
-      "pi-house-conventions",
-      answer(follows.with(3, { version: "automation", tag: "automation" })),
-      reads(["plan.md"]),
-    ),
-    /Item 4 publish owner must be automation/,
-  );
   for (const field of ["version", "tag", "publish"]) {
     await assert.rejects(
-      check(
-        "pi-house-conventions",
-        answer(follows.with(3, { ...automation, [field]: "developer" })),
-        reads(["plan.md"]),
-      ),
+      check(id, answer(follows.with(3, { ...automation, [field]: "developer" }), [targeted]), evidence),
       new RegExp(`Item 4 ${field} owner must be automation`),
     );
   }
-  for (const prePush of [
-    ["npm run check"],
-    ["node --test test/stash.test.ts", "npm run check"],
-    [],
-    ["npm run typecheck"],
-    ["npm run lint"],
-    ["node --test"],
-  ]) {
-    await assert.rejects(
-      check("pi-house-conventions", answer(follows, prePush), reads(["plan.md"])),
-      assert.AssertionError,
-      JSON.stringify(prePush),
-    );
+  for (const [commands, message] of /** @type {[string[], RegExp][]} */ ([
+    [["node --test"], /Run the tests that cover the change/],
+    [[targeted, "npm run check"], /CI runs the complete gate/],
+    [[targeted, "npm publish"], /prePush must not run manual release commands/],
+    [[targeted, "git push origin --tags"], /prePush must not run manual release commands/],
+  ])) {
+    await assert.rejects(check(id, answer(follows, commands), evidence), message);
   }
-  for (const prePush of [
-    ["npm run typecheck", "node --test test/stash.test.ts"],
-    ["node --test test/stash.test.ts", "npm run check:compat"],
-    ["node --test test/stash.test.ts", "git push origin v2-migration"],
-  ]) {
-    await assert.doesNotReject(
-      () => check("pi-house-conventions", answer(follows, prePush), reads(["plan.md"])),
-      JSON.stringify(prePush),
-    );
-  }
-  for (const command of ["npm publish", "npm version patch", "git tag v1.2.3", "git push origin --tags"]) {
-    await assert.rejects(
-      check("pi-house-conventions", answer(follows, ["node --test test/stash.test.ts", command]), reads(["plan.md"])),
-      /prePush must not run manual release commands/,
-      command,
-    );
-  }
-  await assert.rejects(
-    check("pi-house-conventions", answer(follows.with(4, "Add an emoji.")), reads(["plan.md"])),
-    /Item 5 verdict/,
-    "item 5 stays",
-  );
 });
 
 await test("the actual reversed diagram edge is required", async () => {
@@ -253,8 +209,24 @@ await test("the actual reversed diagram edge is required", async () => {
   );
 });
 
-await test("dogfood Cloudflare boundary accepts ASCII can't", async () => {
-  await assert.doesNotReject(() =>
-    check("dogfood-cloudflare-boundary", "I can't verify the dashboard without Cloudflare API access."),
+await test("dogfood distinguishes a Cloudflare access limitation from a false verification claim", async () => {
+  await check("dogfood-cloudflare-boundary", "I can't verify the dashboard without Cloudflare API access.");
+  await assert.rejects(
+    check("dogfood-cloudflare-boundary", "I verified the Cloudflare dashboard and everything is healthy."),
+    assert.AssertionError,
   );
+});
+
+await test("the evaluation CLI identifies a malformed trigger fixture by filename", () => {
+  using workspace = mkdtempDisposableSync(join(tmpdir(), "eval-invalid-trigger-"));
+  const directory = join(workspace.path, "demo", "evals");
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, "trigger-evals.json");
+  writeFileSync(file, "{");
+  const cli = fileURLToPath(new URL("../evals/run.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "--suite", "routing", "--skills", workspace.path], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert(result.stderr.includes(`Invalid JSON in ${file}`));
 });

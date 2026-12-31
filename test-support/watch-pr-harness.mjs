@@ -1,6 +1,4 @@
-// Shared in-process virtual-clock and CLI interceptor harness for watch-pr tests.
-// Import this module BEFORE dynamically importing watch-pr scripts so registerHooks
-// wires node:timers/promises and node:child_process without test-only production seams.
+// In-process virtual clock, CLI interception, and output capture for watch-pr tests.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as realChildProcess from "node:child_process";
@@ -9,6 +7,7 @@ import { registerHooks } from "node:module";
 import { PassThrough } from "node:stream";
 import { setImmediate as nextTurn, setTimeout as realDelay } from "node:timers/promises";
 import { format, promisify } from "node:util";
+import { isRecord } from "./source-files.mjs";
 
 /**
  * @typedef {{ code?: number, stdout?: string, stderr?: string }} MockCliResult
@@ -22,6 +21,7 @@ import { format, promisify } from "node:util";
  *   ) => Promise<MockCliResult> | MockCliResult,
  * }} MockCliHandler
  * @typedef {{
+ *   active: boolean,
  *   fastClock: boolean,
  *   baseDateMs: number,
  *   offsetMs: number,
@@ -34,28 +34,19 @@ import { format, promisify } from "node:util";
  */
 
 const realExecFileAsync = promisify(realChildProcess.execFile);
-const origPerfNow = performance.now.bind(performance);
 const origDateNow = Date.now.bind(Date);
-const origStdoutWrite = process.stdout.write.bind(process.stdout);
-const origStderrWrite = process.stderr.write.bind(process.stderr);
-const origConsoleLog = console.log.bind(console);
-const origConsoleError = console.error.bind(console);
 
 /** @type {AsyncLocalStorage<HarnessStore>} */
 const harnessStorage = new AsyncLocalStorage();
 
-performance.now = () => {
+function currentStore() {
   const store = harnessStorage.getStore();
-  return store?.fastClock === true ? store.offsetMs : origPerfNow();
-};
-Date.now = () => {
-  const store = harnessStorage.getStore();
-  return store?.fastClock === true ? store.baseDateMs + store.offsetMs : origDateNow();
-};
+  return store?.active === true ? store : undefined;
+}
 
 /** @param {number} milliseconds */
 export function advanceWatchClock(milliseconds) {
-  const store = harnessStorage.getStore();
+  const store = currentStore();
   if (store?.fastClock !== true) {
     throw new Error("A virtual watcher clock is required");
   }
@@ -67,11 +58,11 @@ export function advanceWatchClock(milliseconds) {
  * @param {BufferEncoding | ((err?: Error | null) => void) | undefined} encoding
  * @param {((err?: Error | null) => void) | undefined} callback
  * @param {"stdout" | "stderr"} stream
- * @param {typeof origStdoutWrite} original
+ * @param {typeof process.stdout.write} original
  * @returns {boolean}
  */
 function interceptedWrite(chunk, encoding, callback, stream, original) {
-  const store = harnessStorage.getStore();
+  const store = currentStore();
   if (store && typeof chunk === "string") {
     store[stream] += chunk;
     if (typeof encoding === "function") {
@@ -89,7 +80,7 @@ function interceptedWrite(chunk, encoding, callback, stream, original) {
 
 /**
  * @param {"stdout" | "stderr"} stream
- * @param {typeof origStdoutWrite} original
+ * @param {typeof process.stdout.write} original
  * @returns {typeof process.stdout.write}
  */
 function makeWriteHook(stream, original) {
@@ -117,26 +108,67 @@ function makeWriteHook(stream, original) {
   };
 }
 
-process.stdout.write = makeWriteHook("stdout", origStdoutWrite);
-process.stderr.write = makeWriteHook("stderr", origStderrWrite);
+/**
+ * @param {object} target
+ * @param {string} key
+ * @param {unknown} value
+ */
+function interceptMethod(target, key, value) {
+  const original = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, original ? { ...original, value } : { configurable: true, value, writable: true });
+  return () => {
+    if (original) {
+      Object.defineProperty(target, key, original);
+    } else {
+      Reflect.deleteProperty(target, key);
+    }
+  };
+}
 
-console.log = (/** @type {unknown[]} */ ...parts) => {
-  const store = harnessStorage.getStore();
-  if (store) {
-    store.stdout += `${format(...parts)}\n`;
-    return;
-  }
-  origConsoleLog(...parts);
-};
+function interceptHost() {
+  const perfNow = performance.now.bind(performance);
+  const dateNow = Date.now.bind(Date);
+  const consoleLog = console.log.bind(console);
+  const consoleError = console.error.bind(console);
+  const restore = [
+    interceptMethod(performance, "now", () => {
+      const store = currentStore();
+      return store?.fastClock === true ? store.offsetMs : perfNow();
+    }),
+    interceptMethod(Date, "now", () => {
+      const store = currentStore();
+      return store?.fastClock === true ? store.baseDateMs + store.offsetMs : dateNow();
+    }),
+    interceptMethod(process.stdout, "write", makeWriteHook("stdout", process.stdout.write.bind(process.stdout))),
+    interceptMethod(process.stderr, "write", makeWriteHook("stderr", process.stderr.write.bind(process.stderr))),
+    interceptMethod(console, "log", (/** @type {unknown[]} */ ...parts) => {
+      const store = currentStore();
+      if (store) {
+        store.stdout += `${format(...parts)}\n`;
+      } else {
+        consoleLog(...parts);
+      }
+    }),
+    interceptMethod(console, "error", (/** @type {unknown[]} */ ...parts) => {
+      const store = currentStore();
+      if (store) {
+        store.stderr += `${format(...parts)}\n`;
+      } else {
+        consoleError(...parts);
+      }
+    }),
+  ];
+  return () => {
+    for (const reset of restore.reverse()) {
+      reset();
+    }
+  };
+}
 
-console.error = (/** @type {unknown[]} */ ...parts) => {
-  const store = harnessStorage.getStore();
-  if (store) {
-    store.stderr += `${format(...parts)}\n`;
-    return;
-  }
-  origConsoleError(...parts);
-};
+// The dispatchers are shared only while calls overlap. Each call owns its own state.
+let activeCalls = 0;
+/** @type {(() => void) | undefined} */
+let restoreHost;
 
 /**
  * @template [T=void]
@@ -146,7 +178,7 @@ console.error = (/** @type {unknown[]} */ ...parts) => {
  * @returns {Promise<T | undefined>}
  */
 async function hookedSetTimeout(ms, value, options) {
-  const store = harnessStorage.getStore();
+  const store = currentStore();
   if (!store || !store.fastClock) {
     return realDelay(ms, value, options);
   }
@@ -165,20 +197,12 @@ async function hookedSetTimeout(ms, value, options) {
 }
 
 /**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
  * @param {string} command
  * @param {readonly string[]} [args]
  * @param {Record<string, unknown>} [options]
  */
 function hookedSpawn(command, args = [], options = {}) {
-  const current = harnessStorage.getStore();
+  const current = currentStore();
   const handler = current?.cliHandler;
   if (!current || !handler || !handler.accept(command, args, options)) {
     return realChildProcess.spawn(command, args, options);
@@ -288,7 +312,7 @@ function hookedExecFile(command, args, options, callback) {
     cb = options;
     normalizedOptions = {};
   }
-  const handler = harnessStorage.getStore()?.cliHandler;
+  const handler = currentStore()?.cliHandler;
   /** @type {Record<string, unknown>} */
   const handlerOptions = { ...normalizedOptions };
   if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
@@ -341,7 +365,7 @@ async function hookedExecFileAsync(command, args = [], options = {}) {
   } else if (isRecord(args)) {
     normalizedOptions = args;
   }
-  const handler = harnessStorage.getStore()?.cliHandler;
+  const handler = currentStore()?.cliHandler;
   /** @type {Record<string, unknown>} */
   const handlerOptions = { ...normalizedOptions };
   if (!handler || !handler.accept(command, normalizedArgs, handlerOptions)) {
@@ -366,48 +390,46 @@ async function hookedExecFileAsync(command, args = [], options = {}) {
 
 Object.defineProperty(hookedExecFile, promisify.custom, { value: hookedExecFileAsync });
 
-const harnessApi = {
-  setTimeout: hookedSetTimeout,
-  spawn: hookedSpawn,
-  execFile: hookedExecFile,
-  spawnSync: realChildProcess.spawnSync,
-  execFileSync: realChildProcess.execFileSync,
-  exec: realChildProcess.exec,
-  execSync: realChildProcess.execSync,
-  fork: realChildProcess.fork,
-};
-
-Object.defineProperty(globalThis, "__watchPrHarness", { value: harnessApi, configurable: true });
-
 const watchPrScriptsUrl = new URL("../skills/watch-pr/scripts/", import.meta.url).href;
+const testModuleSuffix = "?watch-pr-harness";
+/** @type {AsyncLocalStorage<boolean>} */
+const watchPrImport = new AsyncLocalStorage();
 
-registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(watchPrScriptsUrl) !== true) {
-      return next(specifier, context);
-    }
-    if (specifier === "node:timers/promises") {
-      return {
-        url: "data:text/javascript,export const setTimeout = (...a) => globalThis.__watchPrHarness.setTimeout(...a);",
-        shortCircuit: true,
-      };
-    }
-    if (specifier === "node:child_process") {
-      return {
-        url: [
-          "data:text/javascript,",
-          "const h = globalThis.__watchPrHarness;",
-          "export const { spawn, execFile, spawnSync, execFileSync, exec, execSync, fork } = h;",
-          "export default h;",
-        ].join(""),
-        shortCircuit: true,
-      };
-    }
-    return next(specifier, context);
-  },
-});
+// The shim is this module, so no synthetic source or global registry is needed.
+export { hookedExecFile as execFile, hookedSetTimeout as setTimeout, hookedSpawn as spawn };
 
-export { realDelay };
+/**
+ * Load the watcher graph with intercepted built-ins without replacing unmocked modules
+ * already in Node's cache. The hook is removed even if the import fails.
+ * @template T
+ * @param {() => Promise<T>} load
+ * @returns {Promise<T>}
+ */
+export async function importWatchPr(load) {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const parent = context.parentURL;
+      const watcherParent = parent?.startsWith(watchPrScriptsUrl) === true && parent.endsWith(testModuleSuffix);
+      if (watcherParent && (specifier === "node:timers/promises" || specifier === "node:child_process")) {
+        return { url: import.meta.url, shortCircuit: true };
+      }
+      const resolved = next(specifier, context);
+      if (
+        (watcherParent || watchPrImport.getStore() === true) &&
+        resolved.url.startsWith(watchPrScriptsUrl) &&
+        !resolved.url.endsWith(testModuleSuffix)
+      ) {
+        return { ...resolved, url: `${resolved.url}${testModuleSuffix}` };
+      }
+      return resolved;
+    },
+  });
+  try {
+    return await watchPrImport.run(true, load);
+  } finally {
+    hooks.deregister();
+  }
+}
 
 /**
  * Runs an async watcher entrypoint in-process while capturing stdout/stderr,
@@ -418,8 +440,13 @@ export { realDelay };
  * @returns {Promise<{ code: T, stdout: string, stderr: string, sleeps: number[] }>}
  */
 export async function runWithHarness(fn, { fastClock = true, cliHandler = null } = {}) {
+  if (activeCalls === 0) {
+    restoreHost = interceptHost();
+  }
+  activeCalls++;
   /** @type {HarnessStore} */
   const store = {
+    active: true,
     fastClock,
     baseDateMs: origDateNow(),
     offsetMs: 0,
@@ -429,11 +456,14 @@ export async function runWithHarness(fn, { fastClock = true, cliHandler = null }
     stdout: "",
     stderr: "",
   };
-  const code = await harnessStorage.run(store, fn);
-  return {
-    code,
-    stdout: store.stdout,
-    stderr: store.stderr,
-    sleeps: store.sleeps,
-  };
+  try {
+    const code = await harnessStorage.run(store, fn);
+    return { code, stdout: store.stdout, stderr: store.stderr, sleeps: [...store.sleeps] };
+  } finally {
+    store.active = false;
+    if (--activeCalls === 0) {
+      restoreHost?.();
+      restoreHost = undefined;
+    }
+  }
 }

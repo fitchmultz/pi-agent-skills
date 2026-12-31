@@ -1,112 +1,184 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-const script = path.resolve(import.meta.dirname, "../test-support/audit_pep723_locks.py");
-const python = execFileSync("uv", ["python", "find", ">=3.12"], { encoding: "utf8" }).trim();
+const audit = path.resolve(import.meta.dirname, "../test-support/audit_pep723_locks.py");
+const uv = execFileSync("sh", ["-c", "command -v uv"], { encoding: "utf8" }).trim();
+const uvEnv = { ...process.env, UV_OFFLINE: "1", UV_NO_CACHE: "1", UV_NO_PYTHON_DOWNLOADS: "1" };
+const python = execFileSync(uv, ["python", "find", ">=3.12"], { env: uvEnv, encoding: "utf8" }).trim();
+const video = "skills/dogfood/scripts/analyze-video.py";
+const advisory = { id: "CVE-2026-137940", aliases: [], fix_versions: [] };
+const pillowVersion = "13.0.0";
 
-/** @param {import("node:test").TestContext} t */
-function fixture(t) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "script audit "));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  execFileSync("git", ["init", "--quiet"], { cwd });
+/** @param {string} cwd @param {string} file @param {{ version?: string; stale?: boolean }} [options] */
+function writeLock(cwd, file, { version, stale = false } = {}) {
+  const script = path.join(cwd, file);
+  mkdirSync(path.dirname(script), { recursive: true });
+  writeFileSync(
+    script,
+    `# /// script\n# requires-python = "${stale ? ">=3.12.1" : ">=3.12"}"\n# dependencies = ${JSON.stringify(version === undefined ? [] : [`pillow==${version}`])}\n# ///\n`,
+  );
+  const packages =
+    version === undefined
+      ? ""
+      : `
+[manifest]
+requirements = [{ name = "pillow", specifier = "==${version}" }]
+
+[[package]]
+name = "pillow"
+version = "${version}"
+source = { registry = "https://pypi.org/simple" }
+`;
+  writeFileSync(`${script}.lock`, `version = 1\nrevision = 5\nrequires-python = ">=3.12"\n${packages}`);
+}
+
+/**
+ * Exercise the real offline UV export. Stub only the network-facing audit result.
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {{ status?: number; report?: unknown }} [auditResult]
+ */
+function run(cwd, args, { status, report } = {}) {
   writeFileSync(
     path.join(cwd, "uv"),
     `#!/bin/sh
 set -eu
 case "$1" in
-  export)
-    [ "$2" = --locked ] && [ "$6" = --output-file ] || exit 3
-    printf '%s\\n' "$LOCK" > "$7" ;;
+  export) exec "$REAL_UV" "$@" ;;
   tool)
-    [ "$6" = --strict ] && [ "$7" = --locked ] || exit 3
-    printf '%s\\n' "$REPORT"
-    exit "$STATUS" ;;
+    strict= locked= last=
+    for arg do
+      case "$arg" in
+        --strict) strict=1 ;;
+        --locked) locked=1 ;;
+      esac
+      last=$arg
+    done
+    [ "$strict$locked" = 11 ] && [ -s "$last/pylock.toml" ] || exit 3
+    touch audit-ran
+    printf '%s\\n' "$PIP_AUDIT_REPORT"
+    exit "$PIP_AUDIT_STATUS" ;;
   *) exit 3 ;;
 esac
 `,
     { mode: 0o755 },
   );
-  /** @param {string[]} args @param {Record<string, string>} env */
-  function run(args, env) {
-    return spawnSync(python, [script, ...args], {
-      cwd,
-      env: { ...process.env, PATH: `${cwd}${path.delimiter}${process.env["PATH"] ?? ""}`, ...env },
-      encoding: "utf8",
-    });
+  const result = spawnSync(python, [audit, ...args], {
+    cwd,
+    env: {
+      ...uvEnv,
+      PATH: `${cwd}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      REAL_UV: uv,
+      PIP_AUDIT_REPORT: JSON.stringify(report ?? {}),
+      PIP_AUDIT_STATUS: String(status ?? 3),
+    },
+    encoding: "utf8",
+  });
+  if (result.error !== undefined) {
+    throw result.error;
   }
-  return { cwd, run };
+  assert.equal(result.signal, null, result.stderr);
+  return result;
 }
 
-await test("the Pillow waiver only recognizes the one unfixed finding on its locked version", (t) => {
-  const { run } = fixture(t);
-  const blocker = { id: "CVE-2026-137940", aliases: [], fix_versions: [] };
-  const unrelated = { ...blocker, id: "CVE-2026-0000" };
-  /** @param {unknown[]} vulns @param {number} status @param {string} [version] */
-  function probe(vulns, status, version = "13.0.0") {
-    const result = run(["--probe-pillow"], {
-      LOCK: `[[packages]]\nname = "pillow"\nversion = "${version}"`,
-      REPORT: JSON.stringify({ dependencies: [{ name: "pillow", version, vulns }] }),
-      STATUS: String(status),
+await test("the Pillow probe distinguishes a clean audit, the active advisory, and failures", async (t) => {
+  const unrelated = { ...advisory, id: "PYSEC-2026-123" };
+  for (const { name, status, vulns, version = pillowVersion, expected } of [
+    { name: "clean audit lifts the waiver", status: 0, vulns: [], expected: 0 },
+    { name: "only the known unfixed CVE", status: 1, vulns: [advisory], expected: 42 },
+    {
+      name: "the same advisory under a GHSA alias",
+      status: 1,
+      vulns: [{ ...advisory, id: "GHSA-rr9w-vmjp-9cg9", aliases: [advisory.id] }],
+      expected: 42,
+    },
+    { name: "a different advisory", status: 1, vulns: [unrelated], expected: 2 },
+    { name: "an additional advisory", status: 1, vulns: [advisory, unrelated], expected: 2 },
+    { name: "an upgraded locked version", status: 1, vulns: [advisory], version: "13.0.1", expected: 2 },
+    { name: "a fix becomes available", status: 1, vulns: [{ ...advisory, fix_versions: ["13.0.1"] }], expected: 2 },
+    { name: "audit fails without findings", status: 1, vulns: [], expected: 2 },
+  ]) {
+    await t.test(name, () => {
+      using dir = mkdtempDisposableSync(path.join(tmpdir(), "pillow-probe-"));
+      writeLock(dir.path, video, { version });
+      const report = { dependencies: [{ name: "pillow", version, vulns }] };
+      const result = run(dir.path, ["--probe-pillow"], { status, report });
+      assert.equal(result.status, expected, result.stderr);
+      if (expected === 2) {
+        assert.match(result.stderr, /unexpected audit findings or tool failure/u);
+      }
     });
-    assert.equal(result.signal, null);
-    return result.status;
   }
-  assert.equal(probe([], 0), 0);
-  assert.equal(probe([blocker], 1), 42);
-  assert.equal(probe([{ ...blocker, id: "GHSA-rr9w-vmjp-9cg9", aliases: [blocker.id] }], 1), 42);
-  assert.equal(probe([blocker.id], 1), 2);
-  assert.equal(probe([unrelated], 1), 2);
-  assert.equal(probe([blocker, unrelated], 1), 2);
-  assert.equal(probe([blocker], 1, "13.0.1"), 2);
-  assert.equal(probe([{ ...blocker, fix_versions: ["13.0.1"] }], 1), 2);
-  assert.equal(probe([], 1), 2);
 });
 
-await test("accepting the active Pillow finding requires the matching lock waiver", (t) => {
-  const { cwd, run } = fixture(t);
-  const lock = "skills/dogfood/scripts/analyze-video.py.lock";
-  mkdirSync(path.join(cwd, path.dirname(lock)), { recursive: true });
-  writeFileSync(path.join(cwd, lock), "");
-  mkdirSync(path.join(cwd, ".fitchhub"));
+await test("the active finding is accepted only with an exact waiver entry", async (t) => {
   const waiver = {
     id: "pip-audit-pillow-cve-2026-137940",
     rule: "python/5.2-pip-audit-clean",
-    scope: lock,
+    scope: `${video}.lock`,
     decisionRef: "V19-PAS-12",
   };
-  const pillow = { name: "pillow", version: "13.0.0", vulns: [{ id: "CVE-2026-137940", fix_versions: [] }] };
-  /** @param {unknown[]} waivers */
-  function audit(waivers) {
-    writeFileSync(path.join(cwd, ".fitchhub/standards-record.json"), JSON.stringify({ waivers }));
-    return run([], {
-      LOCK: '[[packages]]\nname = "pillow"\nversion = "13.0.0"',
-      REPORT: JSON.stringify({ dependencies: [pillow] }),
-      STATUS: "1",
+  const nearMatches = [
+    { ...waiver, id: "older-pillow-finding" },
+    { ...waiver, rule: "python/unrelated-rule" },
+    { ...waiver, scope: "another.py.lock" },
+    { ...waiver, decisionRef: "older-decision" },
+  ];
+  for (const exactWaiver of [true, false]) {
+    await t.test(exactWaiver ? "exact entry among other waivers" : "only near matches", () => {
+      using dir = mkdtempDisposableSync(path.join(tmpdir(), "pillow-waiver-"));
+      const cwd = dir.path;
+      execFileSync("git", ["init", "-q"], { cwd });
+      writeLock(cwd, video, { version: pillowVersion });
+      mkdirSync(path.join(cwd, ".fitchhub"));
+      writeFileSync(
+        path.join(cwd, ".fitchhub/standards-record.json"),
+        JSON.stringify({ waivers: exactWaiver ? [...nearMatches, waiver] : nearMatches }),
+      );
+      const report = { dependencies: [{ name: "pillow", version: pillowVersion, vulns: [advisory] }] };
+      const result = run(cwd, [], { status: 1, report });
+      assert.equal(result.status, exactWaiver ? 0 : 2, result.stderr);
+      assert.match(result.stderr, exactWaiver ? /covered by V19-PAS-12/u : /has no matching waiver/u);
     });
-  }
-  assert.equal(audit([waiver]).status, 0);
-  assert.equal(audit([]).status, 2);
-  for (const key of Object.keys(waiver)) {
-    assert.equal(audit([{ ...waiver, [key]: "other" }]).status, 2, key);
   }
 });
 
-await test("the lock audit discovers nested paths and only skips verified empty exports", (t) => {
-  const { cwd, run } = fixture(t);
-  mkdirSync(path.join(cwd, "sub dir"));
-  writeFileSync(path.join(cwd, "sub dir/script name.py.lock"), "");
-  const empty = run([], { LOCK: "packages = []" });
-  assert.equal(empty.status, 0, empty.stderr);
-  assert.match(empty.stderr, /sub dir\/script name\.py: packages = \[\]/u);
-  execFileSync("git", ["add", "sub dir"], { cwd });
-  for (const LOCK of ["broken", "other = []", "packages = 1"]) {
-    assert.equal(run(["--offline"], { LOCK }).status, 2);
+await test("lock discovery handles nested paths and audits only populated, current locks", async (t) => {
+  const file = "sub dir/script name.py";
+  for (const { name, lock, auditResult, expected, diagnostic } of [
+    { name: "untracked dependency-free script", expected: 0, diagnostic: /sub dir\/script name\.py: packages = \[\]/u },
+    {
+      name: "tracked stale lock fails offline",
+      lock: { stale: true },
+      expected: 2,
+      diagnostic: /needs to be updated/u,
+    },
+    {
+      name: "populated lock with a clean audit",
+      lock: { version: pillowVersion },
+      auditResult: { status: 0 },
+      expected: 0,
+    },
+    { name: "an unwaived audit finding", lock: { version: pillowVersion }, auditResult: { status: 1 }, expected: 2 },
+  ]) {
+    await t.test(name, () => {
+      using dir = mkdtempDisposableSync(path.join(tmpdir(), "lock audit "));
+      const cwd = dir.path;
+      execFileSync("git", ["init", "-q"], { cwd });
+      writeLock(cwd, file, lock);
+      if (lock?.stale === true) {
+        execFileSync("git", ["add", `${file}.lock`], { cwd });
+      }
+      const result = run(cwd, lock?.stale === true ? ["--offline"] : [], auditResult);
+      assert.equal(result.status, expected, result.stderr);
+      assert.equal(existsSync(path.join(cwd, "audit-ran")), auditResult !== undefined);
+      if (diagnostic !== undefined) {
+        assert.match(result.stderr, diagnostic);
+      }
+    });
   }
-  const populated = { LOCK: 'packages = [{ name = "demo", version = "1" }]', REPORT: "" };
-  assert.equal(run([], { ...populated, STATUS: "0" }).status, 0);
-  assert.equal(run([], { ...populated, STATUS: "1" }).status, 2);
 });

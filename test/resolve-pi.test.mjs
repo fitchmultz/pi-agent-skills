@@ -4,48 +4,27 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
-  readFileSync,
+  mkdtempDisposableSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
+import { isRecord, parseJson } from "../test-support/source-files.mjs";
+import { readPiDevelopmentStamp, repoRoot } from "./fixtures/pi-development.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const script = path.join(root, "skills", "pi-development", "scripts", "resolve_pi.py");
-const overridePackage = realpathSync(path.join(root, "node_modules", "@earendil-works", "pi-coding-agent"));
+const script = path.join(repoRoot, "skills", "pi-development", "scripts", "resolve_pi.py");
 const systemPath = ["/usr/local/bin", "/usr/bin", "/bin"].join(path.delimiter);
-const skill = readFileSync(path.join(root, "skills", "pi-development", "SKILL.md"), "utf8");
-const officialMatch = /^  last-verified-pi: "(.+)"$/m.exec(skill);
-const forkMatch = /^  fork-source: "(.+)"$/m.exec(skill);
-assert.ok(
-  officialMatch?.[1] !== undefined && forkMatch?.[1] !== undefined,
-  "skills/pi-development/SKILL.md must declare stamp metadata",
-);
-const stamp = {
-  official: officialMatch[1],
-  fork: forkMatch[1],
-};
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const stamp = readPiDevelopmentStamp();
 
 /**
  * @param {string} stdout
  */
 function parseResolveOutput(stdout) {
-  /** @type {unknown} */
-  const parsed = JSON.parse(stdout);
+  const parsed = parseJson(stdout);
   assert.ok(isRecord(parsed), "resolve_pi.py must print a JSON object");
   assert.ok(typeof parsed["packageResolution"] === "string");
   assert.ok(typeof parsed["launcherResolution"] === "string");
@@ -78,9 +57,9 @@ function parseResolveOutput(stdout) {
 /**
  * @param {readonly string[]} args
  * @param {Record<string, string | undefined>} env
- * @param {string} pathValue
+ * @param {string} [pathValue]
  */
-function resolvePi(args, env, pathValue) {
+function resolvePi(args, env, pathValue = systemPath) {
   const python =
     process.env["PYTHON"] ??
     process.env["PATH"]
@@ -92,39 +71,12 @@ function resolvePi(args, env, pathValue) {
   return spawnSync(python, [script, "--json", ...args], { encoding: "utf8", env: fullEnv });
 }
 
-await test("resolver honors PI_PACKAGE_DIR without pi on PATH", () => {
-  const result = resolvePi([], { PI_PACKAGE_DIR: overridePackage }, systemPath);
-  assert.equal(result.status, 0, result.stderr);
-  const output = parseResolveOutput(result.stdout);
-  assert.equal(output.packageResolution, "PI_PACKAGE_DIR");
-  assert.equal(output.launcherResolution, "skipped-PI_PACKAGE_DIR");
-  assert.equal(output.packageRoot, overridePackage);
-  assert.equal(output.piBin, null);
-  assert.equal(output.piExecutable, null);
-  assert.equal(typeof output.packageVersion, "string");
-  assert.equal(output.stampPiVersion, stamp.official);
-  assert.equal(output.stampForkCommit, stamp.fork);
-  assert.equal(output.forkCommit, null, "an npm install has no fork release receipt");
-});
-
-await test("resolver normalizes a file URL in PI_PACKAGE_DIR", () => {
-  const result = resolvePi([], { PI_PACKAGE_DIR: pathToFileURL(overridePackage).href }, systemPath);
-  assert.equal(result.status, 0, result.stderr);
-  const output = parseResolveOutput(result.stdout);
-  assert.equal(output.packageResolution, "PI_PACKAGE_DIR");
-  assert.equal(output.packageRoot, overridePackage);
-});
-
-// The layout that the fork installer writes: <release>/fork-release.json beside
-// <release>/node_modules/@earendil-works/pi-coding-agent.
 /**
- * @param {import("node:test").TestContext} t
- * @param {{ version: string, forkCommit?: string, split?: boolean }} options
+ * Create a verified @earendil-works/pi-coding-agent package layout in a disposable directory.
+ * @param {string} packageRoot
+ * @param {{ version: string, forkCommit?: string, releaseDir?: string, split?: boolean }} options
  */
-function installedHost(t, { version, forkCommit, split = false }) {
-  const release = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-release-")));
-  t.after(() => rmSync(release, { recursive: true, force: true }));
-  const packageRoot = path.join(release, "node_modules", "@earendil-works", "pi-coding-agent");
+function writePiPackage(packageRoot, { version, forkCommit, releaseDir, split = false }) {
   mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
   writeFileSync(
     path.join(packageRoot, "package.json"),
@@ -136,157 +88,243 @@ function installedHost(t, { version, forkCommit, split = false }) {
     writeFileSync(path.join(packageRoot, "FORK_CHANGELOG.md"), "# Fork changes\n\n## [Unreleased]\n");
   }
   if (forkCommit !== undefined && forkCommit.length > 0) {
-    writeFileSync(path.join(release, "fork-release.json"), JSON.stringify({ commit: forkCommit }));
+    const receiptDir = releaseDir ?? path.resolve(packageRoot, "..", "..", "..");
+    writeFileSync(path.join(receiptDir, "fork-release.json"), JSON.stringify({ commit: forkCommit }));
   }
-  const result = resolvePi([], { PI_PACKAGE_DIR: packageRoot }, systemPath);
-  assert.equal(result.status, 0, result.stderr);
-  return { packageRoot, output: parseResolveOutput(result.stdout) };
 }
 
-await test("resolver compares the installed host with the stamp and names its changelog when they differ", (t) => {
-  const same = installedHost(t, { version: stamp.official, forkCommit: stamp.fork }).output;
-  assert.equal(same.forkCommit, stamp.fork);
-  assert.equal(same.stampMatch, true);
-  assert.equal(same.changelog, null);
-
-  const other = "0123456789abcdef0123456789abcdef01234567";
-  const moved = installedHost(t, { version: stamp.official, forkCommit: other });
-  assert.equal(moved.output.forkCommit, other);
-  assert.equal(moved.output.stampMatch, false);
-  const expectedChangelog = path.join(moved.packageRoot, "CHANGELOG.md");
-  assert.equal(moved.output.changelog, expectedChangelog);
-  assert.ok(moved.output.stampNote.includes(expectedChangelog), moved.output.stampNote);
-
-  const newer = installedHost(t, { version: "999.0.0" });
-  assert.equal(newer.output.forkCommit, null);
-  assert.equal(newer.output.stampMatch, false);
-  assert.equal(newer.output.changelog, path.join(newer.packageRoot, "CHANGELOG.md"));
-});
-
-await test("a changed fork points to its own notes and names upstream releases when the version also advances", (t) => {
-  const forkCommit = "0123456789abcdef0123456789abcdef01234567";
-  for (const version of [stamp.official, "999.0.0"]) {
-    const { output, packageRoot } = installedHost(t, { version, forkCommit, split: true });
-    assert.equal(output.stampMatch, false);
-    const expectedChangelog = path.join(packageRoot, "FORK_CHANGELOG.md");
-    assert.equal(output.changelog, expectedChangelog);
-    assert.ok(output.stampNote.includes(expectedChangelog), output.stampNote);
-    assert.match(output.stampNote, /\[Unreleased\]/);
-    assert.equal(output.stampNote.includes(path.join(packageRoot, "CHANGELOG.md")), version !== stamp.official);
-  }
-});
-
-await test("a fork changelog alone does not identify a fork or change a matching stamp", (t) => {
-  const same = installedHost(t, { version: stamp.official, forkCommit: stamp.fork, split: true }).output;
-  assert.equal(same.stampMatch, true);
-  assert.equal(same.changelog, null);
-  assert.doesNotMatch(same.stampNote, /CHANGELOG/);
-
-  const { output, packageRoot } = installedHost(t, { version: "999.0.0", split: true });
-  assert.equal(output.forkCommit, null);
-  assert.equal(output.changelog, path.join(packageRoot, "CHANGELOG.md"));
-  assert.doesNotMatch(output.stampNote, /FORK_CHANGELOG/);
-});
-
-await test("resolver tells the user to update a host that is older than the stamp", (t) => {
-  const { output } = installedHost(t, { version: "0.0.1" });
-  assert.equal(output.stampMatch, false);
-  assert.match(output.stampNote, /older than the stamp .* `pi update`/);
-});
-
-await test("resolver fails closed on an invalid PI_PACKAGE_DIR", () => {
-  const bogus = mkdtempSync(path.join(os.tmpdir(), "resolve-pi-"));
-  try {
-    const result = resolvePi([], { PI_PACKAGE_DIR: bogus }, systemPath);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /PI_PACKAGE_DIR does not contain a verified/);
-  } finally {
-    rmSync(bogus, { recursive: true, force: true });
-  }
-});
-
-await test("resolver ignores PI_PACKAGE_DIR for an explicit --pi", (t) => {
-  const explicit = path.join(root, "node_modules", ".bin", "pi");
-  const probe = spawnSync(explicit, ["--version"], { encoding: "utf8" });
-  if (probe.error && process.platform === "win32") {
-    t.skip(`no pi executable at ${explicit}`);
-    return;
-  }
-  assert.ifError(probe.error);
-  const result = resolvePi(["--pi", explicit], { PI_PACKAGE_DIR: overridePackage }, systemPath);
-  assert.equal(result.status, 0, result.stderr);
-  const output = parseResolveOutput(result.stdout);
-  assert.equal(output.piBin, explicit);
-  assert.notEqual(output.packageResolution, "PI_PACKAGE_DIR");
-});
-
-await test("resolver finds the package in an official managed install", (t) => {
-  const agent = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-agent-")));
-  t.after(() => rmSync(agent, { recursive: true, force: true }));
-  const binDir = path.join(agent, "bin");
-  const release = path.join(agent, "install", "releases", "1.2.3");
-  const packageRoot = path.join(release, "node_modules", "@earendil-works", "pi-coding-agent");
+/**
+ * Create an official managed install layout: <agent>/bin/pi + <agent>/install/current-version.
+ * @param {string} agentDir
+ * @param {string} version
+ */
+function writeManagedInstall(agentDir, version) {
+  const binDir = path.join(agentDir, "bin");
+  const releaseDir = path.join(agentDir, "install", "releases", version);
+  const packageRoot = path.join(releaseDir, "node_modules", "@earendil-works", "pi-coding-agent");
   mkdirSync(binDir, { recursive: true });
-  mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
+  writePiPackage(packageRoot, { version, releaseDir });
   const launcher = path.join(binDir, "pi");
   writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(
-    path.join(packageRoot, "package.json"),
-    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.2.3" }),
-  );
-  writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
-  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3]\n");
-  mkdirSync(path.join(agent, "install"), { recursive: true });
-  writeFileSync(path.join(agent, "install", "current-version"), "1.2.3\n");
-  const result = resolvePi(["--pi", launcher], { PI_PACKAGE_DIR: "" }, systemPath);
-  assert.equal(result.status, 0, result.stderr);
-  const output = parseResolveOutput(result.stdout);
-  assert.equal(output.packageResolution, "managed-install");
-  assert.equal(output.packageRoot, packageRoot);
-  assert.equal(output.piBin, launcher);
-  assert.equal(output.packageVersion, "1.2.3");
+  writeFileSync(path.join(agentDir, "install", "current-version"), `${version}\n`);
+  return { launcher, packageRoot };
+}
+
+await test("PI_PACKAGE_DIR overrides PATH lookup for raw paths and file URLs", () => {
+  const installedSdk = realpathSync(path.join(repoRoot, "node_modules", "@earendil-works", "pi-coding-agent"));
+  for (const override of [installedSdk, pathToFileURL(installedSdk).href]) {
+    const result = resolvePi([], { PI_PACKAGE_DIR: override });
+    assert.equal(result.status, 0, result.stderr);
+    const output = parseResolveOutput(result.stdout);
+    assert.equal(output.packageResolution, "PI_PACKAGE_DIR");
+    assert.equal(output.launcherResolution, "skipped-PI_PACKAGE_DIR");
+    assert.equal(output.packageRoot, installedSdk);
+    assert.equal(output.piBin, null);
+    assert.equal(output.piExecutable, null);
+    assert.equal(output.stampPiVersion, stamp.official);
+    assert.equal(output.stampForkCommit, stamp.fork);
+    assert.equal(output.forkCommit, null, "an npm install has no fork release receipt");
+  }
 });
 
-await test("resolver finds the package behind an npm-global symlink", (t) => {
-  const prefix = realpathSync(mkdtempSync(path.join(os.tmpdir(), "resolve-pi-prefix-")));
-  t.after(() => rmSync(prefix, { recursive: true, force: true }));
-  const packageRoot = path.join(prefix, "lib", "node_modules", "@earendil-works", "pi-coding-agent");
-  const binDir = path.join(prefix, "bin");
-  mkdirSync(path.join(packageRoot, "docs"), { recursive: true });
-  mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+await test("PI_PACKAGE_DIR fails closed on invalid directories and remote file URLs", () => {
+  using emptyDir = mkdtempDisposableSync(path.join(realpathSync(os.tmpdir()), "resolve-pi-invalid-"));
+  /** @type {Array<{ value: string, error: RegExp }>} */
+  const cases = [
+    { value: emptyDir.path, error: /PI_PACKAGE_DIR does not contain a verified/ },
+    { value: "file://remote.example/tmp/pi", error: /unsupported file URL host/ },
+  ];
+  for (const { value, error } of cases) {
+    const result = resolvePi([], { PI_PACKAGE_DIR: value });
+    assert.equal(result.status, 1, `expected failure for PI_PACKAGE_DIR=${value}`);
+    assert.match(result.stderr, error);
+  }
+});
+
+await test("launcher discovery resolves managed-install, npm-global symlink, and explicit --pi precedence", () => {
+  using managed = mkdtempDisposableSync(path.join(realpathSync(os.tmpdir()), "resolve-pi-managed-"));
+  const { launcher: managedLauncher, packageRoot: managedRoot } = writeManagedInstall(managed.path, "1.2.3");
+
+  // Managed install without PI_PACKAGE_DIR.
+  const managedResult = resolvePi(["--pi", managedLauncher], { PI_PACKAGE_DIR: "" });
+  assert.equal(managedResult.status, 0, managedResult.stderr);
+  const managedOutput = parseResolveOutput(managedResult.stdout);
+  assert.equal(managedOutput.packageResolution, "managed-install");
+  assert.equal(managedOutput.packageRoot, managedRoot);
+  assert.equal(managedOutput.piBin, managedLauncher);
+  assert.equal(managedOutput.packageVersion, "1.2.3");
+
+  // Explicit --pi must ignore PI_PACKAGE_DIR even when PI_PACKAGE_DIR names a different valid package.
+  using otherPackage = mkdtempDisposableSync(path.join(realpathSync(os.tmpdir()), "resolve-pi-other-"));
+  writePiPackage(otherPackage.path, { version: "9.9.9" });
+  const precedenceResult = resolvePi(["--pi", managedLauncher], { PI_PACKAGE_DIR: otherPackage.path });
+  assert.equal(precedenceResult.status, 0, precedenceResult.stderr);
+  const precedenceOutput = parseResolveOutput(precedenceResult.stdout);
+  assert.equal(precedenceOutput.packageResolution, "managed-install");
+  assert.equal(precedenceOutput.packageRoot, managedRoot);
+  assert.equal(precedenceOutput.packageVersion, "1.2.3");
+
+  // npm-global symlink resolved through PATH.
+  using prefix = mkdtempDisposableSync(path.join(realpathSync(os.tmpdir()), "resolve-pi-prefix-"));
+  const symlinkRoot = path.join(prefix.path, "lib", "node_modules", "@earendil-works", "pi-coding-agent");
+  const binDir = path.join(prefix.path, "bin");
+  writePiPackage(symlinkRoot, { version: "1.2.3" });
+  mkdirSync(path.join(symlinkRoot, "dist"), { recursive: true });
   mkdirSync(binDir, { recursive: true });
-  writeFileSync(
-    path.join(packageRoot, "package.json"),
-    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.2.3" }),
-  );
-  writeFileSync(path.join(packageRoot, "docs", "extensions.md"), "# Extensions\n");
-  writeFileSync(path.join(packageRoot, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3]\n");
-  const target = path.join(packageRoot, "dist", "cli.js");
+  const target = path.join(symlinkRoot, "dist", "cli.js");
   writeFileSync(target, "#!/usr/bin/env node\n");
   chmodSync(target, 0o755);
-  const launcher = path.join(binDir, "pi");
-  symlinkSync(target, launcher);
-  const result = resolvePi([], { PI_PACKAGE_DIR: "" }, `${binDir}${path.delimiter}${systemPath}`);
-  assert.equal(result.status, 0, result.stderr);
-  const output = parseResolveOutput(result.stdout);
-  assert.equal(output.packageResolution, "executable-ancestor");
-  assert.equal(output.packageRoot, packageRoot);
-  assert.equal(output.piBin, launcher);
-  assert.equal(output.piExecutable, target);
+  const symlinkLauncher = path.join(binDir, "pi");
+  symlinkSync(target, symlinkLauncher);
+
+  const symlinkResult = resolvePi([], { PI_PACKAGE_DIR: "" }, `${binDir}${path.delimiter}${systemPath}`);
+  assert.equal(symlinkResult.status, 0, symlinkResult.stderr);
+  const symlinkOutput = parseResolveOutput(symlinkResult.stdout);
+  assert.equal(symlinkOutput.packageResolution, "executable-ancestor");
+  assert.equal(symlinkOutput.packageRoot, symlinkRoot);
+  assert.equal(symlinkOutput.piBin, symlinkLauncher);
+  assert.equal(symlinkOutput.piExecutable, target);
 });
 
-await test("resolver rejects explicit --pi errors without PATH advice", () => {
-  const empty = resolvePi(["--pi", ""], { PI_PACKAGE_DIR: overridePackage }, systemPath);
-  assert.equal(empty.status, 1);
-  assert.match(empty.stderr, /--pi requires a non-empty/);
+await test("stamp comparison selects match status, changelog, and update guidance", () => {
+  const movedCommit = "0123456789abcdef0123456789abcdef01234567";
+  /**
+   * @type {Array<{
+   *   label: string,
+   *   version: string,
+   *   forkCommit?: string,
+   *   split?: boolean,
+   *   expectedMatch: boolean,
+   *   expectedForkCommit: string | null,
+   *   expectedChangelog: "CHANGELOG.md" | "FORK_CHANGELOG.md" | null,
+   *   noteMustInclude?: RegExp[],
+   *   noteMustExclude?: RegExp[],
+   *   noteMentionsUpstreamChangelog?: boolean,
+   * }>}
+   */
+  const cases = [
+    {
+      label: "matching fork commit without split",
+      version: stamp.official,
+      forkCommit: stamp.fork,
+      expectedMatch: true,
+      expectedForkCommit: stamp.fork,
+      expectedChangelog: null,
+    },
+    {
+      label: "matching fork commit with split changelog",
+      version: stamp.official,
+      forkCommit: stamp.fork,
+      split: true,
+      expectedMatch: true,
+      expectedForkCommit: stamp.fork,
+      expectedChangelog: null,
+      noteMustExclude: [/CHANGELOG/],
+    },
+    {
+      label: "moved fork commit without split",
+      version: stamp.official,
+      forkCommit: movedCommit,
+      expectedMatch: false,
+      expectedForkCommit: movedCommit,
+      expectedChangelog: "CHANGELOG.md",
+      noteMentionsUpstreamChangelog: true,
+    },
+    {
+      label: "moved fork commit with split at stamped version",
+      version: stamp.official,
+      forkCommit: movedCommit,
+      split: true,
+      expectedMatch: false,
+      expectedForkCommit: movedCommit,
+      expectedChangelog: "FORK_CHANGELOG.md",
+      noteMustInclude: [/\[Unreleased\]/],
+      noteMentionsUpstreamChangelog: false,
+    },
+    {
+      label: "moved fork commit with split and newer upstream version",
+      version: "999.0.0",
+      forkCommit: movedCommit,
+      split: true,
+      expectedMatch: false,
+      expectedForkCommit: movedCommit,
+      expectedChangelog: "FORK_CHANGELOG.md",
+      noteMustInclude: [/\[Unreleased\]/],
+      noteMentionsUpstreamChangelog: true,
+    },
+    {
+      label: "newer official release without fork receipt",
+      version: "999.0.0",
+      expectedMatch: false,
+      expectedForkCommit: null,
+      expectedChangelog: "CHANGELOG.md",
+    },
+    {
+      label: "stray FORK_CHANGELOG.md without fork receipt stays official",
+      version: "999.0.0",
+      split: true,
+      expectedMatch: false,
+      expectedForkCommit: null,
+      expectedChangelog: "CHANGELOG.md",
+      noteMustExclude: [/FORK_CHANGELOG/],
+    },
+    {
+      label: "host older than stamp advises pi update",
+      version: "0.0.1",
+      expectedMatch: false,
+      expectedForkCommit: null,
+      expectedChangelog: "CHANGELOG.md",
+      noteMustInclude: [/pi update/],
+    },
+  ];
 
-  const missing = resolvePi(["--pi", "missing-pi-command-for-test"], { PI_PACKAGE_DIR: "" }, systemPath);
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /does not exist/);
-  assert.doesNotMatch(missing.stderr, /pass --pi PATH/);
+  for (const scenario of cases) {
+    using release = mkdtempDisposableSync(path.join(realpathSync(os.tmpdir()), "resolve-pi-stamp-"));
+    const packageRoot = path.join(release.path, "node_modules", "@earendil-works", "pi-coding-agent");
+    writePiPackage(packageRoot, {
+      version: scenario.version,
+      releaseDir: release.path,
+      ...(scenario.forkCommit !== undefined ? { forkCommit: scenario.forkCommit } : {}),
+      ...(scenario.split !== undefined ? { split: scenario.split } : {}),
+    });
+    const result = resolvePi([], { PI_PACKAGE_DIR: packageRoot });
+    assert.equal(result.status, 0, `${scenario.label}: ${result.stderr}`);
+    const output = parseResolveOutput(result.stdout);
+    assert.equal(output.forkCommit, scenario.expectedForkCommit, scenario.label);
+    assert.equal(output.stampMatch, scenario.expectedMatch, scenario.label);
+    const expectedChangelog =
+      scenario.expectedChangelog === null ? null : path.join(packageRoot, scenario.expectedChangelog);
+    assert.equal(output.changelog, expectedChangelog, scenario.label);
+    if (expectedChangelog !== null && scenario.expectedChangelog === "FORK_CHANGELOG.md") {
+      assert.ok(output.stampNote.includes(expectedChangelog), `${scenario.label}: ${output.stampNote}`);
+    }
+    if (scenario.noteMentionsUpstreamChangelog !== undefined) {
+      assert.equal(
+        output.stampNote.includes(path.join(packageRoot, "CHANGELOG.md")),
+        scenario.noteMentionsUpstreamChangelog,
+        `${scenario.label}: ${output.stampNote}`,
+      );
+    }
+    for (const pattern of scenario.noteMustInclude ?? []) {
+      assert.match(output.stampNote, pattern, scenario.label);
+    }
+    for (const pattern of scenario.noteMustExclude ?? []) {
+      assert.doesNotMatch(output.stampNote, pattern, scenario.label);
+    }
+  }
+});
 
-  const missingPath = resolvePi(["--pi", "/missing/pi-for-test"], { PI_PACKAGE_DIR: "" }, systemPath);
-  assert.equal(missingPath.status, 1);
-  assert.match(missingPath.stderr, /does not exist/);
-  assert.doesNotMatch(missingPath.stderr, /pass --pi PATH/);
+await test("explicit --pi errors fail closed without suggesting --pi PATH", () => {
+  /** @type {Array<{ label: string, arg: string, error: RegExp }>} */
+  const cases = [
+    { label: "empty --pi value", arg: "", error: /--pi requires a non-empty/ },
+    { label: "missing command name", arg: "missing-pi-command-for-test", error: /does not exist/ },
+    { label: "missing absolute path", arg: "/missing/pi-for-test", error: /does not exist/ },
+  ];
+  for (const { label, arg, error } of cases) {
+    const result = resolvePi(["--pi", arg], { PI_PACKAGE_DIR: "" });
+    assert.equal(result.status, 1, label);
+    assert.match(result.stderr, error, label);
+    assert.doesNotMatch(result.stderr, /pass --pi PATH/, label);
+  }
 });
