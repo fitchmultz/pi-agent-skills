@@ -539,10 +539,7 @@ export function createGitHub(executableOrClient, options) {
       const runs = allRuns.filter((run) => scope?.excluded.has(run.suite) !== true);
       const bySuite = new Map(runs.map((run) => [run.suite, run]));
       const latestRun = latestByKey(runs, workflowKey, (run) => run.suite, scope?.unverified);
-      const jobs = checkRuns.filter((check) => {
-        const suiteId = check.check_suite?.id;
-        return suiteId === undefined || scope?.excluded.has(suiteId) !== true;
-      });
+      const jobs = checkRuns.filter((check) => scope?.excludedChecks.has(check) !== true);
       const checks = buildCheckItems(jobs, runs, bySuite, latestRun, scope?.unverified);
       checks.push(...parseCombinedStatuses(statusPages));
       return { checks, runs };

@@ -532,9 +532,13 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       return { kind: "waiting", waiting: ["PR head changed during the read"] };
     }
     if (checkOnly) {
-      return current.state === "OPEN"
-        ? { kind: "ready", exitCode: EXIT.ready }
-        : { kind: "waiting", waiting: ["PR state changed during the read"] };
+      if (current.state !== "OPEN") {
+        return { kind: "waiting", waiting: ["PR state changed during the read"] };
+      }
+      if (current.baseRef !== view.facts.baseRef) {
+        return { kind: "waiting", waiting: ["PR base changed during the read"] };
+      }
+      return { kind: "ready", exitCode: EXIT.ready };
     }
     const identityReason = changedIdentityReason(current, view.facts);
     if (identityReason !== null) {

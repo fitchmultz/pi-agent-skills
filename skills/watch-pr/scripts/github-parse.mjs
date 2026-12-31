@@ -74,7 +74,7 @@ import { nestedRecord } from "./threads.mjs";
  *   check_suite?: { id?: number } | null | undefined,
  *   app?: { slug?: string | null } | null | undefined,
  *   html_url?: string | null | undefined,
- *   pull_requests?: unknown,
+ *   pullRequests: RunPrRef[] | undefined,
  * }} RawCheckRun
  */
 
@@ -250,11 +250,50 @@ function isMissingRunError(error) {
 }
 
 /**
+ * @param {WorkflowRunItem} run
+ * @returns {boolean}
+ */
+function isPrWorkflowEvent(run) {
+  return run.event === "pull_request" || run.event === "pull_request_target";
+}
+
+/**
+ * @param {Pick<RawCheckRun, "pullRequests">} check
+ * @param {{ prNumber: number, baseRef: string }} target
+ * @returns {boolean}
+ */
+function foreignCheckRun(check, target) {
+  return check.pullRequests !== undefined && check.pullRequests.length > 0 && !runMatchesPrEvent(check, target);
+}
+
+/**
+ * @param {readonly WorkflowRunItem[]} runs
+ * @param {readonly RawCheckRun[]} checkRuns
+ * @param {ReadonlySet<number>} excluded
+ * @param {{ prNumber: number, baseRef: string }} target
+ * @returns {Set<RawCheckRun>}
+ */
+function collectExcludedChecks(runs, checkRuns, excluded, target) {
+  const nonPrSuites = new Set(runs.filter((run) => !isPrWorkflowEvent(run)).map((run) => run.suite));
+  /** @type {Set<RawCheckRun>} */
+  const excludedChecks = new Set();
+  for (const check of checkRuns) {
+    const suiteId = check.check_suite?.id;
+    const suiteExcluded = suiteId !== undefined && excluded.has(suiteId);
+    const isNonPrSuite = suiteId !== undefined && nonPrSuites.has(suiteId);
+    if (suiteExcluded || (!isNonPrSuite && foreignCheckRun(check, target))) {
+      excludedChecks.add(check);
+    }
+  }
+  return excludedChecks;
+}
+
+/**
  * @param {WorkflowRunItem[]} runs
  * @param {RawCheckRun[]} checkRuns
  * @param {{ prNumber: number, baseRef: string, headRef: string | null, headRepository: string | null }} target
  * @param {(id: number) => Promise<unknown>} readRun
- * @returns {Promise<{ excluded: Set<number>, unverified: Set<number> }>}
+ * @returns {Promise<{ excluded: Set<number>, unverified: Set<number>, excludedChecks: Set<RawCheckRun> }>}
  */
 export async function scopePrRuns(runs, checkRuns, target, readRun) {
   /** @type {Set<number>} */
@@ -265,11 +304,11 @@ export async function scopePrRuns(runs, checkRuns, target, readRun) {
   /** @type {WorkflowRunItem[]} */
   const ambiguous = [];
   for (const run of runs) {
-    if (run.event !== "pull_request" && run.event !== "pull_request_target") {
+    if (!isPrWorkflowEvent(run)) {
       continue;
     }
     if (run.pullRequests === undefined || run.pullRequests.length === 0) {
-      const associations = (jobs.get(run.suite) ?? []).flatMap((job) => pullRequests(job) ?? []);
+      const associations = (jobs.get(run.suite) ?? []).flatMap((job) => job.pullRequests ?? []);
       if (associations.length > 0) {
         run.pullRequests = associations;
       }
@@ -307,7 +346,7 @@ export async function scopePrRuns(runs, checkRuns, target, readRun) {
     }
   };
   await readTogether(ambiguous.map(resolveAmbiguous));
-  return { excluded, unverified };
+  return { excluded, unverified, excludedChecks: collectExcludedChecks(runs, checkRuns, excluded, target) };
 }
 
 /**
@@ -521,7 +560,7 @@ export function parseCheckRuns(raw) {
             : {}),
           ...(appObj !== undefined ? { app: { slug: strOrNull(appObj["slug"]) } } : {}),
           html_url: strOrNull(item["html_url"]),
-          pull_requests: item["pull_requests"],
+          pullRequests: pullRequests(item),
         });
       }
     }
