@@ -527,6 +527,25 @@ await test("deployment proof never checks workflows and ignores previews or depl
   }
 });
 
+await test("deployment evidence matches GitHub environment names case-insensitively", async (t) => {
+  for (const [requested, reportedStatus] of /** @type {const} */ ([
+    ["PrOdUcTiOn", "production"],
+    ["production", "PRODUCTION"],
+  ])) {
+    await t.test(`request ${requested}, status ${reportedStatus}`, async () => {
+      const result = await watch(["--commit", HEAD, "--environment", requested, "--once"], (_program, argv) => {
+        if (argv[1] === `${REPO_PATH}/deployments?per_page=100&sha=${HEAD}&environment=${requested}`) {
+          return gitHubJson([deployment(12)]);
+        }
+        assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
+        return gitHubJson([status(23, "success", { environment: reportedStatus })]);
+      });
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /^deployment: 12 \(success\)\ndeployment status: 23$/m);
+    });
+  }
+});
+
 await test("deployment proof follows registration and pending statuses until the latest deployment succeeds", async () => {
   let lists = 0;
   let statuses = 0;

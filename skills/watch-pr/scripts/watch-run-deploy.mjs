@@ -83,6 +83,7 @@ function matchesDeploymentUrl(value, path, host) {
  */
 export async function pollDeployment(client, base, target, host = "github.com") {
   const { commit, environment } = target;
+  const environmentKey = environment.toLowerCase();
   const selector = `deployment to ${environment} on ${commit}`;
   const query = new URLSearchParams({ per_page: "100", sha: commit, environment });
   const deployments = await listRecords(client, `${base}/deployments?${query.toString()}`);
@@ -93,7 +94,7 @@ export async function pollDeployment(client, base, target, host = "github.com") 
       if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha) || typeof name !== "string" || name.length === 0) {
         throw new QueryError("GitHub returned a deployment without a commit SHA or environment");
       }
-      return sha === commit && name === environment;
+      return sha === commit && name.toLowerCase() === environmentKey;
     }),
     "deployment",
   );
@@ -117,7 +118,11 @@ export async function pollDeployment(client, base, target, host = "github.com") 
     });
   }
   const statusEnvironment = status.record["environment"];
-  if (statusEnvironment !== undefined && statusEnvironment !== "" && statusEnvironment !== environment) {
+  if (
+    statusEnvironment !== undefined &&
+    statusEnvironment !== "" &&
+    strOrNull(statusEnvironment)?.toLowerCase() !== environmentKey
+  ) {
     throw new QueryError(`GitHub's latest status for deployment ${deployment.id} does not target ${environment}`, {
       retryable: false,
     });
