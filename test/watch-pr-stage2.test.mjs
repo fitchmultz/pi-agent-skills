@@ -414,6 +414,28 @@ await test("a cold snapshot prefers the recent commit over the older force-push 
   assert.deepEqual(priorReads(result), [immediate]);
 });
 
+await test("a fast-forward after a force push keeps the newly displaced tip ahead of an observed older head", async () => {
+  const previous = historySha(9);
+  const checkRunsBySha = {
+    [previous]: [check(REVIEW, "success")],
+    [OLD]: [check(REVIEW, "failure")],
+  };
+  const forcePushes = [forcePush(OLD, NEXT_HEAD, 1)];
+  const snapshots = [
+    { pullRequest: open({ headRefOid: previous }), checkRuns: [check(REVIEW, "success"), check("CI", null)] },
+    { pullRequest: open({ headRefOid: NEXT_HEAD }), checkRuns: [check("CI", null)], forcePushes, checkRunsBySha },
+    { pullRequest: open(), checkRuns: [check("CI", null)], forcePushes, checkRunsBySha, commits: [NEXT_HEAD, HEAD] },
+  ];
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW }] } };
+  for (const checkArgs of [[], ["--check", REVIEW, "--check", "CI"]]) {
+    const result = await watch(snapshots, { config, args: ["--timeout", "40", ...checkArgs] });
+    assert.equal(result.code, 5, result.out);
+    assert.match(result.out, /failure on 11a9aa0, not on c123456/);
+    assert.match(result.out, /failure on 11a9aa0, not on abe04d4/);
+    assert.doesNotMatch(result.out, /success on 0909090, not on abe04d4/);
+  }
+});
+
 await test("a late older result can supersede terminal stale evidence without re-reading the terminal tip", async () => {
   const [primary, sooner, later, terminal] = [1, 2, 3, 4].map(historySha);
   const fallback = defined(terminal);
@@ -618,6 +640,63 @@ await test("selected stale checks honor the longest matching reviewer cap, like 
     const result = await watch([snapshot], { config, args: ["--once", "--json", ...checkArgs] });
     assert.equal(result.code, 5, result.out);
     assert.equal(parseObject(result.out)["staleCheckTimeoutSeconds"], 120);
+  }
+});
+
+await test("a verified stale workflow check caps its unqualified required context but cannot cover another workflow", async () => {
+  const name = `CI / ${REVIEW}`;
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success", CI_SUITE)] },
+    runsBySha: { [OLD]: [{ ...ciRun("push"), name: "CI" }] },
+  };
+  const config = { "*": { reviewers: [{ name, check: name, timeoutSeconds: 45 }] } };
+  const matching = { ...snapshot, branch: { protection: { required_status_checks: { contexts: [REVIEW] } } } };
+  const unrelated = {
+    ...snapshot,
+    branch: { protection: { required_status_checks: { contexts: [`Other workflow / ${REVIEW}`] } } },
+  };
+  for (const checkArgs of [[], ["--check", name]]) {
+    const once = await watch([matching], { config, args: ["--once", "--json", ...checkArgs] });
+    assert.equal(once.code, 5, once.out);
+    assert.equal(parseObject(once.out)["staleCheckTimeoutSeconds"], 45);
+
+    const watched = await watch([matching], { config, args: ["--interval", "120", "--timeout", "90", ...checkArgs] });
+    assert.equal(watched.code, 9, watched.out);
+    assert.deepEqual(watched.sleeps, [45_000]);
+  }
+  const ordinary = await watch([unrelated], { config, args: ["--once", "--json"] });
+  assert.equal(ordinary.code, 5, ordinary.out);
+  assert.ok(!("staleCheckTimeoutSeconds" in parseObject(ordinary.out)));
+  const stillWaiting = await watch([unrelated], { config, args: ["--interval", "60", "--timeout", "90"] });
+  assert.equal(stillWaiting.code, 5, stillWaiting.out);
+  assert.match(stillWaiting.out, /Other workflow \/ Review bot/);
+});
+
+await test("the earlier deadline wins when an in-flight check poll oversteps the stale cap and overall timeout", async () => {
+  const snapshot = {
+    ...READY,
+    forcePushes: [forcePush(OLD, HEAD, 1)],
+    checkRunsBySha: { [OLD]: [check(REVIEW, "success")] },
+  };
+  const delayed = { ...snapshot, latency: { endpoint: `/commits/${HEAD}/check-runs`, milliseconds: 30_000 } };
+  const config = { "*": { reviewers: [{ name: REVIEW, check: REVIEW, timeoutSeconds: 45 }] } };
+  for (const checkArgs of [[], ["--check", REVIEW]]) {
+    const watched = await watch([snapshot, delayed], {
+      config,
+      args: ["--interval", "120", "--timeout", "50", ...checkArgs],
+    });
+    assert.equal(watched.code, 9, watched.out);
+    assert.deepEqual(watched.sleeps, [45_000]);
+
+    const earlierGlobal = await watch([snapshot, delayed], {
+      config,
+      args: ["--interval", "30", "--timeout", "40", ...checkArgs],
+    });
+    assert.equal(earlierGlobal.code, 5, earlierGlobal.out);
+    assert.match(earlierGlobal.out, /timed out after 40 s/);
+    assert.deepEqual(earlierGlobal.sleeps, [30_000]);
   }
 });
 

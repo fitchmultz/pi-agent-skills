@@ -53,6 +53,15 @@ Date.now = () => {
   return store?.fastClock === true ? store.baseDateMs + store.offsetMs : origDateNow();
 };
 
+/** @param {number} milliseconds */
+export function advanceWatchClock(milliseconds) {
+  const store = harnessStorage.getStore();
+  if (store?.fastClock !== true) {
+    throw new Error("A virtual watcher clock is required");
+  }
+  store.offsetMs += milliseconds;
+}
+
 /**
  * @param {string | Uint8Array} chunk
  * @param {BufferEncoding | ((err?: Error | null) => void) | undefined} encoding

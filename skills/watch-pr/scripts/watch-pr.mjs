@@ -248,6 +248,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
   const checkOnly = selectedChecks.length > 0;
   const workflowRefs = !requiredChecksOnly && !checkOnly;
   const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+  const deadline = once || timeout === 0 ? Infinity : timeout;
   const { executable, source } = cli;
   const github = createGitHub(shared.client);
   const priorChecks = createPriorCheckReader(github, pr, shared.priorChecks, elapsed);
@@ -580,14 +581,15 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       }
     }
     const context = view.reviewerContext;
-    if (context !== undefined) {
-      const staleChecks = await priorChecks.find(view.facts, context.checks, reviewerChecks, context.required ?? []);
-      if (staleChecks.size > 0) {
-        view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
-        openView.reviewers = view.reviewers;
-      }
+    const staleChecks =
+      context === undefined
+        ? undefined
+        : await priorChecks.find(view.facts, context.checks, reviewerChecks, context.required ?? []);
+    if (context !== undefined && staleChecks !== undefined && staleChecks.size > 0) {
+      view.reviewers = reviewerStates(settings.reviewers, { ...context, staleChecks });
+      openView.reviewers = view.reviewers;
     }
-    return assessReadiness(openView, { firstLook: !once && !seen.has(view.facts.head) });
+    return assessReadiness(openView, { firstLook: !once && !seen.has(view.facts.head), staleChecks });
   }
 
   /**
@@ -652,7 +654,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     const firstSeen = headFirstSeenAt.get(view.facts.head) ?? elapsed();
     const staleCap = outcome.staleCheckTimeoutSeconds;
     const selectedStaleDeadline = checkOnly && staleCap !== undefined ? firstSeen + staleCap : Infinity;
-    if (once || timedOut()) {
+    if (once || (timedOut() && deadline <= selectedStaleDeadline)) {
       const why = once ? "not ready" : `timed out after ${timeout} s`;
       return settleOutcome(view, stillWaiting(outcome.waiting, why), staleCap);
     }
@@ -772,7 +774,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
 
   return {
     shared,
-    deadline: once || timeout === 0 ? Infinity : timeout,
+    deadline,
     async poll() {
       const startedAt = elapsed();
       try {

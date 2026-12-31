@@ -20,14 +20,13 @@ function priorHeads({ head, recentCommits, forcePushes }, observed) {
   // A force push straight to this head gives its actual predecessor. When the
   // branch has advanced since the force push, the intervening commits are newer.
   const lastPushIndex = lastPushHead === null ? -1 : recentCommits.indexOf(lastPushHead);
-  const sincePush =
-    lastPushHead !== null && lastPushHead !== head
-      ? recentCommits.slice(0, lastPushIndex < 0 ? recentCommits.length : lastPushIndex + 1)
-      : [];
+  const observedPushIndex = lastPushHead === null ? -1 : observed.indexOf(lastPushHead);
+  const newerCommits = lastPushIndex < 0 ? [] : recentCommits.slice(0, lastPushIndex);
+  const newerObserved = observedPushIndex < 0 ? [] : observed.slice(0, observedPushIndex);
   const prior = new Set(
-    lastPushHead === head
-      ? [...pushed, ...observed, ...recentCommits]
-      : [...sincePush, ...observed, ...pushed, ...recentCommits],
+    lastPushHead === head || lastPushIndex >= 0
+      ? [...newerCommits, ...newerObserved, ...pushed, ...observed, ...recentCommits]
+      : [...(lastPushHead === null ? [] : recentCommits), ...observed, ...pushed, ...recentCommits],
   );
   prior.delete(head);
   return [...prior];

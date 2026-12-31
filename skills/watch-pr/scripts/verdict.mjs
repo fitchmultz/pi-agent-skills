@@ -1,7 +1,13 @@
 // Turns one observation of a pull request into the merge-readiness verdict:
 // immediate blocking decisions, waiting/readiness state machine, and verdict output.
 
-import { expectedChecks, matchesReviewerCheckName, partitionChecks, reviewerStates } from "./verdict-checks.mjs";
+import {
+  expectedChecks,
+  matchesCheckName,
+  matchesReviewerCheckName,
+  partitionChecks,
+  reviewerStates,
+} from "./verdict-checks.mjs";
 import {
   BLOCK_LINES,
   formatBoundedBlock,
@@ -40,6 +46,8 @@ export {
  * @typedef {import("./verdict-checks.mjs").CheckBuckets} CheckBuckets
  * @typedef {import("./verdict-checks.mjs").ExpectedChecks} ExpectedChecks
  * @typedef {import("./verdict-checks.mjs").ReviewerState} ReviewerState
+ * @typedef {import("./verdict-checks.mjs").StaleCheck} StaleCheck
+ * @typedef {{ name: string, matching: ReviewerState[] }} MissingRequiredCheck
  * @typedef {import("./verdict-render.mjs").SettledOutcome} SettledOutcome
  * @typedef {import("./verdict-render.mjs").BlockPart} BlockPart
  * @typedef {import("./verdict-render.mjs").VerdictMerge} VerdictMerge
@@ -313,8 +321,7 @@ function countPendingChecks(pendingChecks, matchingReviewers, allTimedOut) {
  *   facts: PrFacts,
  *   expected: ExpectedChecks,
  *   reviewers: readonly ReviewerState[],
- *   activeMissingRequired: readonly string[],
- *   matchingReviewers: (check: { name: string, workflow: string | null }) => ReviewerState[],
+ *   activeMissingRequired: readonly MissingRequiredCheck[],
  *   uncappedCheck: boolean,
  *   mergeabilityUnknown: boolean,
  *   requiredChecksOnly: boolean,
@@ -326,7 +333,6 @@ function isOnlyTimedWaits({
   expected,
   reviewers,
   activeMissingRequired,
-  matchingReviewers,
   uncappedCheck,
   mergeabilityUnknown,
   requiredChecksOnly,
@@ -337,8 +343,8 @@ function isOnlyTimedWaits({
   if (!requiredChecksOnly && expected.missingWorkflows.length > 0) {
     return false;
   }
-  const missingTimed = activeMissingRequired.every((name) =>
-    matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined),
+  const missingTimed = activeMissingRequired.every(({ matching }) =>
+    matching.some((reviewer) => reviewer.timeoutSeconds !== undefined),
   );
   return (
     missingTimed && reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined)
@@ -347,18 +353,14 @@ function isOnlyTimedWaits({
 
 /**
  * @param {readonly ReviewerState[]} pending
- * @param {readonly string[]} missing
- * @param {(check: { name: string, workflow: string | null }) => ReviewerState[]} matchingReviewers
+ * @param {readonly MissingRequiredCheck[]} missing
  */
-function staleReviewerTimeout(pending, missing, matchingReviewers) {
+function staleReviewerTimeout(pending, missing) {
   if (
     pending.length === 0 ||
     pending.some((reviewer) => reviewer.staleHead === undefined) ||
     missing.some(
-      (name) =>
-        !matchingReviewers({ name, workflow: null }).some(
-          (reviewer) => reviewer.state === "pending" && reviewer.staleHead !== undefined,
-        ),
+      ({ matching }) => !matching.some((reviewer) => reviewer.state === "pending" && reviewer.staleHead !== undefined),
     )
   ) {
     return;
@@ -373,19 +375,33 @@ function staleReviewerTimeout(pending, missing, matchingReviewers) {
  * @param {readonly ReviewerState[]} reviewers
  * @param {readonly ReviewerRule[]} reviewerRules
  * @param {boolean} requiredChecksOnly
+ * @param {ReadonlyMap<string, StaleCheck> | undefined} staleChecks
  * @returns {WaitingOutcome | null}
  */
-function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules, requiredChecksOnly) {
-  /** @param {{ name: string, workflow: string | null }} check */
-  const matchingReviewers = (check) =>
+function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules, requiredChecksOnly, staleChecks) {
+  /** @param {(ruleCheck: string) => boolean} matches */
+  const matchingStates = (matches) =>
     reviewerRules.flatMap((rule, index) => {
       const state = reviewers[index];
-      return rule.check !== undefined &&
-        state !== undefined &&
-        matchesReviewerCheckName(check, rule.check, facts.baseRef)
-        ? [state]
-        : [];
+      return rule.check !== undefined && state !== undefined && matches(rule.check) ? [state] : [];
     });
+  /** @param {{ name: string, workflow: string | null }} check */
+  const matchingReviewers = (check) =>
+    matchingStates((ruleCheck) => matchesReviewerCheckName(check, ruleCheck, facts.baseRef));
+  /** @param {string} name @returns {MissingRequiredCheck} */
+  const requiredCheck = (name) => {
+    const names = new Set([name]);
+    return {
+      name,
+      matching: matchingStates((ruleCheck) => {
+        const stale = staleChecks?.get(ruleCheck);
+        // A required context may omit the workflow. Use the verified check's real name and workflow to link it.
+        return stale === undefined
+          ? matchesReviewerCheckName({ name, workflow: null }, ruleCheck, facts.baseRef)
+          : matchesCheckName(stale.check, names);
+      }),
+    };
+  };
   /** @param {readonly ReviewerState[]} matching */
   const allTimedOut = (matching) => matching.length > 0 && matching.every((reviewer) => reviewer.timedOut === true);
   /** @type {string[]} */
@@ -394,10 +410,13 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
   if (pending > 0) {
     waiting.push(`${plural(pending, "check")} pending`);
   }
-  const activeMissingRequired = expected.missingRequired.filter(
-    (name) => !allTimedOut(matchingReviewers({ name, workflow: null })),
+  const activeMissingRequired = expected.missingRequired
+    .map(requiredCheck)
+    .filter(({ matching }) => !allTimedOut(matching));
+  const missing = missingText(
+    { ...expected, missingRequired: activeMissingRequired.map(({ name }) => name) },
+    { requiredChecksOnly },
   );
-  const missing = missingText({ ...expected, missingRequired: activeMissingRequired }, { requiredChecksOnly });
   if (missing.length > 0) {
     waiting.push(missing);
   }
@@ -422,7 +441,6 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
     expected,
     reviewers,
     activeMissingRequired,
-    matchingReviewers,
     uncappedCheck,
     mergeabilityUnknown,
     requiredChecksOnly,
@@ -432,9 +450,7 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
     waiting,
     onlyTimedWaits,
     staleCheckTimeoutSeconds:
-      onlyTimedWaits && pending === 0
-        ? staleReviewerTimeout(pendingReviewers, activeMissingRequired, matchingReviewers)
-        : undefined,
+      onlyTimedWaits && pending === 0 ? staleReviewerTimeout(pendingReviewers, activeMissingRequired) : undefined,
   };
 }
 
@@ -452,15 +468,23 @@ function collectWaitingState(facts, buckets, expected, reviewers, reviewerRules,
  *   reviewerRules: readonly ReviewerRule[],
  *   requiredChecksOnly: boolean,
  * }} view
- * @param {{ firstLook: boolean }} options
+ * @param {{ firstLook: boolean, staleChecks?: ReadonlyMap<string, StaleCheck> | undefined }} options
  * @returns {ReadinessOutcome}
  */
 export function assessReadiness(
   { facts, checks, buckets, expected, reviewers, mergeWithoutApproval, reviewerRules, requiredChecksOnly },
-  { firstLook },
+  { firstLook, staleChecks },
 ) {
   const absent = absentReadinessReasons(facts, checks, expected, requiredChecksOnly);
-  const waiting = collectWaitingState(facts, buckets, expected, reviewers, reviewerRules, requiredChecksOnly);
+  const waiting = collectWaitingState(
+    facts,
+    buckets,
+    expected,
+    reviewers,
+    reviewerRules,
+    requiredChecksOnly,
+    staleChecks,
+  );
   if (waiting !== null) {
     return waiting;
   }

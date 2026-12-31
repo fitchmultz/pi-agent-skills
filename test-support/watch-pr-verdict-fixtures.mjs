@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runWithHarness } from "./watch-pr-harness.mjs";
+import { advanceWatchClock, runWithHarness } from "./watch-pr-harness.mjs";
 const { runWatchPr } = await import("../skills/watch-pr/scripts/watch-pr.mjs");
 const { runPrThreads } = await import("../skills/watch-pr/scripts/pr-threads.mjs");
 
@@ -38,6 +38,7 @@ export const BASE = "000000000000000000000000000000000000base";
  * @typedef {Record<string, string | null>} Workflows
  * @typedef {{
  *   pullRequest?: PullRequest, fail?: Failure, defaultHead?: string, missingHeadRef?: boolean,
+ *   latency?: { endpoint: string, milliseconds: number },
  *   issueComments?: unknown[], allIssueComments?: unknown[], issueCommentsHasPreviousPage?: boolean,
  *   comments?: IssueComment[], threads?: unknown[], dispositions?: Record<string, unknown[]>,
  *   summary?: { viewer?: string, preflight?: JsonObject, comments?: IssueComment[], confirmed?: boolean, lost?: boolean, atResolve?: Record<string,IssueComment | null> },
@@ -656,8 +657,8 @@ function shouldFail(path, query, fail) {
 function createPollReader(polls) {
   /** @type {Map<string, number>} */
   const pollByClient = new Map();
-  /** @param {string} program @param {string} query @returns {Poll} */
-  return (program, query) => {
+  /** @param {string} program @param {string} query @param {string} path @returns {Poll} */
+  return (program, query, path) => {
     const key = Array.isArray(polls) ? "" : program;
     let poll = pollByClient.get(key) ?? -1;
     if (query.includes("reviewThreads") || query.includes("commits(last:10)")) {
@@ -665,7 +666,11 @@ function createPollReader(polls) {
       pollByClient.set(key, poll);
     }
     const states = Array.isArray(polls) ? polls : (polls[program] ?? []);
-    return states[Math.max(0, Math.min(poll, states.length - 1))] ?? {};
+    const state = states[Math.max(0, Math.min(poll, states.length - 1))] ?? {};
+    if (state.latency !== undefined && path.includes(state.latency.endpoint)) {
+      advanceWatchClock(state.latency.milliseconds);
+    }
+    return state;
   };
 }
 
@@ -732,8 +737,8 @@ function createVerdictCliHandler(polls = [], fail) {
         /** @type {Field} */
         const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
         const query = input?.["query"] === undefined ? field("query") : stringValue(input["query"]);
-        const state = readPoll(program, query);
         const path = defined(argv[1]);
+        const state = readPoll(program, query, path);
         if (state.fail && shouldFail(path, query, state.fail)) {
           if (state.fail.firstPage) {
             print(state.fail.firstPage, 200, state.fail.firstHeaders);

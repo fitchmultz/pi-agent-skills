@@ -70,7 +70,7 @@ const short = (sha) => sha.slice(0, 7);
  * @param {ReadonlySet<string>} set
  * @returns {boolean}
  */
-function matchesCheckName(check, set) {
+export function matchesCheckName(check, set) {
   if (set.has(check.name)) {
     return true;
   }
