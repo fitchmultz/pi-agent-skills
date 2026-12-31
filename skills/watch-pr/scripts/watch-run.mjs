@@ -348,7 +348,9 @@ async function fetchRunState(client, base, target) {
     target.headSha !== undefined &&
     (run.head_sha?.toLowerCase() !== target.headSha || !isRecord(rawRun) || String(rawRun["id"]) !== target.runId)
   ) {
-    throw new QueryError(`GitHub returned a different run or commit than ${target.runId} on ${target.headSha}`);
+    throw new QueryError(`GitHub returned a different run or commit than ${target.runId} on ${target.headSha}`, {
+      retryable: false,
+    });
   }
   const jobPages = Array.isArray(rawJobPages) ? rawJobPages : [];
   const jobs = jobPages.flatMap((page) => {

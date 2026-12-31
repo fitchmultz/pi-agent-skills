@@ -112,11 +112,15 @@ export async function pollDeployment(client, base, target, host = "github.com") 
     };
   }
   if (!matchesDeploymentUrl(status.record["deployment_url"], path, host.toLowerCase())) {
-    throw new QueryError(`GitHub returned a status for a different deployment than ${deployment.id}`);
+    throw new QueryError(`GitHub returned a status for a different deployment than ${deployment.id}`, {
+      retryable: false,
+    });
   }
   const statusEnvironment = status.record["environment"];
   if (statusEnvironment !== undefined && statusEnvironment !== "" && statusEnvironment !== environment) {
-    throw new QueryError(`GitHub's latest status for deployment ${deployment.id} does not target ${environment}`);
+    throw new QueryError(`GitHub's latest status for deployment ${deployment.id} does not target ${environment}`, {
+      retryable: false,
+    });
   }
   const state = strOrNull(status.record["state"]) ?? "unknown";
   const view = { target, id: deployment.id, statusId: status.id, state };

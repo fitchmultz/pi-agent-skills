@@ -276,20 +276,22 @@ await test("an unresolved short SHA requests the full SHA while a new full SHA c
 
 await test("a matched GitHub run cannot pass if the fetched run's ID or commit changes", async () => {
   for (const mismatched of [workflow(201), workflow(200, { head_sha: OLD })]) {
-    const result = await watch(["--commit", HEAD, "--once"], (_program, argv) => {
-      switch (argv[1] ?? "") {
-        case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
-          return gitHubJson({ workflow_runs: [workflow(200)] });
-        case `${ACTIONS}/runs/200`:
-          return gitHubJson(mismatched);
-        case `${ACTIONS}/runs/200/jobs?per_page=100`:
-          return gitHubJson({ jobs: [] });
-        default:
-          assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
-      }
-    });
-    assert.equal(result.code, 7, result.stdout + result.stderr);
-    assert.match(result.stdout, /UNKNOWN:.*different run or commit/);
+    for (const flags of [["--timeout", "5"], ["--once"]]) {
+      const result = await watch(["--commit", HEAD, ...flags], (_program, argv) => {
+        switch (argv[1] ?? "") {
+          case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+            return gitHubJson({ workflow_runs: [workflow(200)] });
+          case `${ACTIONS}/runs/200`:
+            return gitHubJson(mismatched);
+          case `${ACTIONS}/runs/200/jobs?per_page=100`:
+            return gitHubJson({ jobs: [] });
+          default:
+            assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+        }
+      });
+      assert.equal(result.code, 7, result.stdout + result.stderr);
+      assert.match(result.stdout, /UNKNOWN:.*different run or commit/);
+    }
   }
 });
 
@@ -603,15 +605,17 @@ await test("deployment proof rejects mismatched status identity even when an old
       /status for a different deployment/,
     ],
   ])) {
-    const result = await watch([...DEPLOY_ARGS, "--once"], (_program, argv) => {
-      if (argv[1] === DEPLOYMENTS) {
-        return gitHubJson([deployment(12)]);
-      }
-      assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
-      return gitHubJson([status(22, "success"), status(23, "success", fields)]);
-    });
-    assert.equal(result.code, 7, result.stdout + result.stderr);
-    assert.match(result.stdout, reason);
+    for (const flags of [["--timeout", "5"], ["--once"]]) {
+      const result = await watch([...DEPLOY_ARGS, ...flags], (_program, argv) => {
+        if (argv[1] === DEPLOYMENTS) {
+          return gitHubJson([deployment(12)]);
+        }
+        assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
+        return gitHubJson([status(22, "success"), status(23, "success", fields)]);
+      });
+      assert.equal(result.code, 7, result.stdout + result.stderr);
+      assert.match(result.stdout, reason);
+    }
   }
 });
 
