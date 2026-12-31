@@ -44,7 +44,15 @@ import {
   renderQueryError,
   renderRun,
 } from "./watch-run-assess.mjs";
-import { discoverDepotRun, discoverGitHubRun, parseRunDiscovery, rejectDiscoveryFlags } from "./watch-run-discover.mjs";
+import { pollDeployment, renderDeployment } from "./watch-run-deploy.mjs";
+import {
+  discoverDepotRun,
+  discoverGitHubRun,
+  parseDiscoveryCommit,
+  parseRunDiscovery,
+  rejectDiscoveryFlags,
+  resolveGitHubCommit,
+} from "./watch-run-discover.mjs";
 
 /**
  * @typedef {import("./depot.mjs").DepotRun} DepotRun
@@ -55,7 +63,10 @@ import { discoverDepotRun, discoverGitHubRun, parseRunDiscovery, rejectDiscovery
  * @typedef {import("./watch-run-assess.mjs").RunOutcome} RunOutcome
  * @typedef {import("./watch-run-assess.mjs").RunView} RunView
  * @typedef {import("./watch-run-discover.mjs").RunDiscovery} RunDiscovery
- * @typedef {RunTarget | DepotTarget | RunDiscovery} WatchTarget
+ * @typedef {import("./watch-run-deploy.mjs").DeploymentTarget} DeploymentTarget
+ * @typedef {import("./watch-run-deploy.mjs").DeploymentView} DeploymentView
+ * @typedef {RunTarget | DepotTarget | RunDiscovery | DeploymentTarget} WatchTarget
+ * @typedef {RunView | DeploymentView | null} WatchView
  * @typedef {{
  *   target: WatchTarget,
  *   interval: number | undefined,
@@ -83,13 +94,16 @@ const TRANSIENT_DEPOT_HTTP = /\b(?:HTTP[ /](?:408|429|5\d\d)|status(?: code)?\s*
 
 const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
        watch-run.mjs [--commit SHA|HEAD] [--branch NAME] [--workflow NAME|FILE] [--event EVENT] [--org ORG] [--repo OWNER/NAME]
+       watch-run.mjs --environment NAME --commit SHA|HEAD [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--once]
 
 Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a concise verdict.
 With --commit or --branch, waits for a matching run to register before watching it.
+With --environment, watches GitHub deployment status for the exact commit and environment instead.
 
   <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
-  --commit           discover a run on this commit (HEAD, or 7 to 40 hex digits)
+  --commit           select this commit (HEAD, or 7 to 40 hex digits)
+  --environment      prove a GitHub deployment to this environment; use --commit with the merged commit, not the PR head
   --branch           discover a run for this branch (Depot: resolve the branch tip)
   --workflow         narrow discovery to this workflow name or file
   --event            narrow discovery to this trigger, such as push
@@ -102,8 +116,8 @@ With --commit or --branch, waits for a matching run to register before watching 
   --wait-for-approval  GitHub Actions only: keep polling across approval gates (overrides --stop-at-waiting)
   --once             evaluate the current run state and exit without polling
 
-Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on approval, 7 unknown or GitHub
-query failed, 8 timeout (or still running with --once), 64 usage or configuration error.
+Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on approval, 7 unknown or
+query failed, 8 timeout (or pending with --once), 64 usage or configuration error.
 `;
 
 class UsageError extends Error {}
@@ -196,6 +210,42 @@ async function resolveWatchTarget(rawTarget, values) {
 }
 
 /**
+ * @param {{ owner?: string, repo?: string, commit?: string, branch?: string, workflow?: string, event?: string, org?: string, environment?: string, "stop-at-waiting": boolean, "wait-for-approval": boolean, "until-job": string[] }} args
+ * @param {string | undefined} run
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<DeploymentTarget>}
+ */
+async function resolveDeploymentTarget(args, run, env) {
+  const environment = args.environment?.trim();
+  if (environment === undefined || environment.length === 0) {
+    throw new UsageError("--environment requires a non-empty name");
+  }
+  if (args.commit === undefined) {
+    throw new UsageError("--environment requires --commit SHA|HEAD for the merged commit");
+  }
+  if (
+    run !== undefined ||
+    args.branch !== undefined ||
+    args.workflow !== undefined ||
+    args.event !== undefined ||
+    args.org !== undefined ||
+    args["until-job"].length > 0 ||
+    args["stop-at-waiting"] ||
+    args["wait-for-approval"]
+  ) {
+    throw new UsageError(
+      "--environment cannot be combined with a run ID or URL, --branch, --workflow, --event, --org, --until-job, --stop-at-waiting, or --wait-for-approval",
+    );
+  }
+  const commit = await parseDiscoveryCommit(args.commit, env, UsageError);
+  const repository = await resolveRepo({ owner: args.owner, repo: args.repo });
+  if (repository === null) {
+    throw new UsageError("name the repository: --repo OWNER/NAME");
+  }
+  return { kind: "deployment", repository, commit, environment };
+}
+
+/**
  * @param {readonly string[]} argv
  * @param {NodeJS.ProcessEnv} env
  * @returns {Promise<WatchRunOptions | null>}
@@ -211,6 +261,7 @@ async function parse(argv, env) {
           owner: { type: "string" },
           run: { type: "string" },
           commit: { type: "string" },
+          environment: { type: "string" },
           branch: { type: "string" },
           workflow: { type: "string" },
           event: { type: "string" },
@@ -239,13 +290,15 @@ async function parse(argv, env) {
     throw new UsageError("name the workflow run once");
   }
   const rawTarget = positionals[0] ?? values.run;
-  if (rawTarget !== undefined) {
+  let target;
+  if (values.environment !== undefined) {
+    target = await resolveDeploymentTarget(values, rawTarget, env);
+  } else if (rawTarget === undefined) {
+    target = await parseRunDiscovery(values, env, UsageError);
+  } else {
     rejectDiscoveryFlags(values, UsageError);
+    target = await resolveWatchTarget(rawTarget, values);
   }
-  const target =
-    rawTarget === undefined
-      ? await parseRunDiscovery(values, env, UsageError)
-      : await resolveWatchTarget(rawTarget, values);
   const untilJobs = [...new Set(values["until-job"].map((name) => name.trim()))];
   if (untilJobs.some((name) => name.length === 0)) {
     throw new UsageError("--until-job must be a non-empty job name");
@@ -290,6 +343,12 @@ async function fetchRunState(client, base, target) {
   const run = asWorkflowRun(rawRun);
   if (!run) {
     throw new QueryError(`GitHub returned no workflow run for ${target.owner}/${target.repo} run ${target.runId}`);
+  }
+  if (
+    target.headSha !== undefined &&
+    (run.head_sha?.toLowerCase() !== target.headSha || !isRecord(rawRun) || String(rawRun["id"]) !== target.runId)
+  ) {
+    throw new QueryError(`GitHub returned a different run or commit than ${target.runId} on ${target.headSha}`);
   }
   const jobPages = Array.isArray(rawJobPages) ? rawJobPages : [];
   const jobs = jobPages.flatMap((page) => {
@@ -426,13 +485,13 @@ function initWatchContext(options, env) {
     target.host = host;
   }
   const client = createGhClient(executable, { env, host });
-  const base = `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/actions`;
+  const base = `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`;
   return { config, timeout, client, base, executable, source, host };
 }
 
 /** @param {WatchTarget} target */
 function watchRepository(target) {
-  if ("selector" in target) {
+  if ("repository" in target) {
     return target.repository;
   }
   return "org" in target ? null : target;
@@ -480,7 +539,7 @@ function isRetryableDepotError(error) {
  * @returns {number}
  */
 function writeQueryError(ctx, prefix, reason, code) {
-  if ("selector" in ctx.target) {
+  if ("repository" in ctx.target) {
     const { owner, repo } = ctx.target.repository;
     const cli = ctx.source.length > 0 ? `github cli: ${ctx.executable} (${ctx.source})\n` : "";
     process.stdout.write(`${prefix}: ${reason}\nrepository: ${owner}/${repo}\n${cli}`);
@@ -498,7 +557,7 @@ function writeQueryError(ctx, prefix, reason, code) {
  * @returns {number}
  */
 function writeDepotError(target, prefix, reason, code) {
-  if ("selector" in target) {
+  if ("repository" in target) {
     return writeQueryError({ target, executable: "depot", source: "" }, prefix, reason, code);
   }
   process.stdout.write(renderDepotError(target, prefix, reason));
@@ -638,9 +697,13 @@ async function main(argv, env) {
   const logProgress = createProgressLogger(log, elapsed);
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   /**
-   * @returns {Promise<{ view: RunView | null, outcome: RunOutcome }>}
+   * @returns {Promise<{ view: WatchView, outcome: RunOutcome }>}
    */
   async function pollOnce() {
+    if ("kind" in target && client !== undefined) {
+      target.commit = await resolveGitHubCommit(client, base, target.commit);
+      return pollDeployment(client, base, target, host);
+    }
     if ("selector" in target) {
       const matched = await discoverTarget(target);
       if (matched === null) {
@@ -665,24 +728,27 @@ async function main(argv, env) {
       const view = await fetchDepotState(depot, depotRun);
       return { view, outcome: assessRun(view, options) };
     }
-    if (client !== undefined) {
-      return assessGitHubTarget(client, base, target, options, waitForApproval);
+    if ("runId" in target && client !== undefined) {
+      return assessGitHubTarget(client, `${base}/actions`, target, options, waitForApproval);
     }
     throw new UsageError("invalid watch target");
   }
 
   /** @param {RunDiscovery} discovery @returns {Promise<{ target: RunTarget | DepotTarget, name: string } | null>} */
-  function discoverTarget(discovery) {
+  async function discoverTarget(discovery) {
     if (discovery.org !== undefined) {
       return discoverDepotRun(discovery, discovery.org, client);
     }
     if (client === undefined) {
       throw new UsageError("invalid GitHub discovery target");
     }
-    return discoverGitHubRun(client, base, discovery, host);
+    if (discovery.commit !== undefined) {
+      discovery.commit = await resolveGitHubCommit(client, base, discovery.commit);
+    }
+    return discoverGitHubRun(client, `${base}/actions`, discovery, host);
   }
 
-  /** @param {RunView | null} view @param {RunOutcome} outcome */
+  /** @param {WatchView} view @param {RunOutcome} outcome */
   function finishPoll(view, outcome) {
     if (view === null) {
       return finishDiscoveryWait(outcome);
@@ -696,10 +762,11 @@ async function main(argv, env) {
       });
     }
     if (outcome.kind === "waiting") {
-      logProgress(`waiting on ${(view.run.head_sha ?? "unknown").slice(0, 7)}: ${(outcome.waiting ?? []).join("; ")}`);
+      const sha = "run" in view ? (view.run.head_sha ?? "unknown") : view.target.commit;
+      logProgress(`waiting on ${sha.slice(0, 7)}: ${(outcome.waiting ?? []).join("; ")}`);
       return null;
     }
-    process.stdout.write(renderRun(view, outcome));
+    process.stdout.write("run" in view ? renderRun(view, outcome) : renderDeployment(view, outcome));
     return outcome.exitCode ?? EXIT.unknown;
   }
 
@@ -714,7 +781,7 @@ async function main(argv, env) {
     return null;
   }
 
-  /** @type {{ view: RunView | null, outcome: RunOutcome } | null} */
+  /** @type {{ view: WatchView, outcome: RunOutcome } | null} */
   let lastWaiting = null;
   const errorBase = { executable, source, backoff, once, elapsed, remaining, timedOut, sleep, log };
   try {
@@ -725,7 +792,7 @@ async function main(argv, env) {
           return exitCode;
         }
       }
-      /** @type {RunView | null} */
+      /** @type {WatchView} */
       let view;
       /** @type {RunOutcome} */
       let outcome;

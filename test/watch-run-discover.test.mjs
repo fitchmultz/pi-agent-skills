@@ -9,13 +9,23 @@ const { runWatchRun } = await import("../skills/watch-pr/scripts/watch-run.mjs")
 const HEAD = "abe04d463cbda8f7f34b2237de00fcea57cb4c45";
 const OLD = "11a9aa048330dd5d4ea528e1884db45fcc7054b1";
 const REPO = "acme/app";
-const ACTIONS = `repos/${REPO}/actions`;
+const REPO_PATH = `repos/${REPO}`;
+const ACTIONS = `${REPO_PATH}/actions`;
 
 /** @import {MockCliHandler, MockCliResult} from "../test-support/watch-pr-harness.mjs" */
 
 /** @param {unknown} value @returns {MockCliResult} */
 function gitHubJson(value) {
   return { stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify(value)}\n` };
+}
+
+/** @param {number} code @param {string} message @returns {MockCliResult} */
+function gitHubError(code, message) {
+  return {
+    code: 1,
+    stdout: `HTTP/2.0 ${code}\r\n\r\n${JSON.stringify({ message })}\n`,
+    stderr: `gh: ${message} (HTTP ${code})`,
+  };
 }
 
 /** @param {unknown} value @returns {MockCliResult} */
@@ -88,7 +98,14 @@ await test("GitHub discovery resolves HEAD once, pushes filters to GitHub, and l
       assert.deepEqual(argv, ["rev-parse", "--verify", "HEAD^{commit}"]);
       return { stdout: `${HEAD}\n` };
     }
+    if (argv[1]?.startsWith(`${ACTIONS}/workflows/DEPLOY.YML/runs?`) === true) {
+      return gitHubError(404, "Not Found");
+    }
     if (argv[1]?.startsWith(`${ACTIONS}/runs?`) === true) {
+      assert.equal(lists, 1);
+      return gitHubJson({ workflow_runs: [] });
+    }
+    if (argv[1]?.startsWith(`${ACTIONS}/workflows/deploy.yml/runs?`) === true) {
       const query = new URLSearchParams(argv[1].split("?")[1]);
       assert.deepEqual(Object.fromEntries(query), {
         per_page: "100",
@@ -125,13 +142,20 @@ await test("GitHub discovery resolves HEAD once, pushes filters to GitHub, and l
   assert.equal(result.calls.filter(({ program }) => program === "git").length, 1);
 });
 
-await test("GitHub discovery filters short SHAs locally and matches workflow display names case-insensitively", async () => {
+await test("GitHub discovery resolves short SHAs before search and matches display names case-insensitively", async () => {
   const result = await watch(["--commit", "ABE04D4", "--workflow", "dEpLoY", "--once"], (program, argv) => {
     assert.equal(program, "gh");
     switch (argv[1] ?? "") {
-      case `${ACTIONS}/runs?per_page=100`:
+      case `${REPO_PATH}/commits/abe04d4`:
+        return gitHubJson({ sha: HEAD });
+      case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
         return gitHubJson({
-          workflow_runs: [workflow(200, { head_sha: OLD }), workflow(199, { name: "Deploy Preview" }), workflow(198)],
+          workflow_runs: [
+            workflow(201, { head_sha: `${HEAD.slice(0, 7)}${OLD.slice(7)}` }),
+            workflow(200, { head_sha: OLD }),
+            workflow(199, { name: "Deploy Preview" }),
+            workflow(198),
+          ],
         });
       case `${ACTIONS}/runs/198`:
         return gitHubJson(workflow(198));
@@ -146,15 +170,15 @@ await test("GitHub discovery filters short SHAs locally and matches workflow dis
 });
 
 await test("GitHub discovery searches beyond the first 100 results when no earlier workflow matches", async () => {
-  const result = await watch(["--commit", "abe04d4", "--workflow", "deploy.yml", "--once"], (program, argv) => {
+  const result = await watch(["--commit", HEAD, "--workflow", "Deploy", "--once"], (program, argv) => {
     assert.equal(program, "gh");
     switch (argv[1] ?? "") {
-      case `${ACTIONS}/runs?per_page=100`:
+      case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
         return gitHubJson({
           total_count: 101,
-          workflow_runs: Array.from({ length: 100 }, (_, index) => workflow(300 - index, { head_sha: OLD })),
+          workflow_runs: Array.from({ length: 100 }, (_, index) => workflow(300 - index, { name: "Another workflow" })),
         });
-      case `${ACTIONS}/runs?per_page=100&page=2`:
+      case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}&page=2`:
         return gitHubJson({ total_count: 101, workflow_runs: [workflow(200)] });
       case `${ACTIONS}/runs/200`:
         return gitHubJson(workflow(200));
@@ -166,6 +190,64 @@ await test("GitHub discovery searches beyond the first 100 results when no earli
   });
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /matched Deploy \(run 200\)/);
+});
+
+await test("GitHub file selectors use native filtering while YAML-like display aliases still work", async () => {
+  for (const alias of [false, true]) {
+    const run = alias ? workflow(200, { name: "Deploy.YML", path: ".github/workflows/other.yml" }) : workflow(200);
+    const result = await watch(["--branch", "main", "--workflow", "deploy.yml", "--once"], (_program, argv) => {
+      switch (argv[1] ?? "") {
+        case `${ACTIONS}/workflows/deploy.yml/runs?per_page=100&branch=main`:
+          return alias ? gitHubError(404, "Not Found") : gitHubJson({ workflow_runs: [run] });
+        case `${ACTIONS}/runs?per_page=100&branch=main`:
+          assert.ok(alias, "a native workflow hit must not scan repo runs");
+          return gitHubJson({ workflow_runs: [run] });
+        case `${ACTIONS}/runs/200`:
+          return gitHubJson(run);
+        case `${ACTIONS}/runs/200/jobs?per_page=100`:
+          return gitHubJson({ jobs: [] });
+        default:
+          assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+      }
+    });
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+  }
+});
+
+await test("an unresolved short SHA requests the full SHA while a new full SHA can wait for registration", async () => {
+  const abbreviated = await watch(["--commit", HEAD.slice(0, 7), "--once"], (_program, argv) => {
+    assert.equal(argv[1], `${REPO_PATH}/commits/${HEAD.slice(0, 7)}`);
+    return gitHubError(422, `No commit found for SHA: ${HEAD.slice(0, 7)}`);
+  });
+  assert.equal(abbreviated.code, 7, abbreviated.stdout + abbreviated.stderr);
+  assert.match(abbreviated.stdout, /UNKNOWN:.*pass the full commit SHA/);
+  assert.equal(abbreviated.calls.length, 1);
+
+  const full = await watch(["--commit", HEAD, "--once"], (_program, argv) => {
+    assert.equal(argv[1], `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`);
+    return gitHubJson({ workflow_runs: [] });
+  });
+  assert.equal(full.code, 8, full.stdout + full.stderr);
+  assert.match(full.stdout, /PENDING: waiting for workflow run/);
+});
+
+await test("a matched GitHub run cannot pass if the fetched run's ID or commit changes", async () => {
+  for (const mismatched of [workflow(201), workflow(200, { head_sha: OLD })]) {
+    const result = await watch(["--commit", HEAD, "--once"], (_program, argv) => {
+      switch (argv[1] ?? "") {
+        case `${ACTIONS}/runs?per_page=100&head_sha=${HEAD}`:
+          return gitHubJson({ workflow_runs: [workflow(200)] });
+        case `${ACTIONS}/runs/200`:
+          return gitHubJson(mismatched);
+        case `${ACTIONS}/runs/200/jobs?per_page=100`:
+          return gitHubJson({ jobs: [] });
+        default:
+          assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+      }
+    });
+    assert.equal(result.code, 7, result.stdout + result.stderr);
+    assert.match(result.stdout, /UNKNOWN:.*different run or commit/);
+  }
 });
 
 await test("discovery query errors identify the configured GitHub CLI", async () => {
@@ -212,7 +294,7 @@ await test("Depot discovery resolves a branch, filters the workflow list, and wa
           "workflow",
           "list",
           "-n",
-          "20",
+          "200",
           "--repo",
           REPO,
           "--sha",
@@ -229,7 +311,11 @@ await test("Depot discovery resolves a branch, filters the workflow list, and wa
           lists === 1
             ? []
             : [
-                { workflow_id: "wrong", name: "Test", workflow_path: ".depot/workflows/test.yml" },
+                ...Array.from({ length: 25 }, (_, index) => ({
+                  workflow_id: `other-${index}`,
+                  name: "Test",
+                  workflow_path: ".depot/workflows/test.yml",
+                })),
                 { workflow_id: "deploy", name: "Deploy to prod", workflow_path: ".depot/workflows/deploy.yml" },
               ],
         );
@@ -269,7 +355,7 @@ await test("a Depot commit selector needs no GitHub authentication or branch loo
       "workflow",
       "list",
       "-n",
-      "20",
+      "200",
       "--repo",
       REPO,
       "--sha",
@@ -299,7 +385,7 @@ await test("Depot only sends --name for display names, leaving YAML selectors fo
           "workflow",
           "list",
           "-n",
-          "20",
+          "200",
           "--repo",
           REPO,
           "--sha",
@@ -315,6 +401,19 @@ await test("Depot only sends --name for display names, leaving YAML selectors fo
     );
     assert.equal(result.code, 8, result.stdout + result.stderr);
   }
+});
+
+await test("Depot reports insufficient evidence when a filename does not match within its full result window", async () => {
+  const result = await watch(
+    ["--org", "team", "--commit", HEAD, "--workflow", "deploy.yml", "--once"],
+    (program, argv) => {
+      assert.equal(program, "depot");
+      assert.deepEqual(argv.slice(0, 5), ["ci", "workflow", "list", "-n", "200"]);
+      return json(Array.from({ length: 200 }, () => ({ workflow_path: ".depot/workflows/test.yml" })));
+    },
+  );
+  assert.equal(result.code, 7, result.stdout + result.stderr);
+  assert.match(result.stdout, /UNKNOWN:.*200 most recent results/);
 });
 
 await test("Depot discovery rejects a commit and a branch together before making any query", async () => {
@@ -343,6 +442,168 @@ await test("workflow discovery rejects mixed selectors, invalid commits, empty s
   ]) {
     const result = await watch(args);
     assert.equal(result.code, 64, result.stderr);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
+const DEPLOYMENTS = `${REPO_PATH}/deployments?per_page=100&sha=${HEAD}&environment=production`;
+const DEPLOY_ARGS = ["--commit", HEAD, "--environment", "production"];
+
+/** @param {number} id @param {Record<string, unknown>} [fields] */
+function deployment(id, fields = {}) {
+  return { id, sha: HEAD, environment: "production", created_at: "2026-12-30T12:00:00Z", ...fields };
+}
+
+/** @param {number} id @param {string} state @param {Record<string, unknown>} [fields] */
+function status(id, state, fields = {}) {
+  return {
+    id,
+    state,
+    environment: "production",
+    deployment_url: `https://api.github.com/${REPO_PATH}/deployments/12`,
+    created_at: "2026-12-30T12:01:00Z",
+    ...fields,
+  };
+}
+
+await test("deployment proof never checks workflows and ignores previews or deployments for another commit", async () => {
+  for (const [flags, resultLabel] of /** @type {const} */ ([
+    [["--once"], /^PENDING: waiting for deployment to production on abe04d4/m],
+    [["--timeout", "20"], /^TIMEOUT: timed out after 20 s; waiting for deployment to production on abe04d4/m],
+  ])) {
+    const result = await watch([...DEPLOY_ARGS, ...flags], (program, argv) => {
+      assert.equal(program, "gh");
+      assert.equal(argv[1], DEPLOYMENTS);
+      assert.ok(argv.includes("--paginate"));
+      return gitHubJson([deployment(20, { sha: OLD }), deployment(21, { environment: "preview" })]);
+    });
+    assert.equal(result.code, 8, result.stdout + result.stderr);
+    assert.match(result.stdout, resultLabel);
+  }
+});
+
+await test("deployment proof follows registration and pending statuses until the latest deployment succeeds", async () => {
+  let lists = 0;
+  let statuses = 0;
+  const result = await watch(["--commit", "ABE04D4", "--environment", "production"], (program, argv) => {
+    assert.equal(program, "gh");
+    switch (argv[1] ?? "") {
+      case `${REPO_PATH}/commits/abe04d4`:
+        return gitHubJson({ sha: HEAD });
+      case DEPLOYMENTS:
+        lists += 1;
+        return lists === 1
+          ? gitHubJson([])
+          : {
+              stdout: [
+                gitHubJson([deployment(11, { created_at: "2026-12-30T11:00:00Z" })]).stdout,
+                gitHubJson([deployment(12, { production_environment: false })]).stdout,
+              ].join(""),
+            };
+      case `${REPO_PATH}/deployments/12/statuses?per_page=100`:
+        assert.ok(argv.includes("--paginate"));
+        statuses += 1;
+        if (statuses === 1) {
+          return gitHubJson([]);
+        }
+        if (statuses <= 3) {
+          return gitHubJson([status(22, statuses === 2 ? "queued" : "in_progress")]);
+        }
+        return {
+          stdout: [
+            gitHubJson([status(22, "in_progress")]).stdout,
+            gitHubJson([status(23, "success", { environment: "" })]).stdout,
+          ].join(""),
+        };
+      default:
+        assert.fail(`unexpected GitHub request: ${argv.join(" ")}`);
+    }
+  });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.match(
+    result.stdout,
+    new RegExp(`^PASSED\\nrepository: ${REPO}\\ncommit: ${HEAD}\\nenvironment: production`, "m"),
+  );
+  assert.match(result.stdout, /^deployment: 12 \(success\)\ndeployment status: 23$/m);
+  assert.equal(statuses, 4);
+  assert.equal(result.calls.filter(({ argv }) => argv[1] === `${REPO_PATH}/commits/abe04d4`).length, 1);
+});
+
+await test("the latest deployment status overrides older successes, including when inactive or skipped", async () => {
+  for (const [state, code, verdict] of /** @type {const} */ ([
+    ["pending", 8, "PENDING"],
+    ["error", 4, "FAILED"],
+    ["failure", 4, "FAILED"],
+    ["inactive", 4, "FAILED"],
+    ["skipped", 4, "FAILED"],
+  ])) {
+    const result = await watch([...DEPLOY_ARGS, "--once"], (_program, argv) => {
+      if (argv[1] === DEPLOYMENTS) {
+        // Two deployments registered in the same second. Higher ID wins.
+        return gitHubJson([deployment(11), deployment(12)]);
+      }
+      assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
+      return gitHubJson([status(22, "success"), status(23, state)]);
+    });
+    assert.equal(result.code, code, result.stdout + result.stderr);
+    assert.match(result.stdout, new RegExp(`^${verdict}:`, "m"));
+    assert.ok(result.stdout.includes(`deployment: 12 (${state})`));
+  }
+});
+
+await test("deployment proof rejects mismatched status identity even when an older status succeeded", async () => {
+  for (const [fields, reason] of /** @type {const} */ ([
+    [{ environment: "preview" }, /latest status .* does not target production/],
+    [{ deployment_url: `https://api.github.com/${REPO_PATH}/deployments/11` }, /status for a different deployment/],
+    [
+      { deployment_url: "https://api.github.com/repos/acme/another/deployments/12" },
+      /status for a different deployment/,
+    ],
+  ])) {
+    const result = await watch([...DEPLOY_ARGS, "--once"], (_program, argv) => {
+      if (argv[1] === DEPLOYMENTS) {
+        return gitHubJson([deployment(12)]);
+      }
+      assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
+      return gitHubJson([status(22, "success"), status(23, "success", fields)]);
+    });
+    assert.equal(result.code, 7, result.stdout + result.stderr);
+    assert.match(result.stdout, reason);
+  }
+});
+
+await test("a deployment query failure is unknown rather than pending or passed", async () => {
+  const result = await watch([...DEPLOY_ARGS, "--once"], (_program, argv) => {
+    if (argv[1] === DEPLOYMENTS) {
+      return gitHubJson([deployment(12)]);
+    }
+    assert.equal(argv[1], `${REPO_PATH}/deployments/12/statuses?per_page=100`);
+    return gitHubError(403, "Resource not accessible by integration");
+  });
+  assert.equal(result.code, 7, result.stdout + result.stderr);
+  assert.match(result.stdout, /^UNKNOWN: GitHub query failed:.*Resource not accessible by integration/m);
+});
+
+await test("deployment mode requires a commit and rejects all run-only selectors before querying", async () => {
+  for (const args of [
+    ["--environment", "production"],
+    ["--commit", HEAD, "--environment", " "],
+    ...[
+      ["123"],
+      ["--run", "123"],
+      ["https://depot.dev/orgs/team/workflows/deploy"],
+      ["--org", "team"],
+      ["--branch", "main"],
+      ["--workflow", "Deploy"],
+      ["--event", "push"],
+      ["--until-job", "Deploy"],
+      ["--stop-at-waiting"],
+      ["--wait-for-approval"],
+    ].map((runSelector) => DEPLOY_ARGS.concat(runSelector)),
+  ]) {
+    const result = await watch(args);
+    assert.equal(result.code, 64, result.stdout + result.stderr);
+    assert.match(result.stderr, /--environment (cannot be combined|requires)/);
     assert.deepEqual(result.calls, []);
   }
 });

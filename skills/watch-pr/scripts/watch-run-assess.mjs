@@ -13,6 +13,7 @@ import { formatBoundedBlock, plural, some } from "./verdict.mjs";
  *   owner: string,
  *   repo: string,
  *   runId: string,
+ *   headSha?: string | undefined,
  *   attempt?: string | undefined,
  *   host?: string | undefined,
  * }} RunTarget
@@ -697,7 +698,7 @@ const HEADLINE_PREFIX = {
 };
 
 /** @param {RunOutcome} outcome */
-function headline(outcome) {
+export function headline(outcome) {
   if (outcome.kind === "passed") {
     return "PASSED";
   }
