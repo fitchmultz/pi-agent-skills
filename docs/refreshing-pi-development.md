@@ -284,7 +284,7 @@ Every command must exit with status 0 (`npm test` already runs `test/discovery.t
 
 `npm test` checks the pinned official SDK and companion packages by default. When it fails in `test/pi-development-facts.test.mjs`, follow [Answer a failure of the check](#answer-a-failure-of-the-check). Use the local matrix to check the fork as well as the `fork` lane in step 7.
 
-`npm test` also runs the helper tests of other skills. Those tests need Python 3, `uv`, and PMD with Java. [Maintaining the skills](maintaining-skills.md#validation) lists the tools. Install a missing tool when you can. If you cannot, you may accept a failure only in `test/code-smells-collect.test.mjs` or `test/code-smells-structure.test.mjs`, and only when the error names the missing tool. Name those files in the pull request body. The `compatibility / compatibility` workflow runs them on Linux.
+`npm test` also runs the helper tests of other skills. Those tests need Python 3, `uv`, and PMD with Java. [Maintaining the skills](maintaining-skills.md#validation) lists the tools. Install a missing tool when you can. If you cannot, you may accept a failure only in the code-smells collector or structure tests (`test/code-smells-collect.test.mjs` or `test/code-smells-structure*.test.mjs`), and only when the error names the missing tool. Name those files in the pull request body. The `compatibility / compatibility` workflow runs them on Linux.
 
 ### 6. Commit, push, and open the pull request
 
