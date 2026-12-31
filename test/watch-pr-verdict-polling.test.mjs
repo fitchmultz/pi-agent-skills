@@ -90,7 +90,7 @@ nodeTest("query failure JSON marks a missing GitHub CLI but not a retryable 502"
     assert.equal(transient["exitCode"], 7);
     assert.equal(transient["pr"], secondUrl);
     assert.equal("retryable" in transient, false);
-    assert.deepEqual(transient["queryRetry"], mode.length === 0 ? undefined : { attemptLimit: 5 });
+    assert.deepEqual(transient["queryRetry"], mode.length === 0 ? undefined : { kind: "query", attemptLimit: 5 });
     assert.match(String(transient["verdict"]), /502: Bad Gateway/);
     assert.equal(multi.calls.length, mode.length === 0 ? 5 : 1);
   }
@@ -288,6 +288,9 @@ nodeTest("an explained merge block or another unknown is not rechecked", async (
   const knownFailure = await watch([{ pullRequest: blocked, checkRuns: [check("CI", "failure")] }], once);
   assert.equal(knownFailure.code, 4);
   assert.equal(parseObject(knownFailure.out)["needsInitialCheckRecheck"], undefined);
+  const approval = await watch([{ pullRequest: open({ reviewDecision: "REVIEW_REQUIRED" }) }], once);
+  assert.equal(approval.code, 6);
+  assert.equal(parseObject(approval.out)["needsInitialCheckRecheck"], true);
 });
 
 nodeTest("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", async () => {
@@ -356,7 +359,7 @@ nodeTest("a REST primary rate limit on a later page waits without spending query
   const json = await watch([limited(reset)], { args: ["--once", "--json"] });
   assert.equal(json.code, 7);
   assert.equal("retryable" in parseObject(json.out), false);
-  assert.deepEqual(parseObject(json.out)["queryRetry"], { notBeforeMs: reset * 1000 });
+  assert.deepEqual(parseObject(json.out)["queryRetry"], { kind: "primary", notBeforeMs: reset * 1000 });
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
   const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });
@@ -411,6 +414,14 @@ nodeTest("GraphQL rate reports use their own reset or Retry-After, not a failed 
       body: { errors: [{ type: "RATE_LIMITED", message }] },
     },
   };
+  const lower = Date.now();
+  const once = await watch([restricted], { args: ["--once", "--json"] });
+  assert.equal(once.code, 7);
+  const retry = object(parseObject(once.out)["queryRetry"]);
+  assert.equal(retry["kind"], "secondary");
+  assert.equal(retry["attemptLimit"], 5);
+  const notBefore = retry["notBeforeMs"];
+  assert.ok(typeof notBefore === "number" && notBefore >= lower + 1000);
   const resumed = await watch([restricted, done], { args: ["--timeout", "4"] });
   assert.equal(resumed.code, 0, resumed.out);
   const reads = resumed.calls.filter(({ argv }) => argv.some((arg) => arg.includes("reviewThreads")));

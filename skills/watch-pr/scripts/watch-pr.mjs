@@ -51,6 +51,9 @@ import { createPriorCheckReader } from "./watch-pr-stale-checks.mjs";
  * @typedef {import("./verdict.mjs").ExpectedChecks} ExpectedChecks
  * @typedef {import("./verdict.mjs").ReadinessOutcome} ReadinessOutcome
  * @typedef {import("./verdict.mjs").ReviewerState} ReviewerState
+ * @typedef {{ kind: "query" | "auth", attemptLimit: number } |
+ *   { kind: "primary", notBeforeMs: number } |
+ *   { kind: "secondary", notBeforeMs: number, attemptLimit: number }} QueryRetry
  * @typedef {{
  *   pr: PrTarget,
  *   startHead: string | null,
@@ -534,7 +537,7 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
    * @param {number} exitCode
    * @param {string} reason
    * @param {boolean} [nonRetryable]
-   * @param {{ attemptLimit: number } | { notBeforeMs: number }} [queryRetry]
+   * @param {QueryRetry} [queryRetry]
    * @returns {WatchResult}
    */
   function queryBlocked(exitCode, reason, nonRetryable = false, queryRetry) {
@@ -823,7 +826,14 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
       return { done: true, result: queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${description}`) };
     }
     if (decision.action === "abort") {
-      const retry = decision.retryAtMs === undefined ? undefined : { notBeforeMs: decision.retryAtMs };
+      /** @type {QueryRetry | undefined} */
+      let retry;
+      if (decision.retryAtMs !== undefined) {
+        retry =
+          limit.kind === "secondary"
+            ? { kind: "secondary", notBeforeMs: decision.retryAtMs, attemptLimit: MAX_QUERY_FAILURES }
+            : { kind: "primary", notBeforeMs: decision.retryAtMs };
+      }
       return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, false, retry) };
     }
     lastQueryError = description;
@@ -845,8 +855,12 @@ function createWatchSession(pr, options, { settingsPath, settings, env, shared, 
     }
     const decision = backoff.onFailure(error, state);
     if (decision.action === "abort") {
+      /** @type {QueryRetry | undefined} */
       const retry = error.retryable
-        ? { attemptLimit: error.authError ? MAX_AUTH_FAILURES : MAX_QUERY_FAILURES }
+        ? {
+            kind: error.authError ? "auth" : "query",
+            attemptLimit: error.authError ? MAX_AUTH_FAILURES : MAX_QUERY_FAILURES,
+          }
         : undefined;
       return { done: true, result: queryBlocked(EXIT[decision.kind], decision.message, !error.retryable, retry) };
     }

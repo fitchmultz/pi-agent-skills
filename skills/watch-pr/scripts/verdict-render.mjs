@@ -15,7 +15,7 @@ import { clip, formatVerdictComment, formatVerdictThread } from "./threads.mjs";
  * @typedef {import("./verdict-checks.mjs").ReviewerState} ReviewerState
  * @typedef {{ kind: "merged", exitCode: number }
  *   | { kind: "ready", exitCode: number }
- *   | { kind: "blocked", exitCode: number, reason: string }
+ *   | { kind: "blocked", exitCode: number, reason: string, needsInitialCheckRecheck?: true }
  *   | { kind: "unknown", exitCode: number, reason: string, needsInitialCheckRecheck?: true }} SettledOutcome
  * @typedef {{ items: string[], before: string[], more: string }} BlockPart
  * @typedef {"ejected" | "unmergeable"} MergeQueueFailure

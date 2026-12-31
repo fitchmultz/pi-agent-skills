@@ -481,7 +481,9 @@ export function assessReadiness(
     return { kind: "waiting", waiting: ["checks may not have registered yet"] };
   }
   const settled = settledReadinessOutcome(facts, absent, expected, reviewers, mergeWithoutApproval, requiredChecksOnly);
-  return reportFirstLook === true && needsInitialCheckRecheck && settled.kind === "unknown"
+  return reportFirstLook === true &&
+    needsInitialCheckRecheck &&
+    (settled.kind === "unknown" || settled.kind === "blocked")
     ? { ...settled, needsInitialCheckRecheck: true }
     : settled;
 }
