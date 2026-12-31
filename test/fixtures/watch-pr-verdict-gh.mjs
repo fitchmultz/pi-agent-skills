@@ -160,11 +160,13 @@ function workflowTrees(state, field) {
   };
 }
 
-/** @param {JsonObject} state */
-function confirmedPullRequest(state) {
+/** @param {JsonObject} state @param {string} query */
+function confirmedPullRequest(state, query) {
   const {
     pullRequest: pr,
     confirmState,
+    confirmIsDraft,
+    confirmReviewDecision,
     confirmMergeState,
     confirmMerge,
     confirmHead,
@@ -174,26 +176,40 @@ function confirmedPullRequest(state) {
   } = state;
   const {
     state: prState,
+    isDraft,
+    reviewDecision,
     mergeable,
     mergeStateStatus,
     potentialMergeCommit,
     headRefOid,
+    headRefName,
+    headRepository,
     baseRefName,
     baseRefOid,
     baseRef,
+    mergeQueueEntry,
   } = record(pr);
+  const { mergeQueueEntry: confirmedQueue, ...overrides } = record(state["confirmPullRequest"] ?? {});
   return pullRequest(
     state,
     {
       state: confirmState ?? prState,
+      isDraft: confirmIsDraft ?? isDraft,
+      reviewDecision: confirmReviewDecision === undefined ? reviewDecision : confirmReviewDecision,
       mergeable,
       mergeStateStatus: confirmMergeState ?? mergeStateStatus,
       potentialMergeCommit: confirmMerge ?? potentialMergeCommit,
       headRefOid: confirmHead ?? headRefOid,
+      headRefName,
+      headRepository,
       baseRefName: confirmBaseRef ?? baseRefName,
       baseRefOid,
       baseRef:
         typeof confirmBaseHead === "string" && confirmBaseHead !== "" ? { target: { oid: confirmBaseHead } } : baseRef,
+      ...overrides,
+      ...(query.includes("mergeQueueEntry")
+        ? { mergeQueueEntry: confirmedQueue === undefined ? mergeQueueEntry : confirmedQueue }
+        : {}),
     },
     confirmDefaultHead,
   );
@@ -290,7 +306,7 @@ function graphqlResponse(state, query, field, input, log) {
     const commit = record(state["commitObjects"] ?? {})[field("oid")] ?? null;
     return { data: { repository: { object: commit } } };
   } else if (query.includes("headRefOid")) {
-    return confirmedPullRequest(state);
+    return confirmedPullRequest(state, query);
   }
   return threadResponse(state, query, field, input, log);
 }

@@ -56,7 +56,8 @@ export const CHECK_WORKFLOW_SOURCE = Symbol("checkWorkflowSource");
  *   mergeable: string,
  *   isDraft: boolean,
  *   mergeState: string,
- *   reviewDecision?: string | null | undefined,
+ *   reviewDecision: string | null,
+ *   mergeQueue: MergeQueueInfo | null,
  *   mergeHead?: string | null | undefined,
  *   staleMerge?: string | null | undefined,
  *   staleBase?: string | null | undefined,
@@ -658,7 +659,8 @@ export function extractRevisions(page, pr, workflowRefs) {
     mergeable: strOrNull(node["mergeable"]) ?? "",
     isDraft: node["isDraft"] === true,
     mergeState: strOrNull(node["mergeStateStatus"]) ?? "",
-    ...("reviewDecision" in node ? { reviewDecision: strOrNull(node["reviewDecision"]) } : {}),
+    reviewDecision: strOrNull(node["reviewDecision"]),
+    mergeQueue: parseMergeQueue(node["mergeQueueEntry"]),
   };
   if (!workflowRefs) {
     return identity;
@@ -672,7 +674,7 @@ export function extractRevisions(page, pr, workflowRefs) {
  * @param {unknown} raw
  * @returns {MergeQueueInfo | null}
  */
-export function parseMergeQueue(raw) {
+function parseMergeQueue(raw) {
   if (!isRecord(raw)) {
     return null;
   }

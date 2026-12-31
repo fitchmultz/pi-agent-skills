@@ -36,6 +36,8 @@ const GITHUB_PAGE_SIZE = 100;
 // GitHub returns at most 1,000 results for a filtered workflow run search.
 const GITHUB_MAX_PAGES = 1000 / GITHUB_PAGE_SIZE;
 const DEPOT_WORKFLOW_LIMIT = 200;
+const YAML_EXTENSION = /\.ya?ml$/i;
+const GITHUB_WORKFLOW_PATH = /^((?:(?:[^/@]+\/[^/@]+\/)?\.github\/workflows\/|workflows\/)?[^/]+\.ya?ml)(?:@.+)?$/i;
 
 /**
  * @param {DiscoveryArgs} args
@@ -145,20 +147,62 @@ export async function resolveGitHubCommit(client, repoPath, commit) {
   return sha;
 }
 
+/** @param {string | undefined} workflow */
+function parseWorkflowSelector(workflow) {
+  const match = /^(?:(?:(\.github|\.depot)\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(workflow ?? "");
+  const filename = match?.[2];
+  return {
+    key: workflow?.toLowerCase(),
+    filename,
+    pathOnly: filename !== undefined && filename !== workflow,
+    root: match?.[1]?.toLowerCase(),
+  };
+}
+
 /**
- * @param {string | undefined} wanted
- * @param {unknown} rawName
- * @param {unknown} rawPath
- * @returns {boolean}
+ * @param {Record<string, unknown>} run
+ * @param {"path" | "workflow_path"} field
  */
-function matchesWorkflow(wanted, rawName, rawPath) {
-  if (wanted === undefined) {
-    return true;
+function workflowPath(run, field) {
+  const path = strOrNull(run[field]);
+  if (path === null || field === "workflow_path") {
+    return path;
   }
-  const name = strOrNull(rawName)?.toLowerCase();
-  const path = strOrNull(rawPath)?.split("@")[0]?.toLowerCase() ?? "";
-  const file = basename(path);
-  return [name, path, file, `workflows/${file}`].includes(wanted.toLowerCase());
+  const file = GITHUB_WORKFLOW_PATH.exec(path)?.[1];
+  const branch = strOrNull(run["head_branch"]);
+  if (file === undefined || branch === null || !path.endsWith(`@${branch}`)) {
+    return file ?? path;
+  }
+  // A confirmed ref can start after an earlier YAML extension in the filename.
+  const branchFile = path.slice(0, -branch.length - 1);
+  return branchFile.length < file.length && YAML_EXTENSION.test(branchFile) ? branchFile : file;
+}
+
+/**
+ * @param {Record<string, unknown>[]} runs
+ * @param {ReturnType<typeof parseWorkflowSelector>} selector
+ * @param {"path" | "workflow_path"} pathField
+ * @param {boolean} [requirePath] Native workflow lookups must match the file, even for bare selectors.
+ */
+function selectWorkflowRun(runs, { key, filename, pathOnly }, pathField, requirePath = false) {
+  if (key === undefined) {
+    return { run: newestRun(runs), provisional: false };
+  }
+  const files = runs.filter((run) => {
+    const path = workflowPath(run, pathField)?.toLowerCase();
+    if (path === undefined || path === "") {
+      return false;
+    }
+    const file = basename(path);
+    return key === path || key === file || key === `workflows/${file}`;
+  });
+  if (files.length > 0 || pathOnly || requirePath) {
+    return { run: newestRun(files), provisional: false };
+  }
+  return {
+    run: newestRun(runs.filter((run) => strOrNull(run["name"])?.toLowerCase() === key)),
+    provisional: filename !== undefined,
+  };
 }
 
 /**
@@ -182,22 +226,20 @@ function newestRun(runs) {
  * @returns {Promise<{ target: RunTarget, name: string } | null>}
  */
 export async function discoverGitHubRun(client, base, discovery, host) {
-  const { workflow } = discovery;
-  const filename = /^(?:(?:\.github\/)?workflows\/)?([^/]+\.ya?ml)$/i.exec(workflow ?? "")?.[1];
+  const selector = parseWorkflowSelector(discovery.workflow);
+  const { filename, root } = selector;
   let run;
-  if (filename !== undefined) {
+  if (filename !== undefined && root !== ".depot") {
     const filenames = new Set([filename, filename.toLowerCase()]);
     for (const candidate of filenames) {
-      run = await findGitHubRun(client, base, discovery, { filename: candidate });
+      run = await findGitHubRun(client, base, discovery, selector, candidate);
       if (run !== undefined) {
         break;
       }
     }
   }
-  // An unrecognized bare filename may be a display name. A qualified path
-  // still needs to match a file when searching repository runs.
   if (run === undefined) {
-    run = await findGitHubRun(client, base, discovery, { fileOnly: filename !== undefined && filename !== workflow });
+    run = await findGitHubRun(client, base, discovery, selector);
   }
   if (run === null || run === undefined) {
     return null;
@@ -233,13 +275,16 @@ function gitHubQuery({ commit, branch, event }) {
  * @param {GhClient} client
  * @param {string} base
  * @param {RunDiscovery} discovery
- * @param {{ filename?: string, fileOnly?: boolean }} options
+ * @param {ReturnType<typeof parseWorkflowSelector>} selector
+ * @param {string} [filename]
  * @returns {Promise<Record<string, unknown> | null | undefined>} undefined only for an unrecognized filename
  */
-async function findGitHubRun(client, base, discovery, { filename, fileOnly = filename !== undefined }) {
+async function findGitHubRun(client, base, discovery, selector, filename) {
   const query = gitHubQuery(discovery);
   const path = filename === undefined ? `${base}/runs` : `${base}/workflows/${encodeURIComponent(filename)}/runs`;
-  const { commit, workflow, repository } = discovery;
+  const { commit, repository } = discovery;
+  /** @type {Record<string, unknown> | null} */
+  let fallback = null;
   for (let page = 1; page <= GITHUB_MAX_PAGES; page++) {
     if (page > 1) {
       query.set("page", String(page));
@@ -257,13 +302,25 @@ async function findGitHubRun(client, base, discovery, { filename, fileOnly = fil
       throw new QueryError(`GitHub returned an invalid workflow runs list for ${repository.owner}/${repository.repo}`);
     }
     const runs = recordArray(raw["workflow_runs"]);
-    const run = newestRun(runs.filter((entry) => matchesGitHubRun(entry, commit, workflow, fileOnly)));
+    const eligible = runs.filter(
+      (entry) =>
+        /^[1-9]\d*$/.test(String(entry["id"])) &&
+        (commit === undefined || strOrNull(entry["head_sha"])?.toLowerCase() === commit),
+    );
+    const { run, provisional } = selectWorkflowRun(eligible, selector, "path", filename !== undefined);
     if (run !== undefined) {
-      return run;
+      if (!provisional) {
+        return run;
+      }
+      // Keep the newest display-name match while looking for the actual file.
+      fallback ??= run;
     }
     if (lastGitHubPage(raw, page, runs.length)) {
-      return null;
+      return fallback;
     }
+  }
+  if (fallback !== null) {
+    return fallback;
   }
   throw new QueryError(
     `no matching workflow in GitHub's first 1,000 runs; narrow discovery with --commit, --event, or a workflow filename`,
@@ -275,20 +332,6 @@ async function findGitHubRun(client, base, discovery, { filename, fileOnly = fil
 function lastGitHubPage(page, pageNumber, length) {
   const total = numOrNull(page["total_count"]);
   return total === null ? length < GITHUB_PAGE_SIZE : pageNumber * GITHUB_PAGE_SIZE >= total;
-}
-
-/**
- * @param {Record<string, unknown>} run
- * @param {string | undefined} commit
- * @param {string | undefined} workflow
- * @param {boolean} fileOnly
- */
-function matchesGitHubRun(run, commit, workflow, fileOnly) {
-  return (
-    /^[1-9]\d*$/.test(String(run["id"])) &&
-    (commit === undefined || strOrNull(run["head_sha"])?.toLowerCase() === commit) &&
-    matchesWorkflow(workflow, fileOnly ? undefined : run["name"], run["path"])
-  );
 }
 
 /**
@@ -332,7 +375,7 @@ export async function discoverDepotRun(discovery, org, client) {
     "--sha",
     sha,
   ];
-  if (workflow !== undefined && !workflow.includes("/") && !/\.ya?ml$/i.test(workflow)) {
+  if (workflow !== undefined && !workflow.includes("/") && !YAML_EXTENSION.test(workflow)) {
     args.push("--name", workflow);
   }
   if (event !== undefined) {
@@ -342,9 +385,7 @@ export async function discoverDepotRun(discovery, org, client) {
   if (!Array.isArray(raw)) {
     throw new DepotError("Depot returned an invalid workflow list");
   }
-  const run = newestRun(
-    recordArray(raw).filter((entry) => matchesWorkflow(workflow, entry["name"], entry["workflow_path"])),
-  );
+  const { run } = selectWorkflowRun(recordArray(raw), parseWorkflowSelector(workflow), "workflow_path");
   if (run === undefined) {
     if (raw.length >= DEPOT_WORKFLOW_LIMIT) {
       throw new DepotError(

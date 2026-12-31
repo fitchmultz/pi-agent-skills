@@ -61,6 +61,140 @@ nodeTest("--once reports each PR through its own GitHub CLI and returns the high
   assert.equal(adaptive.out, json.out);
 });
 
+nodeTest("query failure JSON marks a missing GitHub CLI but not a retryable 502", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "watch-pr-missing-gh-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const secondUrl = "https://github.com/acme/app/pull/197";
+  const config = { "*": { gh: join(directory, "missing-gh") }, "acme/app": { gh: "gh-work" } };
+  const polls = {
+    "gh-work": [{ fail: { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } } }],
+  };
+  for (const mode of [[], ["--once"]]) {
+    const args = [...mode, "--json"];
+    const single = await watch(polls, { args, config });
+    const multi = await watch(polls, { args: [...args, secondUrl], config });
+    assert.equal(single.code, 7, single.err);
+    assert.equal(multi.code, 7, multi.err);
+    const [missing, transient] = objects(JSON.parse(multi.out));
+    assert.ok(missing && transient);
+    const standalone = parseObject(single.out);
+    for (const fields of [standalone, missing]) {
+      assert.equal(fields["kind"], "blocked");
+      assert.equal(fields["exitCode"], 7);
+      assert.equal(fields["pr"], open().url);
+      assert.equal(fields["retryable"], false);
+      assert.equal("head" in fields, false);
+      assert.match(String(fields["verdict"]), /^BLOCKED: GitHub query failed: cannot run GitHub CLI/);
+    }
+    assert.equal(transient["exitCode"], 7);
+    assert.equal(transient["pr"], secondUrl);
+    assert.equal("retryable" in transient, false);
+    assert.match(String(transient["verdict"]), /502: Bad Gateway/);
+    assert.equal(multi.calls.length, mode.length === 0 ? 5 : 1);
+  }
+});
+
+nodeTest("CLI query failure snapshots carry only queue membership observed before enrichment failed", async () => {
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", position: 2, headCommit: { oid: "3".repeat(40) } };
+  const options = { config: null, subprocess: true, args: ["--once", "--json", "--sha", HEAD] };
+  const error = { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } };
+  for (const fail of [
+    { ...error, query: "comments(first:100," },
+    { ...error, endpoint: `/commits/${HEAD}/check-runs` },
+  ]) {
+    const result = await watch(
+      [{ pullRequest: open({ mergeQueueEntry: entry }), issueCommentsHasPreviousPage: true, fail }],
+      options,
+    );
+    assert.equal(result.code, 7, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(fields["kind"], "blocked");
+    assert.equal(fields["exitCode"], 7);
+    assert.equal(fields["head"], HEAD);
+    assert.equal(fields["state"], "OPEN");
+    assert.deepEqual(fields["merge"], {
+      mergeQueue: {
+        id: entry.id,
+        state: entry.state,
+        position: entry.position,
+        estimatedTimeToMerge: null,
+        headCommit: entry.headCommit.oid,
+        rollupState: null,
+      },
+    });
+    assert.equal(fields["retryable"], undefined);
+  }
+
+  const unqueued = await watch(
+    [{ pullRequest: open(), fail: { ...error, endpoint: `/commits/${HEAD}/check-runs` } }],
+    options,
+  );
+  assert.equal(unqueued.code, 7, unqueued.out + unqueued.err);
+  const unqueuedFields = parseObject(unqueued.out);
+  assert.equal(unqueuedFields["head"], undefined);
+  assert.equal(unqueuedFields["state"], undefined);
+  assert.equal(unqueuedFields["merge"], undefined);
+
+  const nonRetryable = {
+    status: 200,
+    stderr: "gh: Forbidden",
+    body: { errors: [{ type: "FORBIDDEN", message: "Forbidden" }] },
+  };
+  const queued = { pullRequest: open({ mergeQueueEntry: entry }), checkRuns: [check("CI", "success")] };
+  const forbidden = { issueCommentsHasPreviousPage: true, fail: { ...nonRetryable, query: "comments(first:100," } };
+  for (const mode of [["--once"], [], ["--until", "merged"]]) {
+    const terminal = { ...options, args: ["--json", "--sha", HEAD, ...mode] };
+    const denied = await watch([{ ...queued, ...forbidden }], terminal);
+    assert.equal(denied.code, 7, denied.out + denied.err);
+    const fields = parseObject(denied.out);
+    assert.equal(fields["kind"], "blocked");
+    assert.equal(fields["exitCode"], 7);
+    assert.equal(fields["retryable"], false);
+    assert.equal(fields["head"], HEAD);
+    assert.equal(fields["state"], "OPEN");
+    assert.equal(object(object(fields["merge"])["mergeQueue"])["id"], entry.id);
+  }
+
+  const afterQueue = await watch([queued, { ...forbidden, pullRequest: open({ headRefOid: OLD }) }], {
+    ...options,
+    args: ["--json", "--sha", HEAD, "--until", "merged"],
+  });
+  assert.equal(afterQueue.code, 7, afterQueue.out + afterQueue.err);
+  assert.equal(afterQueue.sleeps.length, 1);
+  const afterQueueFields = parseObject(afterQueue.out);
+  assert.equal(afterQueueFields["retryable"], false);
+  assert.equal(afterQueueFields["head"], undefined);
+  assert.equal(afterQueueFields["state"], undefined);
+  assert.equal(afterQueueFields["merge"], undefined);
+
+  const oldTarget = await watch(
+    [
+      {
+        pullRequest: open({ headRefOid: OLD, mergeQueueEntry: entry }),
+        issueCommentsHasPreviousPage: true,
+        fail: { ...error, query: "comments(first:100," },
+      },
+    ],
+    options,
+  );
+  assert.equal(oldTarget.code, 7, oldTarget.out + oldTarget.err);
+  assert.equal(parseObject(oldTarget.out)["merge"], undefined);
+
+  const selected = await watch(
+    [
+      {
+        pullRequest: open({ mergeQueueEntry: entry }),
+        issueCommentsHasPreviousPage: true,
+        fail: { ...error, query: "comments(first:100," },
+        checkRuns: [check("CI", "success")],
+      },
+    ],
+    { ...options, args: [...options.args, "--check", "CI"] },
+  );
+  assert.equal(selected.code, 0, selected.out + selected.err);
+  assert.equal(parseObject(selected.out)["merge"], undefined);
+});
+
 nodeTest("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", async () => {
   const pending = { pullRequest: open(), checkRuns: [check("CI", null)] };
   const complete = { ...pending, checkRuns: [check("CI", "success")] };
@@ -210,6 +344,9 @@ nodeTest("a REST primary rate limit on a later page waits without spending query
   assert.equal(once.code, 7);
   assert.match(once.lines[0], /^BLOCKED: GitHub query failed: GitHub primary rate limit/);
   assert.equal(once.calls.filter(({ argv }) => defined(argv[1]).includes("/check-runs?")).length, 1);
+  const json = await watch([limited(reset)], { args: ["--once", "--json"] });
+  assert.equal(json.code, 7);
+  assert.equal("retryable" in parseObject(json.out), false);
 
   const expired = limited(Math.floor(Date.now() / 1000) - 1);
   const stale = await watch([expired, done], { args: ["--timeout", "0.6"] });

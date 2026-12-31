@@ -160,6 +160,276 @@ nodeTest("CLI waiting receipts mark only a failed readiness identity confirmatio
   assert.equal(headFields["identityChanged"], undefined);
 });
 
+nodeTest("CLI invalidates READY when mergeability becomes unknown while the review gate stays blocked", async () => {
+  const ready = {
+    pullRequest: open({ mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" }),
+    checkRuns: [check("CI", "success")],
+  };
+  const options = {
+    config: { "*": { mergeWithoutApproval: true } },
+    subprocess: true,
+    args: ["--once", "--json", "--sha", HEAD],
+  };
+  const unchanged = await watch([ready], options);
+  assert.equal(unchanged.code, 0, unchanged.out + unchanged.err);
+  assert.equal(parseObject(unchanged.out)["identityChanged"], undefined);
+
+  // An outstanding approval can keep mergeStateStatus BLOCKED while conflict detection recalculates.
+  const recalculating = await watch([{ ...ready, confirmPullRequest: { mergeable: "UNKNOWN" } }], options);
+  assert.equal(recalculating.code, 5, recalculating.out + recalculating.err);
+  const fields = parseObject(recalculating.out);
+  assert.equal(fields["identityChanged"], true);
+  assert.equal(fields["reason"], "not ready; waiting for: PR merge state changed during the read");
+  assert.equal(object(fields["merge"])["mergeable"], "MERGEABLE");
+
+  const conflict = await watch(
+    [{ ...ready, pullRequest: open({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }],
+    options,
+  );
+  assert.equal(conflict.code, 2, conflict.out + conflict.err);
+  assert.equal(parseObject(conflict.out)["identityChanged"], undefined);
+});
+
+nodeTest("CLI invalidates READY when a PR enters the merge queue before confirmation", async () => {
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const entry = { id: "MQE_1", state: "QUEUED", position: 1 };
+  const duringConfirmation = { ...ready, confirmPullRequest: { mergeQueueEntry: entry } };
+  const options = { config: null, subprocess: true, args: ["--once", "--json", "--sha", HEAD] };
+  const raced = await watch([duringConfirmation], options);
+  assert.equal(raced.code, 5, raced.out + raced.err);
+  const fields = parseObject(raced.out);
+  assert.equal(fields["identityChanged"], true);
+  assert.equal(fields["reason"], "not ready; waiting for: PR merge queue changed during the read");
+  assert.equal(object(object(fields["merge"])["mergeQueue"])["id"], entry.id);
+
+  const blocked = await watch([{ ...duringConfirmation, confirmMergeState: "BLOCKED" }], {
+    ...options,
+    args: [...options.args, "--until", "merged"],
+  });
+  assert.equal(blocked.code, 5, blocked.out + blocked.err);
+  const blockedFields = parseObject(blocked.out);
+  assert.equal(blockedFields["identityChanged"], true);
+  assert.equal(blockedFields["reason"], "not ready; waiting for: PR merge state changed during the read");
+  assert.equal(object(object(blockedFields["merge"])["mergeQueue"])["id"], entry.id);
+
+  const required = await watch(
+    [
+      {
+        ...duringConfirmation,
+        rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }] } }],
+      },
+    ],
+    { ...options, args: [...options.args, "--required-checks-only"] },
+  );
+  assert.equal(required.code, 5, required.out + required.err);
+  assert.equal(parseObject(required.out)["identityChanged"], true);
+
+  const queued = await watch([{ ...ready, pullRequest: open({ mergeQueueEntry: entry }) }], options);
+  assert.equal(queued.code, 5, queued.out + queued.err);
+  const queuedFields = parseObject(queued.out);
+  assert.equal(queuedFields["identityChanged"], undefined);
+  assert.equal(object(object(queuedFields["merge"])["mergeQueue"])["id"], entry.id);
+
+  const selected = await watch([duringConfirmation], { ...options, args: [...options.args, "--check", "CI"] });
+  assert.equal(selected.code, 0, selected.out + selected.err);
+  assert.equal(parseObject(selected.out)["identityChanged"], undefined);
+
+  const moved = await watch(
+    [
+      {
+        ...ready,
+        confirmPullRequest: {
+          headRefOid: OLD,
+          potentialMergeCommit: merge("new-head-merge", undefined, OLD),
+          mergeQueueEntry: entry,
+        },
+      },
+    ],
+    options,
+  );
+  assert.equal(moved.code, 5, moved.out + moved.err);
+  const movedFields = parseObject(moved.out);
+  assert.equal(movedFields["head"], HEAD);
+  assert.equal(movedFields["confirmedHead"], OLD);
+  assert.equal(movedFields["identityChanged"], true);
+  assert.equal(object(movedFields["merge"])["mergeQueue"], undefined);
+});
+
+nodeTest("CLI keeps queue history when the queue entry is only seen during READY confirmation", async () => {
+  const queueHead = "3".repeat(40);
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } };
+  const queued = { ...ready, confirmPullRequest: { mergeQueueEntry: entry } };
+  const options = { config: null, subprocess: true, args: ["--json", "--interval", "10", "--timeout", "30"] };
+  for (const failed of [false, true]) {
+    const queueCheckRuns = failed ? [check("Queue CI", "failure")] : [];
+    const result = await watch([queued, { ...ready, queueHead, queueCheckRuns }], options);
+    assert.equal(result.code, failed ? 4 : 6, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(fields["identityChanged"], undefined);
+    assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+    assert.equal(object(fields["merge"])["queueChecksFailed"], failed);
+  }
+});
+
+nodeTest("CLI tracks the queue for a new head first seen during READY confirmation", async () => {
+  const queueHead = "3".repeat(40);
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } };
+  const checkRuns = [check("CI", "success")];
+  const before = {
+    pullRequest: open(),
+    checkRuns,
+    confirmPullRequest: {
+      headRefOid: OLD,
+      potentialMergeCommit: merge("new-head-merge", undefined, OLD),
+      mergeQueueEntry: entry,
+    },
+  };
+  const options = { config: null, subprocess: true, args: ["--json", "--sha", HEAD, "--timeout", "30"] };
+  const next = { pullRequest: open({ headRefOid: OLD }), checkRuns, queueHead };
+  for (const failed of [true, false]) {
+    const result = await watch(
+      [before, { ...next, queueCheckRuns: failed ? [check("Queue CI", "failure")] : [] }],
+      options,
+    );
+    assert.equal(result.code, failed ? 4 : 6, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(fields["head"], OLD);
+    assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+    assert.equal(object(fields["merge"])["queueChecksFailed"], failed);
+  }
+
+  const selected = await watch([before, next], { ...options, args: [...options.args, "--check", "CI"] });
+  const otherHead = "4".repeat(40);
+  const unrelated = await watch([before, { ...next, pullRequest: open({ headRefOid: otherHead }) }], options);
+  for (const [result, head] of /** @type {const} */ ([
+    [selected, OLD],
+    [unrelated, otherHead],
+  ])) {
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.equal(parseObject(result.out)["head"], head);
+    assert.equal(
+      result.calls.some(({ argv }) => argv.some((arg) => arg.includes(queueHead))),
+      false,
+    );
+  }
+});
+
+nodeTest("CLI keeps queue membership through failed enrichment and skips obsolete confirmation lookups", async () => {
+  const queueHead = "3".repeat(40);
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } };
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const ejected = { ...ready, queueHead, queueCheckRuns: [check("Queue CI", "failure")] };
+  const failure = { status: 502, stderr: "gh: HTTP 502: Bad Gateway", body: { message: "Bad Gateway" } };
+  const options = { config: null, subprocess: true, args: ["--json", "--interval", "10", "--timeout", "30"] };
+  const confirmation = {
+    ...ready,
+    confirmPullRequest: { mergeQueueEntry: entry },
+    confirmBaseHead: "2".repeat(40),
+    fail: { ...failure, query: "$expression:String!" },
+  };
+  const queued = { ...ready, pullRequest: open({ mergeQueueEntry: entry }) };
+  for (const before of [
+    confirmation,
+    { ...queued, issueCommentsHasPreviousPage: true, fail: { ...failure, query: "comments(first:100," } },
+    { ...queued, fail: { ...failure, endpoint: `/commits/${HEAD}/check-runs` } },
+  ]) {
+    const result = await watch([before, ejected], options);
+    assert.equal(result.code, 4, result.out + result.err);
+    const fields = parseObject(result.out);
+    assert.equal(object(fields["merge"])["queueFailure"], "ejected");
+    assert.equal(object(fields["merge"])["queueChecksFailed"], true);
+  }
+
+  const snapshot = await watch([confirmation], { ...options, args: ["--once", "--json"] });
+  assert.equal(snapshot.code, 5, snapshot.out + snapshot.err);
+  assert.equal(
+    snapshot.calls.some(({ argv }) => argv.some((arg) => arg.includes("$expression:String!"))),
+    false,
+  );
+  const fields = parseObject(snapshot.out);
+  assert.equal(fields["identityChanged"], true);
+  assert.equal(object(object(fields["merge"])["mergeQueue"])["id"], entry.id);
+
+  const needsFallback = await watch([{ ...ready, confirmMerge: merge("stale", OLD), fail: confirmation.fail }], {
+    ...options,
+    args: ["--once", "--json"],
+  });
+  assert.equal(needsFallback.code, 7, needsFallback.out + needsFallback.err);
+  const fallbackFields = parseObject(needsFallback.out);
+  assert.match(String(fallbackFields["reason"]), /502: Bad Gateway/);
+  assert.equal(fallbackFields["merge"], undefined);
+});
+
+nodeTest("CLI remembers queue membership across an unqueued poll that fails on a different head", async () => {
+  const queueHead = "3".repeat(40);
+  const ready = { pullRequest: open({ mergeQueueEntry: null }), checkRuns: [check("CI", "success")] };
+  const queued = {
+    ...ready,
+    pullRequest: open({ mergeQueueEntry: { id: "MQE_1", state: "AWAITING_CHECKS", headCommit: { oid: queueHead } } }),
+  };
+  const failed = {
+    ...ready,
+    pullRequest: open({ headRefOid: OLD, mergeQueueEntry: null }),
+    fail: { endpoint: `/commits/${OLD}/check-runs`, status: 502, stderr: "gh: HTTP 502: Bad Gateway" },
+  };
+  const ejected = { ...ready, queueHead, queueCheckRuns: [check("Queue CI", "failure")] };
+  const result = await watch([queued, failed, ejected], {
+    config: null,
+    subprocess: true,
+    args: ["--json", "--interval", "10", "--timeout", "40"],
+  });
+  assert.equal(result.code, 4, result.out + result.err);
+  assert.equal(object(parseObject(result.out)["merge"])["queueFailure"], "ejected");
+});
+
+nodeTest(
+  "CLI invalidates checks attributed to a changed head branch or repository even when its SHA matches",
+  async () => {
+    const headRepository = { nameWithOwner: "contributor/pi" };
+    const run = {
+      ...ciRun("pull_request"),
+      head_branch: "feature",
+      head_repository: { full_name: headRepository.nameWithOwner },
+    };
+    const ready = {
+      pullRequest: open({ headRefName: "feature", headRepository }),
+      runs: [{ ...run, pull_requests: [] }],
+      runDetails: { [run.id]: run },
+      checkRuns: [check("CI", "success", run.check_suite_id)],
+    };
+    const args = ["--once", "--json", "--sha", HEAD];
+    for (const checks of [[], ["--check", "CI"]]) {
+      const options = { config: null, subprocess: true, args: [...args, ...checks] };
+      for (const change of [
+        { headRefName: "renamed-feature" },
+        { headRepository: { nameWithOwner: "contributor/fork" } },
+      ]) {
+        const moved = await watch([{ ...ready, confirmPullRequest: change }], options);
+        assert.equal(moved.code, 5, moved.out + moved.err);
+        const fields = parseObject(moved.out);
+        assert.equal(fields["identityChanged"], true);
+        assert.equal(fields["reason"], "not ready; waiting for: PR head scope changed during the read");
+        assert.equal(fields["head"], HEAD);
+        assert.equal(fields["confirmedHead"], undefined);
+      }
+    }
+
+    const unchanged = await watch(
+      [
+        {
+          ...ready,
+          confirmBaseHead: "2".repeat(40),
+          confirmPullRequest: { headRepository: { nameWithOwner: "Contributor/Pi" } },
+        },
+      ],
+      { config: null, subprocess: true, args: [...args, "--check", "CI"] },
+    );
+    assert.equal(unchanged.code, 0, unchanged.out + unchanged.err);
+    assert.equal(parseObject(unchanged.out)["identityChanged"], undefined);
+  },
+);
+
 nodeTest("a reviewer signs off only on the head commit", async () => {
   /**
    * @param {string} score

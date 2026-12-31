@@ -41,12 +41,15 @@ export function assessSelectedChecks({ facts, checks, names, required, stale, re
       const reason = prior === undefined ? `not started on ${head.slice(0, 7)}` : staleCheckText(prior, head);
       waiting.push(`${entry.name}: ${reason}`);
       if (prior !== undefined) {
-        const configured = reviewers.flatMap((rule) =>
-          rule.check !== undefined && matchesReviewerCheckName(prior.check, rule.check, baseRef)
-            ? [staleCheckCap(rule.timeoutSeconds)]
-            : [],
-        );
-        staleCaps.push(configured.length === 0 ? staleCheckCap(undefined) : Math.max(...configured));
+        const caps = prior.checks.map((check) => {
+          const configured = reviewers.flatMap((rule) =>
+            rule.check !== undefined && matchesReviewerCheckName(check, rule.check, baseRef)
+              ? [staleCheckCap(rule.timeoutSeconds)]
+              : [],
+          );
+          return configured.length === 0 ? staleCheckCap(undefined) : Math.max(...configured);
+        });
+        staleCaps.push(Math.max(...caps));
       }
     } else if (entry.checks.some((check) => check.state === "pending")) {
       waiting.push(`${entry.name}: pending on ${head.slice(0, 7)}`);

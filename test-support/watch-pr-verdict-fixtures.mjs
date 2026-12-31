@@ -48,6 +48,7 @@ export const BASE = "000000000000000000000000000000000000base";
  *   mergeRef?: unknown, confirmMergeState?: string, confirmMerge?: unknown, confirmHead?: string,
  *   confirmState?: string, confirmIsDraft?: boolean, confirmReviewDecision?: string | null,
  *   confirmBaseRef?: string, confirmBaseHead?: string, confirmDefaultHead?: string,
+ *   confirmPullRequest?: PullRequest,
  *   replyComment?: unknown, resolveConfirmed?: boolean, comparison?: unknown,
  *   runs?: (JsonObject & {id: number})[], runDetails?: Record<number, unknown>, workflowPages?: unknown[][],
  *   commits?: string[], forcePushes?: unknown[], checkRuns?: unknown[], checkRunsBySha?: Record<string, unknown[]>,
@@ -360,9 +361,10 @@ function pullRequestWithCommits(state) {
   };
 }
 
-/** @param {Poll} state */
-function confirmedPullRequest(state) {
+/** @param {Poll} state @param {string} query */
+function confirmedPullRequest(state, query) {
   const pr = defined(state.pullRequest);
+  const { mergeQueueEntry, ...overrides } = state.confirmPullRequest ?? {};
   return pullRequestResponse(
     state,
     {
@@ -373,9 +375,15 @@ function confirmedPullRequest(state) {
       reviewDecision: state.confirmReviewDecision !== undefined ? state.confirmReviewDecision : pr["reviewDecision"],
       potentialMergeCommit: state.confirmMerge ?? pr["potentialMergeCommit"],
       headRefOid: state.confirmHead ?? pr.headRefOid,
+      headRefName: pr["headRefName"],
+      headRepository: pr["headRepository"],
       baseRefName: state.confirmBaseRef ?? pr["baseRefName"],
       baseRefOid: pr.baseRefOid,
       baseRef: state.confirmBaseHead !== undefined ? ref(state.confirmBaseHead) : pr.baseRef,
+      ...overrides,
+      ...(query.includes("mergeQueueEntry")
+        ? { mergeQueueEntry: mergeQueueEntry === undefined ? pr.mergeQueueEntry : mergeQueueEntry }
+        : {}),
     },
     state.confirmDefaultHead,
   );
@@ -413,7 +421,7 @@ function graphqlResponse(state, query, field, calls, input) {
     const commit = state.commitObjects?.[oid] ?? null;
     return { data: { repository: { object: commit } } };
   } else if (query.includes("headRefOid") && !query.includes("node(id:$id)")) {
-    return confirmedPullRequest(state);
+    return confirmedPullRequest(state, query);
   }
   return threadResponse(state, query, field, calls, input);
 }
