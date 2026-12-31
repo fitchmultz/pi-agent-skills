@@ -69,19 +69,15 @@ export function fixture(t, sources = {}) {
 
   /**
    * @param {Record<string, { path?: string, status?: string, encoding?: string }>} [overrides]
-   * @param {boolean} [inventoryComplete]
    */
-  function writeInventory(overrides = {}, inventoryComplete = true) {
+  function writeInventory(overrides = {}) {
     const files = [...written.entries()].map(([name, content]) => ({
       path: overrides[name]?.path ?? name,
       sha256: createHash("sha256").update(content).digest("hex"),
       status: overrides[name]?.status ?? "analyzed",
       encoding: overrides[name]?.encoding ?? "utf-8",
     }));
-    writeFileSync(
-      inventory,
-      JSON.stringify({ root, scopes: ["."], files, coverage: { inventory_complete: inventoryComplete } }),
-    );
+    writeFileSync(inventory, JSON.stringify({ root, scopes: ["."], files, coverage: { inventory_complete: true } }));
     return files;
   }
 

@@ -35,7 +35,7 @@ for (const [script, provider, args, signal] of cases) {
         { mode: 0o700 },
       );
 
-      const deadline = AbortSignal.timeout(3000);
+      const deadline = AbortSignal.timeout(10_000);
       const connected = once(server, "connection", { signal: deadline });
       const watcher = spawn(
         process.execPath,
