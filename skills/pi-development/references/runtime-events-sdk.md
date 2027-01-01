@@ -78,6 +78,20 @@ Pi does not await observers. Send string content synchronously with `pi.sendMess
 
 **SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await its returned context and model. After preflight compaction, Fitch Pi journals staged steering before refreshing SDK middleware and virtual routing. Staged user input can reroute with its attachments, and a different physical window can trigger one more cut. At final admission the prepared middleware result and route are pinned: later eligible steering joins the prepared request without rerunning either. Pi saves only the final router state. Official Pi keeps its chosen route through compaction.
 
+**Custom messages after abort (fork only).** On abort, Fitch Pi builds with this extension signal snapshot custom messages before the first `agent_settled` handler: steering and follow-ups (including restored selections), plus messages held for manual compaction or the next turn. Use a structural read with the SDK's `CustomMessage` type:
+
+```ts
+const { pendingCustomMessages } = event as typeof event & {
+  readonly pendingCustomMessages?: readonly Readonly<Pick<CustomMessage, "customType" | "details">>[];
+};
+```
+
+An empty array means Pi holds none at that boundary; an absent field means normal settlement or no support. Match your own notice IDs in the snapshot and check journal receipts separately. The snapshot is neither a delivery receipt nor a Stop reason, and isn't exposed to SDK session subscribers or RPC clients.
+
+When Escape clears the editable queues and stops the TUI run, `pi-subagents` leaves retained reports with Pi. It defers reports it already sent that were withdrawn before journaling, using `pi.sendMessage` with `{ deliverAs: "nextTurn", triggerTurn: false }`. Those reports don't start a turn on Stop, inspection, or same-session reload. They can join the next independently started run. RPC `abort` doesn't clear the queues; `clear_queue` is separate.
+
+On official Pi and older fork builds, `pi-subagents` can only infer withdrawal for already admitted reports at a fully empty, stopped `turn_end` boundary. Those hosts don't expose retained identities at settlement, so the extension can't reliably distinguish a report withdrawn after `turn_end` from one Pi still holds.
+
 ## SDK HTTP transport and settings
 
 When an idle editor first contains a prompt (not a slash command or shell input), the fork TUI calls `AgentSession.prewarmForInput()`<!-- fork-only -->. It can resolve credentials and open a direct HTTPS connection without sending a prompt. This is best effort: submission still validates current credentials. On official Pi, submit normally without prewarming.

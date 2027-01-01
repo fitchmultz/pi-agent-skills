@@ -6,7 +6,15 @@ On both hosts, use `preparation.firstKeptEntryId` in `session_before_compact` to
 
 For projected entries, the fork's coding-agent SDK exports `computeEntryTokenWeights(entries, model)`<!-- fork-only --> to adjust retention estimates using measured prompt growth and `findPendingTurnStart(entries)`<!-- fork-only --> to locate unsent input, including the call behind pending tool results. Automatic compaction uses `pendingMediaTurn()`<!-- fork-only --> internally (not an SDK export) to budget unseen attachments with their instructions and calls. Once delivered, media that fills the retention budget can be dropped. With `compaction.enabled: false`, the fork skips media preflight and sends new attachments to the provider even when the token estimate exceeds the context window.
 
-For replay-aware retention, use the host's assistant-turn classifier when available. Aborted and errored attempts, and length stops without visible text or a tool call, stay in the journal but contribute no reply tokens or tool calls to replay. An empty length stop can still measure the preceding prompt, including its attachments.
+**Replay-aware retention (fork only).** Fitch Pi skips aborted and errored replies and length stops without nonblank text or a tool call in provider replay and retention weights. The journal keeps them, and an empty length stop can still measure the preceding prompt, including its attachments. On builds that export the classifier, probe the loaded coding-agent SDK structurally and pass only assistant messages:
+
+```ts
+const { isSkippedAssistantTurn } = sdk as typeof sdk & {
+  readonly isSkippedAssistantTurn?: (message: AssistantMessage) => boolean;
+};
+```
+
+Official Pi skips aborted and errored replies but can replay thinking from length stops on the same model, even without text or tool calls. Keep its native replay and accounting rather than assuming those replies cost zero.
 
 On both hosts, let `SessionManager` build the compaction checkpoint and provider context; use public retain-none compaction for rollover. On the fork, a compaction without a provider summary block keeps the current prompt sections but the tool list of the context's first system message in `CompactionEntry.systemMessage`. Its optional `toolUpdate`<!-- fork-only --> is a second system message carrying only the net `toolsRemoved` and `toolsAdded`.
 
