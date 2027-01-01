@@ -27,6 +27,8 @@ python3 <dogfood-skill-dir>/scripts/vfr.py terminal-start \
 
 `terminal-start` prints a localhost URL and PID. It binds ttyd to `127.0.0.1`, enables input, sets stable terminal colors/font/scrollback, and records cleanup metadata. Use the printed literal URL and absolute run path; shell variables do not persist across Pi tool calls.
 
+If you interrupt startup with Ctrl+C or SIGTERM, the helper cleans up its ttyd process group. After a successful start, use `terminal-stop` for cleanup.
+
 Do not hand-build ttyd commands unless debugging the helper. Do not expose ttyd beyond localhost.
 
 ## 2. Verify rendering before the real flow

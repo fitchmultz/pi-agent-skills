@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -67,10 +69,16 @@ def port_is_listening(port: int) -> bool:
 
 
 def wait_for_port(
-    port: int, timeout: float, proc: subprocess.Popen[bytes] | None = None
+    port: int,
+    timeout: float,
+    proc: subprocess.Popen[bytes] | None = None,
+    *,
+    check_abort: Callable[[], None] | None = None,
 ) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if check_abort is not None:
+            check_abort()
         if proc is not None and proc.poll() is not None:
             return False
         if port_is_listening(port):
@@ -342,6 +350,7 @@ def command_terminal_start(args: argparse.Namespace) -> int:
     ]
     previous_handlers: dict[int, Any] = {}
     abort_signal: int | None = None
+    publishing = False
     proc: subprocess.Popen[bytes] | None = None
     metadata: dict[str, Any] = {}
     stop_error: str | None = None
@@ -349,12 +358,17 @@ def command_terminal_start(args: argparse.Namespace) -> int:
 
     def handle_abort(signum: int, _frame: Any) -> None:
         nonlocal abort_signal
+        # Exceptions raised in weakref callbacks do not propagate.
+        if abort_signal is None:
+            abort_signal = signum
+            # A blocked stdout write is restarted unless the handler raises.
+            # The recorded signal remains authoritative if an exception is ignored.
+            if publishing:
+                raise TerminalStartAborted(signum)
+
+    def check_abort() -> None:
         if abort_signal is not None:
-            return
-        abort_signal = signum
-        # Defer interruption until we have the child handle and its cleanup metadata.
-        if metadata:
-            raise TerminalStartAborted(signum)
+            raise TerminalStartAborted(abort_signal)
 
     def stop_child() -> None:
         nonlocal stop_error
@@ -373,6 +387,46 @@ def command_terminal_start(args: argparse.Namespace) -> int:
 
     def write_terminal_state() -> None:
         atomic_write_text(terminal_metadata_path(run), json.dumps(metadata, indent=2))
+
+    def publish_terminal_state() -> None:
+        nonlocal publishing
+        stdout = sys.stdout
+        text = json.dumps(metadata, indent=2) + "\n"
+        raw = None
+        if type(stdout) is io.TextIOWrapper:
+            with suppress(io.UnsupportedOperation):
+                fd = stdout.fileno()
+                encoding = stdout.encoding or "utf-8"
+                errors = stdout.errors or "strict"
+                raw = fd, memoryview(text.encode(encoding, errors))
+        try:
+            publishing = True
+            check_abort()
+            if raw is None:
+                stdout.write(text)
+                check_abort()
+                stdout.flush()
+            else:
+                # Do not leave a partial report buffered for CPython to flush on exit.
+                stdout.flush()
+                fd, pending = raw
+                while pending:
+                    check_abort()
+                    pending = pending[os.write(fd, pending) :]
+        finally:
+            publishing = False
+
+    def abort_start(exc: TerminalStartAborted) -> int:
+        metadata["aborted"] = True
+        stop_child()
+        write_terminal_state()
+        detail = (
+            "ttyd stopped"
+            if metadata["stopped"]
+            else stop_error or "ttyd may still be running"
+        )
+        write_stderr(f"error: terminal-start {exc}; {detail}")
+        return 128 + exc.signum
 
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -413,14 +467,17 @@ def command_terminal_start(args: argparse.Namespace) -> int:
                 "If render-check shows duplicated panes, crushed spacing, missing colors, or a reconnect page, run terminal-stop and fix setup before capture.",
             ],
         }
-        if abort_signal is not None:
-            raise TerminalStartAborted(abort_signal)
+        check_abort()
         atomic_write_text(run / "ttyd.pid", f"{pid}\n")
+        check_abort()
         start_marker = process_start_marker(pid)
         if start_marker is not None:
             metadata["process_lstart"] = start_marker
         write_terminal_state()
-        metadata["ready"] = wait_for_port(port, args.ready_timeout, proc)
+        metadata["ready"] = wait_for_port(
+            port, args.ready_timeout, proc, check_abort=check_abort
+        )
+        check_abort()
         if metadata["ready"]:
             comm = process_comm(pid)
             if comm is not None:
@@ -428,18 +485,24 @@ def command_terminal_start(args: argparse.Namespace) -> int:
         else:
             early_exit = proc.poll()
             stop_child()
+        check_abort()
         write_terminal_state()
+        check_abort()
+        try:
+            publish_terminal_state()
+        except BrokenPipeError:
+            stop_child()
+            write_terminal_state()
+            check_abort()
+            write_stderr(
+                "error: terminal-start could not publish its report: stdout pipe closed"
+            )
+            if stop_error is not None:
+                write_stderr(f"error: {stop_error}")
+            return 2
+        check_abort()
     except TerminalStartAborted as exc:
-        metadata["aborted"] = True
-        stop_child()
-        write_terminal_state()
-        detail = (
-            "ttyd stopped"
-            if metadata["stopped"]
-            else stop_error or "ttyd may still be running"
-        )
-        write_stderr(f"error: terminal-start {exc}; {detail}")
-        return 128 + exc.signum
+        return abort_start(exc)
     except BaseException:
         stop_child()
         if "pid" in metadata:
@@ -452,7 +515,6 @@ def command_terminal_start(args: argparse.Namespace) -> int:
             with suppress(ValueError, OSError):
                 signal.signal(sig, handler)
 
-    write_json(metadata)
     if metadata["ready"] is not True:
         if early_exit is not None:
             write_stderr(
