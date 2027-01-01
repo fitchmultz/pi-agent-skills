@@ -58,27 +58,25 @@ const { pendingMessages } = event as typeof event & {
 
 The preview includes the still-unjournaled starting or selected batch and eligible steering, not unselected follow-ups. For a cost estimate, price the [projected context](lifecycle-compaction-restart.md#context-meters) and the preview with the resolved model when available. A defined preview, even if empty, replaces any earlier pending estimate, such as one from `turn_end`. Once messages enter the journal, count them there only. The preview isn't the final payload or proof of dispatch. Use only recorded `usage` for billed totals. Official Pi and compactions outside next-request preparation have no preview on these events; use committed context and normal message events without guessing from queue lengths.
 
-**Threshold-compaction request admission (fork only).** For a committed automatic `reason: "threshold"` cut during an active foreground run, Fitch Pi builds with request admission expose an optional registration callback on `session_compact`. Narrow structurally without fork-only named imports:
+**Threshold-compaction request admission (fork only).** On builds with this hook, register in `session_compact` before the first `await`. It is available for committed foreground threshold cuts, not manual compaction or overflow recovery. Narrow structurally without fork-only named imports:
 
 ```ts
-// Structural type for official + fork builds (on Fitch Pi, the callback argument
-// matches the exported CompactedRequestAdmission interface).
+// The callback argument matches the fork's CompactedRequestAdmission type.
 type ThresholdCompactEvent = SessionCompactEvent & {
   readonly beforeRequest?: (
     handler: (request: {
-      // Eligible steering still not in the journal, in queue order.
       readonly pendingMessages: readonly AgentMessage[];
-      // Model-aware space after committed context, pendingMessages, and reserveTokens;
-      // undefined when the window is unknown or middleware/routing can still redirect.
       readonly remainingTokens: number | undefined;
     }) => void,
   ) => void;
 };
 ```
 
-Register synchronously inside the `session_compact` handler before any `await`; registration closes when that synchronous invocation returns. Pi runs the synchronous observer once after awaited compaction, turn preparation, and request preflight, at admission to the next request in that same run, and discards it without calling if the run stops, aborts, settles without another request, or would already reject pre-provider because pending media exceeds the context window. Manual compaction and overflow recovery do not expose it. Earlier selections are already journaled by admission; the remaining-token estimate reflects committed context, the remaining eligible steering, and the compaction reserve for the resolved physical model (or `undefined` when the window is unknown or middleware/routing can still redirect, in which case defer window-based sizing until measured usage at `turn_end` or settlement). Inside the observer, a string message sent with `pi.sendMessage` and `{ deliverAs: "steer" }` joins the end of the steering queue immediately and enters the same open request slot without yielding (`"all"` mode, or `"one-at-a-time"` only if no queued input is already selected and it is next); it does not start requests or consume waiting follow-ups. On fork builds without this hook, fall back to the preview above; on official Pi, fall back to the `turn_end` snapshot for in-run cuts and the first visible starting message (`message_end`) for new runs, keeping manual cuts and overflow retries deferred.
+Pi calls each observer once at the next request's final admission in the same run. Earlier steering is already journaled; the snapshot lists eligible unjournaled steering in queue order. The budget estimates room in the resolved physical window after committed context, that steering, and the compaction reserve. It is `undefined` only when the window is unknown. No observer runs if the run ends before admission or the pending media is already known not to fit.
 
-**SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await it before inspecting the returned context and model. Current Fitch Pi includes steering admitted after preflight compaction in that projection, re-running a wrapper only when compaction or admitted steering changed the journal. If user steering joins a virtual-model request during compaction, Pi routes again with the new input (including attachments), can compact once for the new physical model's window, and saves only the final router state. Reprice from the returned model rather than treating the compaction-time route as final. Official Pi keeps its chosen route through compaction.
+Pi does not await observers. Send string content synchronously with `pi.sendMessage` and `{ deliverAs: "steer" }` to join the same request if the [steering slot](#live-steering) allows. The hook neither starts a request nor selects waiting follow-ups. `pi-subagents` defers reports on an unknown budget until `turn_end` or settlement. Without the hook it uses the earlier fork preview when available. On official Pi, it uses the `turn_end` snapshot for in-run cuts and the starting message's `message_end` for new runs. Manual cuts and overflow retries stay deferred.
+
+**SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await its returned context and model. After preflight compaction, Fitch Pi journals staged steering before refreshing SDK middleware and virtual routing. Staged user input can reroute with its attachments, and a different physical window can trigger one more cut. At final admission the prepared middleware result and route are pinned: later eligible steering joins the prepared request without rerunning either. Pi saves only the final router state. Official Pi keeps its chosen route through compaction.
 
 ## SDK HTTP transport and settings
 
