@@ -84,7 +84,7 @@ PY`,
     withPython(
       [dir, cwd],
       `
-import io, json, os, runpy, signal, subprocess, sys
+import json, os, runpy, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -95,13 +95,14 @@ os.environ["TZ"] = "UTC"
 sys.argv = [script, "terminal-start", run, "--cwd", cwd, "--", sys.executable, "-c",
             "import os, sys; print(os.getcwd()); print(sys.argv[1]); print(os.environ['TERM'])", "--help"]
 sys.path.insert(0, str(Path(script).parent))
-stdout = io.StringIO()
-try:
-    with redirect_stdout(stdout):
-        runpy.run_path(script, run_name="__main__")
-except SystemExit as exc:
-    assert exc.code == 0, (exc.code, stdout.getvalue())
-record = json.loads(stdout.getvalue())
+with tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=run) as stdout:
+    try:
+        with redirect_stdout(stdout):
+            runpy.run_path(script, run_name="__main__")
+    except SystemExit as exc:
+        assert exc.code == 0, exc.code
+    stdout.seek(0)
+    record = json.load(stdout)
 pid = record["pid"]
 with ThreadPoolExecutor() as pool:
     reaper = pool.submit(os.waitpid, pid, 0)
@@ -187,43 +188,37 @@ for (const cause of ["readiness timeout", "SIGTERM"]) {
   });
 }
 
-for (const { point, event, signum, timeout, ttyd } of [
-  {
-    point: "a readiness probe",
-    event: "socket.getaddrinfo",
-    signum: "SIGTERM",
-    timeout: "0.5",
-    ttyd: "exec /bin/sleep 10",
-  },
-  {
-    point: "publication of the ready state",
-    event: "os.rename",
-    signum: "SIGINT",
-    timeout: "5",
-    ttyd: `exec "$DOGFOOD_PYTHON" -B - "$@" <<'PY'
+const listeningTtyd = `exec "$DOGFOOD_PYTHON" -B - "$@" <<'PY'
 import signal, socket, sys
 with socket.socket() as server:
     server.bind(("127.0.0.1", int(sys.argv[sys.argv.index("-p") + 1])))
     server.listen()
     signal.alarm(10)
     signal.pause()
-PY`,
-  },
+PY`;
+
+for (const { name, trigger, signum } of [
+  { name: "handles SIGTERM from a weakref during a readiness probe", trigger: "socket.getaddrinfo", signum: "SIGTERM" },
+  { name: "handles SIGINT from a weakref during the ready-state write", trigger: "os.rename", signum: "SIGINT" },
+  { name: "handles SIGINT during stdout publication", trigger: "stdout", signum: "SIGINT" },
+  { name: "handles SIGINT while native stdout is blocked", trigger: "blocked", signum: "SIGINT" },
+  { name: "reaps ttyd when buffered stdout is a closed pipe", trigger: "pipe", signum: "" },
 ]) {
-  await test(`terminal-start handles ${signum} in a weakref callback during ${point}`, unix, (t) => {
+  await test(`terminal-start ${name}`, unix, (t) => {
     const dir = workspace(t);
     withPython(
-      [dir, event, signum, timeout],
+      [dir, trigger, signum],
       `
-import io, json, os, runpy, signal, sys, weakref
+import io, json, os, runpy, signal, socket, sys, threading, weakref
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 
-script, run, trigger, signal_name, timeout = sys.argv[1:]
+script, run, trigger, signal_name = sys.argv[1:]
 sys.path.insert(0, str(Path(script).parent))
 pid_file = Path(run, "ttyd.pid")
 metadata = Path(run, "terminal.json")
-signum = getattr(signal, signal_name)
+signum = getattr(signal, signal_name) if signal_name else None
 delivered = []
 
 class Target:
@@ -233,11 +228,13 @@ def interrupt(_ref):
     signal.raise_signal(signum)
 
 def audit(event, args):
-    if event != trigger or delivered:
+    if event != trigger:
         return
-    if event == "os.rename":
+    if event == "socket.getaddrinfo":
+        assert not delivered, "readiness probed again after cancellation"
+    else:
         source, dest, *_ = args
-        if dest != str(metadata) or not json.loads(Path(source).read_text())["ready"]:
+        if delivered or dest != str(metadata) or not json.loads(Path(source).read_text())["ready"]:
             return
     pid = int(pid_file.read_text())
     assert os.getpgid(pid) == pid
@@ -247,8 +244,42 @@ def audit(event, args):
     del target
     assert ref() is None
 
-sys.argv = [script, "terminal-start", run, "--ready-timeout", timeout, "--", "sh"]
-stdout, stderr = io.StringIO(), io.StringIO()
+class InterruptedStdout(io.StringIO):
+    def write(self, text):
+        assert not delivered
+        delivered.append(json.loads(metadata.read_text())["pid"])
+        signal.raise_signal(signum)
+        return super().write(text)
+
+sys.argv = [script, "terminal-start", run, "--ready-timeout", "5", "--", "sh"]
+if trigger == "pipe":
+    reader, writer = os.pipe()
+    os.close(reader)
+    stdout = os.fdopen(writer, "w")
+elif trigger == "blocked":
+    # A single read proves publication started, but cannot drain the large report.
+    reader, writer = socket.socketpair()
+    reader.settimeout(10)
+    writer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    stdout = writer.makefile("w")
+    writer.close()
+    sys.argv.append("x" * 65536)
+    main_thread = threading.get_ident()
+    finished = threading.Event()
+
+    def interrupt_blocked_write():
+        with reader:
+            assert reader.recv(1) == b"{"
+            delivered.append(json.loads(metadata.read_text())["pid"])
+            signal.pthread_kill(main_thread, signum)
+            # Release a broken implementation's writer so this test cannot hang.
+            assert finished.wait(10), "stdout stayed blocked after SIGINT"
+
+    pool = ThreadPoolExecutor()
+    interruption = pool.submit(interrupt_blocked_write)
+else:
+    stdout = InterruptedStdout() if trigger == "stdout" else io.StringIO()
+stderr = io.StringIO()
 handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
 sys.addaudithook(audit)
 try:
@@ -258,15 +289,22 @@ try:
             runpy.run_path(script, run_name="__main__")
         except SystemExit as exc:
             status = exc.code
+        except KeyboardInterrupt:
+            status = "KeyboardInterrupt"
     pid = int(pid_file.read_text())
-    assert delivered == [pid], delivered
-    assert status == 128 + signum, (status, stderr.getvalue())
-    assert not stdout.getvalue(), stdout.getvalue()
-    assert f"interrupted by signal {signum}" in stderr.getvalue(), stderr.getvalue()
+    state = json.loads(metadata.read_text())
+    assert status == (128 + signum if signum else 2), (status, state["ready"], stderr.getvalue())
+    assert state["pid"] == pid and not state["ready"] and state["stopped"], state
+    if signum:
+        assert delivered == [pid] and state["aborted"], (delivered, state)
+        assert f"interrupted by signal {signum}" in stderr.getvalue(), stderr.getvalue()
+    else:
+        stdout.flush()  # CPython's final flush must not rediscover the closed pipe.
+        assert "stdout pipe closed" in stderr.getvalue(), stderr.getvalue()
+    if trigger in ("socket.getaddrinfo", "os.rename"):
+        assert not stdout.getvalue(), stdout.getvalue()
     assert "Exception ignored" not in stderr.getvalue(), stderr.getvalue()
     assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
-    state = json.loads(metadata.read_text())
-    assert state["pid"] == pid and not state["ready"] and state["stopped"] and state["aborted"], state
     for target_pid in (pid, -pid):
         try:
             os.kill(target_pid, 0)
@@ -275,6 +313,9 @@ try:
         else:
             raise AssertionError(f"tty process or group still exists: {target_pid}")
 finally:
+    if trigger == "blocked":
+        finished.set()
+        pool.shutdown()
     # Reap only this fixture's own child if the CLI failed to do so.
     if pid_file.is_file():
         pid = int(pid_file.read_text())
@@ -283,8 +324,12 @@ finally:
                 with suppress(ProcessLookupError):
                     os.killpg(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
+    with suppress(BrokenPipeError):
+        stdout.close()
+    if trigger == "blocked":
+        interruption.result()
 `,
-      ttydFixture(dir, ttyd),
+      ttydFixture(dir, trigger === "socket.getaddrinfo" ? "exec /bin/sleep 10" : listeningTtyd),
     );
   });
 }

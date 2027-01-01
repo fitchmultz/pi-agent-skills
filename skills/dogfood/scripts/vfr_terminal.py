@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -349,6 +350,7 @@ def command_terminal_start(args: argparse.Namespace) -> int:
     ]
     previous_handlers: dict[int, Any] = {}
     abort_signal: int | None = None
+    publishing = False
     proc: subprocess.Popen[bytes] | None = None
     metadata: dict[str, Any] = {}
     stop_error: str | None = None
@@ -359,6 +361,10 @@ def command_terminal_start(args: argparse.Namespace) -> int:
         # Exceptions raised in weakref callbacks do not propagate.
         if abort_signal is None:
             abort_signal = signum
+            # A blocked stdout write is restarted unless the handler raises.
+            # The recorded signal remains authoritative if an exception is ignored.
+            if publishing:
+                raise TerminalStartAborted(signum)
 
     def check_abort() -> None:
         if abort_signal is not None:
@@ -381,6 +387,34 @@ def command_terminal_start(args: argparse.Namespace) -> int:
 
     def write_terminal_state() -> None:
         atomic_write_text(terminal_metadata_path(run), json.dumps(metadata, indent=2))
+
+    def publish_terminal_state() -> None:
+        nonlocal publishing
+        stdout = sys.stdout
+        text = json.dumps(metadata, indent=2) + "\n"
+        raw = None
+        if type(stdout) is io.TextIOWrapper:
+            with suppress(io.UnsupportedOperation):
+                fd = stdout.fileno()
+                encoding = stdout.encoding or "utf-8"
+                errors = stdout.errors or "strict"
+                raw = fd, memoryview(text.encode(encoding, errors))
+        try:
+            publishing = True
+            check_abort()
+            if raw is None:
+                stdout.write(text)
+                check_abort()
+                stdout.flush()
+            else:
+                # Do not leave a partial report buffered for CPython to flush on exit.
+                stdout.flush()
+                fd, pending = raw
+                while pending:
+                    check_abort()
+                    pending = pending[os.write(fd, pending) :]
+        finally:
+            publishing = False
 
     def abort_start(exc: TerminalStartAborted) -> int:
         metadata["aborted"] = True
@@ -454,6 +488,19 @@ def command_terminal_start(args: argparse.Namespace) -> int:
         check_abort()
         write_terminal_state()
         check_abort()
+        try:
+            publish_terminal_state()
+        except BrokenPipeError:
+            stop_child()
+            write_terminal_state()
+            check_abort()
+            write_stderr(
+                "error: terminal-start could not publish its report: stdout pipe closed"
+            )
+            if stop_error is not None:
+                write_stderr(f"error: {stop_error}")
+            return 2
+        check_abort()
     except TerminalStartAborted as exc:
         return abort_start(exc)
     except BaseException:
@@ -468,11 +515,6 @@ def command_terminal_start(args: argparse.Namespace) -> int:
             with suppress(ValueError, OSError):
                 signal.signal(sig, handler)
 
-    # A signal caught while the startup handlers were being restored still belongs to startup.
-    if abort_signal is not None:
-        return abort_start(TerminalStartAborted(abort_signal))
-
-    write_json(metadata)
     if metadata["ready"] is not True:
         if early_exit is not None:
             write_stderr(
