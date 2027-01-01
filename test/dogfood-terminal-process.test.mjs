@@ -187,6 +187,108 @@ for (const cause of ["readiness timeout", "SIGTERM"]) {
   });
 }
 
+for (const { point, event, signum, timeout, ttyd } of [
+  {
+    point: "a readiness probe",
+    event: "socket.getaddrinfo",
+    signum: "SIGTERM",
+    timeout: "0.5",
+    ttyd: "exec /bin/sleep 10",
+  },
+  {
+    point: "publication of the ready state",
+    event: "os.rename",
+    signum: "SIGINT",
+    timeout: "5",
+    ttyd: `exec "$DOGFOOD_PYTHON" -B - "$@" <<'PY'
+import signal, socket, sys
+with socket.socket() as server:
+    server.bind(("127.0.0.1", int(sys.argv[sys.argv.index("-p") + 1])))
+    server.listen()
+    signal.alarm(10)
+    signal.pause()
+PY`,
+  },
+]) {
+  await test(`terminal-start handles ${signum} in a weakref callback during ${point}`, unix, (t) => {
+    const dir = workspace(t);
+    withPython(
+      [dir, event, signum, timeout],
+      `
+import io, json, os, runpy, signal, sys, weakref
+from contextlib import redirect_stderr, redirect_stdout, suppress
+from pathlib import Path
+
+script, run, trigger, signal_name, timeout = sys.argv[1:]
+sys.path.insert(0, str(Path(script).parent))
+pid_file = Path(run, "ttyd.pid")
+metadata = Path(run, "terminal.json")
+signum = getattr(signal, signal_name)
+delivered = []
+
+class Target:
+    pass
+
+def interrupt(_ref):
+    signal.raise_signal(signum)
+
+def audit(event, args):
+    if event != trigger or delivered:
+        return
+    if event == "os.rename":
+        source, dest, *_ = args
+        if dest != str(metadata) or not json.loads(Path(source).read_text())["ready"]:
+            return
+    pid = int(pid_file.read_text())
+    assert os.getpgid(pid) == pid
+    delivered.append(pid)
+    target = Target()
+    ref = weakref.ref(target, interrupt)
+    del target
+    assert ref() is None
+
+sys.argv = [script, "terminal-start", run, "--ready-timeout", timeout, "--", "sh"]
+stdout, stderr = io.StringIO(), io.StringIO()
+handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+sys.addaudithook(audit)
+try:
+    status = None
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            runpy.run_path(script, run_name="__main__")
+        except SystemExit as exc:
+            status = exc.code
+    pid = int(pid_file.read_text())
+    assert delivered == [pid], delivered
+    assert status == 128 + signum, (status, stderr.getvalue())
+    assert not stdout.getvalue(), stdout.getvalue()
+    assert f"interrupted by signal {signum}" in stderr.getvalue(), stderr.getvalue()
+    assert "Exception ignored" not in stderr.getvalue(), stderr.getvalue()
+    assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
+    state = json.loads(metadata.read_text())
+    assert state["pid"] == pid and not state["ready"] and state["stopped"] and state["aborted"], state
+    for target_pid in (pid, -pid):
+        try:
+            os.kill(target_pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError(f"tty process or group still exists: {target_pid}")
+finally:
+    # Reap only this fixture's own child if the CLI failed to do so.
+    if pid_file.is_file():
+        pid = int(pid_file.read_text())
+        with suppress(ChildProcessError):
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                with suppress(ProcessLookupError):
+                    os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+`,
+      ttydFixture(dir, ttyd),
+    );
+  });
+}
+
 await test("terminal-start reports an exited ttyd instead of waiting for readiness", unix, (t) => {
   const dir = workspace(t);
   const result = runVfr(["terminal-start", dir, "--ready-timeout", "5", "--", "sh"], {
