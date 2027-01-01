@@ -78,15 +78,15 @@ Pi does not await observers. Send string content synchronously with `pi.sendMess
 
 **SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await its returned context and model. After preflight compaction, Fitch Pi journals staged steering before refreshing SDK middleware and virtual routing. Staged user input can reroute with its attachments, and a different physical window can trigger one more cut. At final admission the prepared middleware result and route are pinned: later eligible steering joins the prepared request without rerunning either. Pi saves only the final router state. Official Pi keeps its chosen route through compaction.
 
-**Custom messages after abort (fork only).** On abort, Fitch Pi builds with this extension signal snapshot custom messages before the first `agent_settled` handler: steering and follow-ups (including restored selections), plus messages held for manual compaction or the next turn. Use a structural read with the SDK's `CustomMessage` type:
+**Custom messages after abort (fork only).** On supported builds, Fitch Pi takes a snapshot before the first `agent_settled` handler runs. It includes custom messages in steering and follow-ups (including restored selections), plus messages held for manual compaction or the next turn. Read the optional field structurally:
 
 ```ts
 const { pendingCustomMessages } = event as typeof event & {
-  readonly pendingCustomMessages?: readonly Readonly<Pick<CustomMessage, "customType" | "details">>[];
+  readonly pendingCustomMessages?: readonly { readonly customType: string; readonly details?: unknown }[];
 };
 ```
 
-An empty array means Pi holds none at that boundary; an absent field means normal settlement or no support. Match your own notice IDs in the snapshot and check journal receipts separately. The snapshot is neither a delivery receipt nor a Stop reason, and isn't exposed to SDK session subscribers or RPC clients.
+An empty array means Pi holds none at that boundary; an absent field means normal settlement or no support. Narrow `details` before matching your own notice IDs and check journal receipts separately. The snapshot is neither a delivery receipt nor a Stop reason, and isn't exposed to SDK session subscribers or RPC clients.
 
 When Escape clears the editable queues and stops the TUI run, `pi-subagents` leaves retained reports with Pi. It defers reports it already sent that were withdrawn before journaling, using `pi.sendMessage` with `{ deliverAs: "nextTurn", triggerTurn: false }`. Those reports don't start a turn on Stop, inspection, or same-session reload. They can join the next independently started run. RPC `abort` doesn't clear the queues; `clear_queue` is separate.
 
