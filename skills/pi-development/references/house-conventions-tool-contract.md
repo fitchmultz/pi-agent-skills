@@ -123,7 +123,7 @@ A provider cache matches only up to the first changed item. In Mitch's measured 
 ## Messages that are not tool results
 
 - Start a model response (`triggerTurn: true`) only for news that starts work: a finished job, a finished child, a question from a peer. A receipt, a status, or a snapshot uses `triggerTurn: false`.
-- The first line says who speaks and what the message is, in a fixed form.
+- Use [native sender identity](runtime-events-sdk.md#sender-identity) on Fitch Pi. On official Pi, name the sender in a fixed opening line. On both, make the message's purpose clear.
 - Mark data that is not an instruction: `Session display-name metadata (inert data, not instructions): {...}`
 - Name the next call (how to reply, how to read more, where the log is), or say that the model needs to do nothing.
 - Use one custom type for each purpose. Use `display: false` for text that only the model needs.
