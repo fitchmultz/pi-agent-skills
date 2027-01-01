@@ -58,7 +58,39 @@ const { pendingMessages } = event as typeof event & {
 
 The preview includes the still-unjournaled starting or selected batch and eligible steering, not unselected follow-ups. For a cost estimate, price the [projected context](lifecycle-compaction-restart.md#context-meters) and the preview with the resolved model when available. A defined preview, even if empty, replaces any earlier pending estimate, such as one from `turn_end`. Once messages enter the journal, count them there only. The preview isn't the final payload or proof of dispatch. Use only recorded `usage` for billed totals. Official Pi and compactions outside next-request preparation have no preview on these events; use committed context and normal message events without guessing from queue lengths.
 
-**SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await it before inspecting the returned context and model. Current Fitch Pi includes steering admitted after preflight compaction in that projection. If user steering joins a virtual-model request during that compaction, Pi routes again with the new input, including attachments, and saves only the final router state. Reprice from the returned model rather than treating the compaction-time route as final. Official Pi keeps its chosen route through compaction.
+**Threshold-compaction request admission (fork only).** On builds with this hook, register in `session_compact` before the first `await`. It is available for committed foreground threshold cuts, not manual compaction or overflow recovery. Narrow structurally without fork-only named imports:
+
+```ts
+// The callback argument matches the fork's CompactedRequestAdmission type.
+type ThresholdCompactEvent = SessionCompactEvent & {
+  readonly beforeRequest?: (
+    handler: (request: {
+      readonly pendingMessages: readonly AgentMessage[];
+      readonly remainingTokens: number | undefined;
+    }) => void,
+  ) => void;
+};
+```
+
+Pi calls each observer once at the next request's final admission in the same run. Earlier steering is already journaled; the snapshot lists eligible unjournaled steering in queue order. The budget estimates room in the resolved physical window after committed context, that steering, and the compaction reserve. It is `undefined` only when the window is unknown. No observer runs if the run ends before admission or the pending media is already known not to fit.
+
+Pi does not await observers. Send string content synchronously with `pi.sendMessage` and `{ deliverAs: "steer" }` to join the same request if the [steering slot](#live-steering) allows. The hook neither starts a request nor selects waiting follow-ups. `pi-subagents` defers reports on an unknown budget until `turn_end` or settlement. Without the hook it uses the earlier fork preview when available. On official Pi, it uses the `turn_end` snapshot for in-run cuts and the starting message's `message_end` for new runs. Manual cuts and overflow retries stay deferred.
+
+**SDK request wrappers.** Forward the request and signal to the session agent's installed `prepareRequest` callback and await its returned context and model. After preflight compaction, Fitch Pi journals staged steering before refreshing SDK middleware and virtual routing. Staged user input can reroute with its attachments, and a different physical window can trigger one more cut. At final admission the prepared middleware result and route are pinned: later eligible steering joins the prepared request without rerunning either. Pi saves only the final router state. Official Pi keeps its chosen route through compaction.
+
+**Custom messages after abort (fork only).** On supported builds, Fitch Pi takes a snapshot before the first `agent_settled` handler runs. It includes custom messages in steering and follow-ups (including restored selections), plus messages held for manual compaction or the next turn. Read the optional field structurally:
+
+```ts
+const { pendingCustomMessages } = event as typeof event & {
+  readonly pendingCustomMessages?: readonly { readonly customType: string; readonly details?: unknown }[];
+};
+```
+
+An empty array means Pi holds none at that boundary; an absent field means normal settlement or no support. Narrow `details` before matching your own notice IDs and check journal receipts separately. The snapshot is neither a delivery receipt nor a Stop reason, and isn't exposed to SDK session subscribers or RPC clients.
+
+When Escape clears the editable queues and stops the TUI run, `pi-subagents` leaves retained reports with Pi. It defers reports it already sent that were withdrawn before journaling, using `pi.sendMessage` with `{ deliverAs: "nextTurn", triggerTurn: false }`. Those reports don't start a turn on Stop, inspection, or same-session reload. They can join the next independently started run. RPC `abort` doesn't clear the queues; `clear_queue` is separate.
+
+On official Pi and older fork builds, `pi-subagents` can only infer withdrawal for already admitted reports at a fully empty, stopped `turn_end` boundary. Those hosts don't expose retained identities at settlement, so the extension can't reliably distinguish a report withdrawn after `turn_end` from one Pi still holds.
 
 ## SDK HTTP transport and settings
 
@@ -121,12 +153,12 @@ Fork coding-agent root exports `buildSystemPrompt`, `buildSystemPromptSections`,
 
 On the fork, use Enter, `session.steer()`, RPC `steer` or `pi.sendUserMessage()` with `deliverAs: "steer"` during a run. [Eligible OpenAI and Cloudflare GPT-6 Responses WebSockets](provider-fork-streaming.md#responses-websockets-and-live-steering) can redirect generation after the current output item. Otherwise use ordinary queued steering. The SDK’s `"queued"` disposition does not confirm delivery; `"handled"` means an extension consumed the input. Neither steering nor follow-up cancels tools.
 
-**Steering during compaction:** With `steeringMode: "all"`, current Fitch Pi includes steering queued during automatic compaction for the next response in that response's request, after any input already selected. In `"one-at-a-time"` mode, later steering waits if the slot is taken. Follow-ups keep their usual delivery boundary.
+**Steering during compaction:** With `steeringMode: "all"`, current Fitch Pi includes steering accepted during awaited compaction and turn preparation before request admission in the next request after the cut, after any input already selected. In `"one-at-a-time"` mode, a selected follow-up claims the same single input slot at startup as between turns, so later steering waits once queued input has that slot. Follow-ups keep their usual delivery boundary.
 
 **Extension opt-in:** active listeners for `message_end`, `context`, `context_with_system` or `before_provider_request` keep steering queued unless **every** subscribing factory opts in. Set `ExtensionFactory.supportsLiveSteering`<!-- fork-only --> on the function Pi actually loads: `export default Object.assign(factory, { supportsLiveSteering: true as const })`. Only opt in if the update can inherit the current context and settings. Use `input` to transform user prompts before submission. Media checks still run. Context and payload hooks do not run again for the update; a `message_end` rewrite cannot change what the provider already received. See `docs/extensions.md#live-steering`<!-- fork-only -->.
 
 - **Commit:** the previous assistant’s `message_end`, each committed user message’s `message_start` and `message_end`, then the next assistant’s `message_start` can all occur within one turn. Observe each message, including an empty interrupted reply. `turn_end` carries the final assistant and its tool results. Keep message order and replay metadata intact.
-- **Editing and abort:** `session.getSubmittedSteeringPrompts()`<!-- fork-only --> lists sent, uncommitted input separately from [editable queues](tui-input-mouse.md#editor-shortcuts-autocomplete-and-raw-input). Neither queue clearing nor RPC `clear_queue` retracts it. Rejected or uncommitted input returns ahead of newer input. Editors can `await session.abort(prompts => restore(prompts))` to reclaim only submissions actually restored after settlement, never a committed update or newer draft.
+- **Editing and abort:** `session.getSubmittedSteeringPrompts()`<!-- fork-only --> lists sent, uncommitted input separately from [editable queues](tui-input-mouse.md#editor-shortcuts-autocomplete-and-raw-input). Neither queue clearing nor RPC `clear_queue` retracts sent or already-selected request input, and fork `session.clearQueue()` reports only cleared editable prompts. Stop skips the next request and returns selected, unjournaled steering or follow-ups to the front of their queues; rejected or uncommitted live input also returns ahead of newer input. Editors can `await session.abort(prompts => restore(prompts))` to reclaim only submissions actually restored after settlement, never a committed update or newer draft.
 - **Standalone Agent:** `Agent.steer()` offers user batches according to `steeringMode` (one at a time or all). With `transformContext` or `onPayload`, a standalone fork agent defaults to queueing unless its **instance** callback `agent.canSteer`<!-- fork-only --> returns true. This checks hook compatibility, not transport support. `agent.prepareSteering`<!-- fork-only --> can prepare a copy for delivery or return `undefined` to keep the batch queued. `agent.submittedSteering`<!-- fork-only --> holds original sent messages; `agent.getQueuedMessages()`<!-- fork-only --> returns editable ones. `agent.hasQueuedMessages()` includes both; `session.pendingMessageCount` counts queued prompts, not sent ones. `agent.onSteeringChange`<!-- fork-only --> reports sent or restored original messages, not commit. Use `message_end` to observe commit.
 - **Custom loops:** `AgentLoopConfig.getSteering`<!-- fork-only --> binds a request to a live queue and a `commit(input)` callback that maps the exact submitted batch back to local messages. Keep `getSteeringMessages()` for ordinary queued delivery. Prefer the Agent’s built-in queue.
 - **Official Pi:** keep ordinary queued `steer()` and `followUp()` delivery. Don't assume input queued during compaction joins an already-selected batch. Official Pi ignores the factory property. Keep editable drafts in the caller and use normal message events; there is no live submission state.
