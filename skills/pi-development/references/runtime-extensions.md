@@ -130,7 +130,7 @@ For a standalone Node host or subagent runner, probe the selected package's expo
 
 Portable extensions keep root imports. The fork's extension loader maps ordinary root and `/sdk` extension imports to the running host graph, subject to the selected-package-parent native-resolution exception above. Importing the unbundled root and a bundle directly does not guarantee class identity. Do not deep-import a bundle, use the RPC entry as an SDK substitute, infer CommonJS execution from resolution, or claim startup/memory gains without your own A/B. See `docs/sdk.md#bundled-entrypoint`<!-- fork-only -->.
 
-On the fork's native Node path, `/reload` and repeated uncached SDK discovery re-evaluate extension entries and reload eligible relative and `file:` imports outside `node_modules` and local CommonJS dependencies. Sibling extensions share refreshed helpers within one import generation (on current Fitch Pi, cached loads split into a fresh generation when an entry is selected under a different source owner). Dependencies imported by bare package name retain their identity, including symlinked workspace packages. Same-directory cached loads can reuse factories. Official Pi's Jiti path can retain natively imported `.mjs` and `node_modules` modules across `/reload`. Use a fresh process (or managed `/restart` on the fork) when runtime or dependency identity matters. Sources: `src/core/extensions/{loader,virtual-modules}.ts`.
+On the fork's native Node path, `/reload` and uncached SDK discovery can re-evaluate extension entries and eligible relative and `file:` imports outside `node_modules`. Sibling extensions share helpers within an import generation; same-directory cached loads can reuse factories, and on current Fitch Pi selecting an entry under a different source owner can start a fresh generation. Some CommonJS helpers, bare-package imports (including symlinked workspace packages), and ES modules that Jiti delegates to Node can stay cached. Official Pi's Jiti path can also retain natively imported `.mjs` and `node_modules` modules across `/reload`. Use a fresh process (or managed `/restart` on the fork) when runtime or dependency identity matters. Sources: `src/core/extensions/{loader,virtual-modules}.ts`.
 
 ## Runtime mutation is allowed
 
@@ -141,7 +141,7 @@ On the fork's native Node path, `/reload` and repeated uncached SDK discovery re
 - Extension contexts expose the current session's resolved model scope through read-only `ctx.scopedModels`. Use it when an extension model UI or action must match `--models`/`enabledModels`; an empty array means there is no scope, not that no models are available.
 - Commands/events can send steering/follow-up messages or inject custom messages when that is the workflow. When such a message starts a model response, how it names its sender, and how often it repeats are in [Messages that are not tool results](house-conventions-tool-contract.md#messages-that-are-not-tool-results).
 
-Use `/reload` or `ctx.reload()` for resource refresh and extension reinitialization, not ordinary dynamic state. Both hosts clear factory caches on reload; still use a fresh process when validating package/runtime identity.
+Use `/reload` or `ctx.reload()` for [resource refresh and extension reinitialization](lifecycle-sessions-replacement.md#runtime-mutation), not ordinary dynamic state.
 
 ## Execution working directory
 
